@@ -1,0 +1,141 @@
+{
+  "totalDurationFrames": 6828,
+  "rawDurationFrames": 6829,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 867,
+      "endFrame": 945,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 504,
+        "y": 33
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Typing: 인공지능"
+    }
+  ],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 864,
+      "compStartFrame": 12,
+      "compEndFrame": 864,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 864,
+      "videoEndFrame": 6829,
+      "compStartFrame": 864,
+      "compEndFrame": 6828,
+      "speed": 1.00017,
+      "cueId": 2
+    }
+  ],
+  "narration": {
+    "slug": "wikipedia-demo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "위키 백과 활용 매뉴얼",
+      "title": "위키 백과 지식 검색 가이드",
+      "summary": "원하는 키워드를 빠르게 찾는 지식 검색 방법을 안내합니다.",
+      "items": [
+        {
+          "title": "검색창 접근 및 키워드 입력",
+          "description": "상단 검색창을 활용하여 원하는 지식 문서를 찾는 방법을 안내합니다."
+        },
+        {
+          "title": "검색 결과 확인 및 문서 열람",
+          "description": "키워드 입력 후 엔터 키를 통해 관련 지식 문서로 바로 이동하는 방법을 소개합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "ko.wikipedia.org",
+        "originUrl": "https://ko.wikipedia.org",
+        "siteName": "위키백과",
+        "manualBadge": "위키백과 이용 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#3366CC",
+        "secondaryColor": "#2B4E9B",
+        "accentColor": "#488AFF",
+        "logoUrl": "/assets/sites/ko.wikipedia.org/logo.png",
+        "heroThumbUrl": "/assets/sites/ko.wikipedia.org/hero.png",
+        "createdAt": "2026-11-19T02:33:07.854Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "ko.wikipedia.org",
+      "originUrl": "https://ko.wikipedia.org",
+      "siteName": "위키백과",
+      "manualBadge": "위키백과 이용 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#3366CC",
+      "secondaryColor": "#2B4E9B",
+      "accentColor": "#488AFF",
+      "logoUrl": "/assets/sites/ko.wikipedia.org/logo.png",
+      "heroThumbUrl": "/assets/sites/ko.wikipedia.org/hero.png",
+      "createdAt": "2026-11-19T02:33:07.854Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 11880,
+    "updatedAt": "2026-11-23T02:05:25.738Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 11480,
+        "videoStartMs": 200,
+        "videoEndMs": 14407,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "방대한 지식과 정보를 체계적으로 탐색하고 열람할 수 있는 통합 지식 백과 화면입니다. 필요한 주제를 검색창에서 바로 찾아보는 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 11480,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|방대한 지식과 정보를 체계적으로 탐색하고 열람할 수 있는 통합 지식 백과 화면입니다. 필요한 주제를 검색창에서 바로 찾아보는 방법을 안내합니다.",
+        "audioDurationMs": 11280,
+        "audioFile": "narration/wikipedia-demo/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 14400,
+        "endMs": 20952,
+        "videoStartMs": 14407,
+        "videoEndMs": 113813,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "상단 검색창에 조회할 키워드를 입력하고 엔터를 눌러 관련 문서로 바로 이동합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 14400,
+        "compEndMs": 20952,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|상단 검색창에 조회할 키워드를 입력하고 엔터를 눌러 관련 문서로 바로 이동합니다.",
+        "audioDurationMs": 6552,
+        "audioFile": "narration/wikipedia-demo/cue-02.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"위키 백과 활용 매뉴얼\",\"title\":\"위키 백과 지식 검색 가이드\",\"summary\":\"원하는 키워드를 빠르게 찾는 지식 검색 방법을 안내합니다.\",\"items\":[{\"title\":\"검색창 접근 및 키워드 입력\",\"description\":\"상단 검색창을 활용하여 원하는 지식 문서를 찾는 방법을 안내합니다.\"},{\"title\":\"검색 결과 확인 및 문서 열람\",\"description\":\"키워드 입력 후 엔터 키를 통해 관련 지식 문서로 바로 이동하는 방법을 소개합니다.\"}],\"hostKey\":\"ko.wikipedia.org\",\"primaryColor\":\"#3366CC\",\"cue0Text\":\"방대한 지식과 정보를 체계적으로 탐색하고 열람할 수 있는 통합 지식 백과 화면입니다. 필요한 주제를 검색창에서 바로 찾아보는 방법을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|방대한 지식과 정보를 체계적으로 탐색하고 열람할 수 있는 통합 지식 백과 화면입니다. 필요한 주제를 검색창에서 바로 찾아보는 방법을 안내합니다.\",\"introDurationMs\":11880}"
+  }
+}

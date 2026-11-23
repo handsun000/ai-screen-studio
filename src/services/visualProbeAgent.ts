@@ -73,13 +73,7 @@ export async function probeTargetScreens(options: VisualProbeOptions): Promise<V
     const page = await context.newPage();
 
     // 1. Navigate to target URL
-    let targetNavUrl = options.targetUrl;
-    try {
-      const parsed = new URL(options.targetUrl);
-      if (parsed.pathname === "" || parsed.pathname === "/") {
-        targetNavUrl = new URL("/ekp/main/home/homGwMain", options.targetUrl).toString();
-      }
-    } catch {}
+    const targetNavUrl = options.targetUrl;
 
     options.onProgress?.(`🌐 [화면 접속] 대상 URL(${targetNavUrl})로 이동 중...`);
     await page.goto(targetNavUrl, { waitUntil: "domcontentloaded", timeout: 25000 });

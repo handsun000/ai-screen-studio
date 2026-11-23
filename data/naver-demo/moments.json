@@ -1,0 +1,61 @@
+{
+  "metadata": {
+    "url": "https://www.naver.com",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 25775,
+    "recordingStart": "2026-11-19T02:24:56.364Z",
+    "calibratedToVideoDurationMs": 25775
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 14448,
+      "description": "네이버 메인 페이지 접속 및 화면 안정화 대기"
+    },
+    {
+      "id": 2,
+      "type": "type",
+      "timestamp": 16386,
+      "description": "검색창에 'Screen Demo Studio 자동화' 입력 후 Enter",
+      "cursor": {
+        "x": 651,
+        "y": 122
+      },
+      "target": {
+        "x": 635,
+        "y": 93,
+        "width": 480,
+        "height": 58
+      },
+      "keys": "Screen Demo Studio 자동화"
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 19045,
+      "description": "검색 결과 페이지 로딩 대기"
+    },
+    {
+      "id": 4,
+      "type": "scroll",
+      "timestamp": 21549,
+      "description": "검색 결과 화면 아래로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 22166,
+      "description": "검색 결과 확인 및 마무리 대기"
+    }
+  ]
+}

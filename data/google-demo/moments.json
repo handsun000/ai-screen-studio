@@ -1,0 +1,41 @@
+{
+  "metadata": {
+    "url": "https://www.google.com",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 82584,
+    "recordingStart": "2026-11-19T02:17:16.185Z",
+    "calibratedToVideoDurationMs": 82584
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 13843,
+      "description": "구글 홈페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "type",
+      "timestamp": 15659,
+      "description": "검색창에 'Playwright 브라우저 자동화' 입력 후 Enter",
+      "cursor": {
+        "x": 732,
+        "y": 402
+      },
+      "target": {
+        "x": 716,
+        "y": 377,
+        "width": 407,
+        "height": 50
+      },
+      "keys": "Playwright 브라우저 자동화"
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 18181,
+      "description": "검색 결과 페이지 로딩 대기"
+    }
+  ]
+}

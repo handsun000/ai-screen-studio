@@ -356,13 +356,7 @@ class ActionRecorderService {
     const rawUrl = (options?.url || config.targetBaseUrl || "http://gwdev.apple21.co.kr/").trim();
     const normalizedUrl = normalizeTargetUrl(rawUrl);
 
-    let entryUrl = normalizedUrl;
-    try {
-      const u = new URL(normalizedUrl);
-      if (u.pathname === "" || u.pathname === "/") {
-        entryUrl = new URL("/ekp/main/home/homGwMain", normalizedUrl).toString();
-      }
-    } catch {}
+    const entryUrl = normalizedUrl;
 
     this.targetUrl = entryUrl;
     this.slug = options?.slug || "";

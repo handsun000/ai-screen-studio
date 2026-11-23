@@ -1,0 +1,181 @@
+{
+  "totalDurationFrames": 2346,
+  "rawDurationFrames": 2220,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 4,
+      "startFrame": 1155,
+      "endFrame": 1444,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 856,
+        "y": 530
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Click at (679, 530) + Click at (1034, 530)"
+    }
+  ],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 1149,
+      "compStartFrame": 12,
+      "compEndFrame": 1149,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 1149,
+      "videoEndFrame": 1319,
+      "compStartFrame": 1149,
+      "compEndFrame": 1319,
+      "speed": 1,
+      "cueId": 2
+    },
+    {
+      "videoStartFrame": 1319,
+      "videoEndFrame": 1324,
+      "compStartFrame": 1319,
+      "compEndFrame": 1450,
+      "speed": 0.03817,
+      "cueId": 2
+    },
+    {
+      "videoStartFrame": 1324,
+      "videoEndFrame": 1351,
+      "compStartFrame": 1450,
+      "compEndFrame": 1477,
+      "speed": 1,
+      "cueId": 2
+    },
+    {
+      "videoStartFrame": 1351,
+      "videoEndFrame": 2220,
+      "compStartFrame": 1477,
+      "compEndFrame": 2346,
+      "speed": 1,
+      "cueId": 3
+    }
+  ],
+  "narration": {
+    "slug": "hardcore-modal",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "화면 구성 및 조작 매뉴얼",
+      "title": "모달 팝업 창 호출 및 제어 가이드",
+      "summary": "화면 내 안내 팝업을 호출하고 종료하는 방법을 안내합니다.",
+      "items": [
+        {
+          "title": "모달 팝업 실행",
+          "description": "세부 정보와 주요 알림을 표시하는 모달 다이얼로그 호출 방법을 안내합니다."
+        },
+        {
+          "title": "팝업 창 확인 및 닫기",
+          "description": "모달 내용을 확인한 후 화면을 닫고 기본 작업으로 복귀하는 방법을 소개합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "getbootstrap.com",
+        "originUrl": "https://getbootstrap.com/docs/5.3/components/modal/",
+        "siteName": "Bootstrap",
+        "manualBadge": "모달 컴포넌트 가이드",
+        "tagline": "",
+        "primaryColor": "#712CF9",
+        "secondaryColor": "#5F21BD",
+        "accentColor": "#8A49FF",
+        "heroThumbUrl": "/assets/sites/getbootstrap.com/hero.png",
+        "createdAt": "2026-11-19T07:15:23.061Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "getbootstrap.com",
+      "originUrl": "https://getbootstrap.com/docs/5.3/components/modal/",
+      "siteName": "Bootstrap",
+      "manualBadge": "모달 컴포넌트 가이드",
+      "tagline": "",
+      "primaryColor": "#712CF9",
+      "secondaryColor": "#5F21BD",
+      "accentColor": "#8A49FF",
+      "heroThumbUrl": "/assets/sites/getbootstrap.com/hero.png",
+      "createdAt": "2026-11-19T07:15:23.061Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 15240,
+    "updatedAt": "2026-11-23T02:05:25.709Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 14840,
+        "videoStartMs": 200,
+        "videoEndMs": 19142,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 14840,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.",
+        "audioDurationMs": 14640,
+        "audioFile": "narration/hardcore-modal/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 19150,
+        "endMs": 24430,
+        "videoStartMs": 19142,
+        "videoEndMs": 22520,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "추가 안내 사항을 확인하기 위해 모달 호출 버튼을 눌러 창을 띄웁니다.",
+        "autoHoldMs": 2082,
+        "effectiveDeltaMs": 2082,
+        "playbackRate": 1,
+        "compStartMs": 19150,
+        "compEndMs": 24430,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|추가 안내 사항을 확인하기 위해 모달 호출 버튼을 눌러 창을 띄웁니다.",
+        "audioDurationMs": 5280,
+        "audioFile": "narration/hardcore-modal/cue-02.mp3"
+      },
+      {
+        "id": 3,
+        "startMs": 24617,
+        "endMs": 32609,
+        "videoStartMs": 22520,
+        "videoEndMs": 37007,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "팝업된 창의 세부 내용을 모두 확인한 후, 닫기 버튼을 클릭하여 원래 업무 화면으로 안전하게 복귀합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 24617,
+        "compEndMs": 32609,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|팝업된 창의 세부 내용을 모두 확인한 후, 닫기 버튼을 클릭하여 원래 업무 화면으로 안전하게 복귀합니다.",
+        "audioDurationMs": 7992,
+        "audioFile": "narration/hardcore-modal/cue-03.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"화면 구성 및 조작 매뉴얼\",\"title\":\"모달 팝업 창 호출 및 제어 가이드\",\"summary\":\"화면 내 안내 팝업을 호출하고 종료하는 방법을 안내합니다.\",\"items\":[{\"title\":\"모달 팝업 실행\",\"description\":\"세부 정보와 주요 알림을 표시하는 모달 다이얼로그 호출 방법을 안내합니다.\"},{\"title\":\"팝업 창 확인 및 닫기\",\"description\":\"모달 내용을 확인한 후 화면을 닫고 기본 작업으로 복귀하는 방법을 소개합니다.\"}],\"hostKey\":\"getbootstrap.com\",\"primaryColor\":\"#712CF9\",\"cue0Text\":\"모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.\",\"introDurationMs\":15240}"
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "totalDurationFrames": 4955,
+  "rawDurationFrames": 4955,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 940,
+      "endFrame": 1051,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 732,
+        "y": 402
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Typing: Playwright 브라우저 자동화"
+    }
+  ],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 937,
+      "compStartFrame": 12,
+      "compEndFrame": 937,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 937,
+      "videoEndFrame": 4955,
+      "compStartFrame": 937,
+      "compEndFrame": 4955,
+      "speed": 1,
+      "cueId": 2
+    }
+  ],
+  "narration": {
+    "slug": "google-demo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "포털 검색 활용 매뉴얼",
+      "title": "통합 검색창을 활용한 정보 검색 안내",
+      "summary": "원하는 업무 정보를 빠르게 탐색하는 검색 기능을 안내합니다.",
+      "items": [
+        {
+          "title": "검색창 접근 및 키워드 입력",
+          "description": "포털 통합 검색창을 통해 필요한 업무 키워드를 입력하고 검색하는 방법을 안내합니다."
+        },
+        {
+          "title": "검색 결과 확인 및 정보 활용",
+          "description": "검색 결과를 확인하여 업무에 필요한 최신 정보를 탐색하는 방법을 소개합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "www.google.com",
+        "originUrl": "https://www.google.com",
+        "siteName": "Google",
+        "manualBadge": "구글 검색 사용 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#8C2600",
+        "secondaryColor": "#761D00",
+        "accentColor": "#A6431C",
+        "heroThumbUrl": "/assets/sites/www.google.com/hero.png",
+        "createdAt": "2026-11-19T02:19:13.392Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "www.google.com",
+      "originUrl": "https://www.google.com",
+      "siteName": "Google",
+      "manualBadge": "구글 검색 사용 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#8C2600",
+      "secondaryColor": "#761D00",
+      "accentColor": "#A6431C",
+      "heroThumbUrl": "/assets/sites/www.google.com/hero.png",
+      "createdAt": "2026-11-19T02:19:13.392Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 12984,
+    "updatedAt": "2026-11-23T02:05:25.784Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 12584,
+        "videoStartMs": 200,
+        "videoEndMs": 15609,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "통합 검색은 방대한 자료 속에서 필요한 업무 정보를 빠르게 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 키워드를 탐색하는 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 12584,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 방대한 자료 속에서 필요한 업무 정보를 빠르게 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 키워드를 탐색하는 방법을 안내합니다.",
+        "audioDurationMs": 12384,
+        "audioFile": "narration/google-demo/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 15617,
+        "endMs": 22553,
+        "videoStartMs": 15609,
+        "videoEndMs": 82584,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "화면 중앙의 검색창에 탐색할 업무 키워드를 입력하고 엔터를 눌러 관련 정보를 조회합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 15617,
+        "compEndMs": 22553,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|화면 중앙의 검색창에 탐색할 업무 키워드를 입력하고 엔터를 눌러 관련 정보를 조회합니다.",
+        "audioDurationMs": 6936,
+        "audioFile": "narration/google-demo/cue-02.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"포털 검색 활용 매뉴얼\",\"title\":\"통합 검색창을 활용한 정보 검색 안내\",\"summary\":\"원하는 업무 정보를 빠르게 탐색하는 검색 기능을 안내합니다.\",\"items\":[{\"title\":\"검색창 접근 및 키워드 입력\",\"description\":\"포털 통합 검색창을 통해 필요한 업무 키워드를 입력하고 검색하는 방법을 안내합니다.\"},{\"title\":\"검색 결과 확인 및 정보 활용\",\"description\":\"검색 결과를 확인하여 업무에 필요한 최신 정보를 탐색하는 방법을 소개합니다.\"}],\"hostKey\":\"www.google.com\",\"primaryColor\":\"#8C2600\",\"cue0Text\":\"통합 검색은 방대한 자료 속에서 필요한 업무 정보를 빠르게 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 키워드를 탐색하는 방법을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 방대한 자료 속에서 필요한 업무 정보를 빠르게 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 키워드를 탐색하는 방법을 안내합니다.\",\"introDurationMs\":12984}"
+  }
+}

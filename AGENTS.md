@@ -43,15 +43,15 @@ graph LR
 
 ### 원칙 1. 동작 감지(스포이드) 셀렉터 생성 및 이벤트 캡처 정밀화 (`actionRecorderService.ts`)
 1. **고유 식별 속성·정확 텍스트·형제 문맥 스코핑 최우선 및 실시간 DOM 검증(`verifyAndRankCandidatesInLiveDom`)**:
-   - 동적 목록/트리(`#orgUserList`, `#resSelect_resList`, `.dynatree-container`, `li.nt_li._orgUser`)에서 `:nth-of-type(n)`을 맨 앞에 두지 않고, **`id` / `name` / 고유 데이터 속성(`data-res-id`, `data-dept-id`, `data-emp-id`, `data-cmp-id`, `data-cal-id`, `data-brd-id`, `data-trgt-id`) → 정확한 텍스트/타이틀/행·트리노드 스코핑(`:text-is('...')`, `[title='...']`, `li:has(a.dynatree-title:text-is('...')) span.dynatree-expander:visible`) → 구조적 경로** 순서로 구성합니다.
-   - 후보 셀렉터는 캡처 즉시 실제 DOM에 실행해 **유일 매칭(`1 of 1`) 1순위**, 첫 번째 매칭(`1 of N`) 2순위로 두고, **`matchIdx > 0`은 폐기**합니다.
+   - 동적 목록/트리(`#orgUserList`, `.dynatree-container`, `li.nt_li`)에서 `:nth-of-type(n)` 대신 **`id`/`name`/고유 데이터 속성(`data-*-id`) → 정확 텍스트/행·트리노드 스코핑(`:text-is('...')`, `[title='...']`, `li:has(a.dynatree-title:text-is('...')) span.dynatree-expander:visible`) → 구조적 경로** 순 구성.
+   - 후보 셀렉터는 캡처 즉시 실제 DOM에 실행해 **유일 매칭(`1 of 1`) 1순위**, 첫 번째 매칭(`1 of N`) 2순위, **`matchIdx > 0`은 폐기**.
 2. **범용 자식 요소 핑거프린팅 및 긴 인라인 `style` 제거**:
-   - 자체 `id`가 없는 `<label>`, `<a>`, `<button>` 클릭 시 자식 `<input id/name/value>`, `[data-emp-id]`, 고유 시각 클래스(`scvr\d+`, `plt_\d+`)를 추출해 `label.chkbox:has(#childId):visible` 등으로 생성하며, `targetHtml`의 60자 초과 인라인 `style`은 제거합니다.
+   - 자체 `id` 없는 `<label>`, `<a>`, `<button>` 클릭 시 자식 `<input id/name/value>`, `[data-emp-id]`, 고유 시각 클래스를 추출해 `label.chkbox:has(#childId):visible` 생성, 60자 초과 인라인 `style` 제거.
 3. **가시성 기반 중복 ID 판별(`isStableId`) 및 상태 클래스 제거**:
-   - 보이는(`visible`) 요소 중 중복 ID, `/^th\d+$/i`, 메신저 동적 사원 ID는 거부하되 숨겨진 템플릿에만 동명 ID가 있는 경우(`#gapWorkSelect_searchWord`, `#_DOC_TITLE_`)는 채택합니다. 숫자로 시작하는 클래스는 `[class~='1400']`으로 변환하고 `.dynatree-expanded`, `.ui-state-*`, `.hover`, `.active`, `.focus`, `.chkbox_on`, `.rdobtn_on`, `.ico_chk_on`은 제외합니다.
+   - 보이는(`visible`) 요소 중 중복 ID, `/^th\d+$/i`, 메신저 동적 사원 ID는 거부하되 숨겨진 템플릿 내 동명 ID는 채택. 숫자로 시작하는 클래스는 `[class~='1400']` 변환, `.dynatree-expanded`, `.hover`, `.active`, `.focus`, `.chkbox_on` 등 상태 클래스는 제외.
 4. **오탐/중복 이벤트 차단 및 에디터·드롭다운·업로드·우클릭·창 크기/HUD 보호**:
-   - `<label>` 클릭 후 80ms 이내 합성 `<input>` 클릭, 커스텀 스크롤바(`mCustomScrollBox`, `mCSB_dragger`) 오탐, `Enter` `keyup` 재장전(`lastFlushedElement`), 양식 카드(`li.aw_li`) 중복 `hover`, 자기 드래그(`isSameOrSelfDropTarget`)를 차단합니다.
-   - 리치 에디터 기본 양식은 `extractTypedDeltaFromTemplate()`로 추가 입력분만 추출하고, `<select>`는 `selectOption`, 파일 첨부는 `upload`(`data/_uploads/` 보존), 우클릭은 `rightclick`으로 포착하며, 종료 시 `windowBounds`/`viewport` 저장 및 HUD(`#__sd_recorder_hud`) 자동 회피를 수행합니다.
+   - `<label>` 클릭 후 80ms 이내 합성 `<input>` 클릭, 커스텀 스크롤바(`mCSB_dragger`) 오탐, `Enter` 재장전, 양식 카드 중복 `hover`, 자기 드래그 차단.
+   - 리치 에디터 기본 양식은 추가 입력분만 추출, `<select>`는 `selectOption`, 파일 첨부는 `upload`, 우클릭은 `rightclick`, 창 크기(`windowBounds`/`viewport`) 저장 및 HUD(`#__sd_recorder_hud`) 자동 회피.
 
 ### 원칙 2. 플랜 정제기(`planSanitizer.ts`) 보존 및 정규화 규칙
 1. **`recordedByEyedropper: true` 액션 존중 및 최상위 태그 기준 `targetHtml` 보강**:
@@ -70,10 +70,10 @@ graph LR
 
 ### 원칙 4. 통합 AI 실행 엔진 (`API 모드 / CLI 모드`) 및 실시간 자가 치유 (`aiClient.ts`, `elementSelfHealer.ts`)
 1. **API 모드(`api`) & 로컬 CLI 모드(`cli`) 이원화 지원**:
-   - 대시보드 상단 헤더(`[🔌 API | 💻 CLI]`), 나레이션 툴바, `#pill-ai` 모달에서 실행 모드를 즉시 전환할 수 있으며 `.env`(`AI_MODE`, `AI_CLI_PROVIDER`, `AI_CLI_MODEL`)에 영속화됩니다.
-   - **CLI 모드(`cli`)**: PC에 로그인된 `Antigravity CLI (agy.exe)`, `NAON CODE CLI (naoncode acp JSON-RPC)`, `Claude Code CLI (claude.exe)`, `Gemini CLI`, `Codex CLI`, `Ollama`, `Copilot CLI`에 `stdin` 파이프로 프롬프트를 전달하여 명령줄 길이 제한 없이 대본 생성·시나리오 생성·실시간 자가 치유를 수행합니다(API 키 불필요 · 요금 ₩0).
+   - 대시보드 헤더(`[🔌 API | 💻 CLI]`), 나레이션 툴바, `#pill-ai` 모달에서 즉시 전환 및 `.env` 영속화.
+   - **CLI 모드(`cli`)**: `Antigravity CLI (agy)`, `NAON CODE (naoncode acp JSON-RPC)`, `Claude Code`, `Gemini`, `Codex`, `Ollama`, `Copilot`에 `stdin` 파이프로 전달하여 길이 제한 없이 대본·시나리오 생성 및 자가 치유 수행 (무료·₩0).
 2. **무추측 원칙 (Zero-Guessing Policy) 및 단일 패스 자가 치유 완료 (강제 재녹화 생략)**:
-   - `LiveDOMCandidate` 목록에 없는 가상 ID를 추측하지 않으며, 녹화 중 자가 치유가 발생하면 치유된 셀렉터를 `browse-plan.json`에 즉시 영구 반영하고 **재녹화(2-Pass) 없이 현재 녹화본으로 즉시 후가공을 완료**합니다(탐색 대기 구간은 대시보드 `✂️ 구간 잘라내기`로 편집 가능).
+   - `LiveDOMCandidate`에 없는 가상 ID를 추측하지 않으며, 치유된 셀렉터는 `browse-plan.json`에 즉시 반영하고 **재녹화(2-Pass) 없이 현재 녹화본으로 즉시 후가공 완료** (대기 구간은 `✂️ 구간 잘라내기`로 편집 가능).
 
 ### 원칙 5. AI 내레이션 대본, 사이트 맞춤형 마스터 슬라이드(`Contents`) 및 타임워프 싱크 (`narrationService.ts`, `siteBrandService.ts`, `slideVideoComposer.ts`, `FrameMapper.ts`)
 1. **기능 개념·역할('What & Why') 해설 및 녹화 종료 시 오프닝 슬라이드+음성 즉시 합성**:
@@ -126,17 +126,21 @@ npm run doctor:fix
 
 ## 5. 현재 프로젝트 상태 및 다음 세션 인수인계 (Handoff Status)
 
-* **현재 완료 상태 ([1번]~[7번] 전수 완료)**:
+* **현재 완료 상태 ([1번]~[17번] 전수 완료)**:
   1. 스포이드 1:1 정밀 캡처(`verifyAndRankCandidatesInLiveDom`, 트리/형제 스코핑, 자식 핑거프린팅, 에디터 템플릿 보존, `selectOption`, `upload`, `rightclick`, 스크롤바 오탐 차단, `windowBounds`, HUD 회피) 및 `planSanitizer.ts` 구축 완료.
   2. 멀티창 팝업(`pageStack`) 보존, 모달 닫힘 감지(`waitForModalToCloseIfTriggered`), 로그인 시연 보존, 동적 항목 텍스트 우선 매칭 완료 (`taskboard` 324모멘트 자가 치유 0건 검증 완료).
-  3. **대시보드 `🔌 API 모드 / 💻 CLI 모드` 원클릭 전환 시스템 (`src/services/aiClient.ts`)** 구축 완료 (`Antigravity CLI` · `NAON CODE CLI (naoncode)` · `Claude Code CLI` · `Gemini CLI` · `Codex` · `Ollama` · `Copilot` 연동).
-  4. 시나리오별 완전 격리 백그라운드 렌더링(`renderRunner.ts`), 플로팅 도크(`#background-render-dock`), `30fps/60fps` 선택, 구간 잘라내기(`✂️`)/챕터 합치기(`🔗`)/시나리오 삭제(`🗑️`) 완료.
+  3. **대시보드 `🔌 API / 💻 CLI` 원클릭 전환 시스템 (`src/services/aiClient.ts`)** 구축 완료 (`Antigravity CLI` · `NAON CODE (naoncode)` · `Claude Code` · `Gemini` · `Codex` · `Ollama` · `Copilot` 연동).
+  4. 시나리오별 완전 격리 백그라운드 렌더링(`renderRunner.ts`), 플로팅 도크(`#background-render-dock`), `30/60fps` 선택, 구간 잘라내기(`✂️`)/챕터 합치기(`🔗`)/시나리오 삭제(`🗑️`) 완료.
   5. **[1번] 병합 시나리오 전 구간 재합성 & 동적 챕터 바로가기 탭 (`#narration-chapter-tabs-bar`)** 완료.
   6. **[2번] 시나리오 라이브러리 도메인별 그룹화 및 도메인 필터링 (`#scenario-domain-chips`)** 완료.
-  7. **[3번] 4단 멀티트랙 타임라인 분리 + `Ctrl + 마우스 휠` 확대/축소 + 타임라인 ↔ 대본 양방향 점프 + 오프닝 슬라이드 타임스탬프 싱크 정밀 보정** 완료.
-  8. **[4번] 사이트 브랜드(테마 색상·로고·기관명) 상위 도메인 자동 상속 및 대시보드 설정 UI (`#narration-site-brand-bar`)** 완료.
+  7. **[3번] 4단 멀티트랙 타임라인 분리 + `Ctrl + 휠` 줌 + 타임라인 ↔ 대본 양방향 점프 + 오프닝 슬라이드 싱크 보정** 완료.
+  8. **[4번] 사이트 브랜드(테마 색상·로고·기관명) 상위 도메인 자동 상속 및 대시보드 UI (`#narration-site-brand-bar`)** 완료.
   9. **[5번] 플레이어 상태 배지 명확화 및 미반영 대본 알림 배너 (`#narration-unapplied-banner`)** 완료.
-  10. **[6번] 디스크 용량 최적화 (`storageOptimizerService.ts`, NTFS 하드링크 중복 제거 및 원클릭 정리 드로어 `#storage-optimizer-drawer`)** 완료 (약 1.07GB 물리 용량 즉시 절감).
+  10. **[6번] 디스크 용량 최적화 (`storageOptimizerService.ts`, NTFS 하드링크 중복 제거 드로어 `#storage-optimizer-drawer`)** 완료 (1GB+ 물리 용량 즉시 절감).
   11. **[7번] 통합 헬스체크 (`npm run doctor` / `npm run doctor:fix`, `scripts/doctor.ts`)** 구축 완료.
-  12. **[8번] 단독 실행 인스톨러(.exe) 배포 패키징 (`electron-builder.yml`, `scripts/bundle-resources.ts`, `scripts/bundled-env.cjs`)** 완료 (포터블 Python 3.11/edge-tts + FFmpeg + Playwright Chromium 듀얼 내장, 호스트 Node.js 미설치 환경 완비).
-  13. **[스마트 영상 병합 & 슬라이드 분기 옵션]**: `✨ 단일 영상으로 완성 (추천)`(내부 중간 슬라이드 완전 제거 · 앞단 1장 통합 슬라이드+음성 합성) 및 `📚 챕터별 종합본으로 묶기`(표지/대목차 + 각 챕터 슬라이드 유지) 선택 UI(`merge-mode-radio`), 엔진 분기(`mergeAsSingleVideo`), 자가 치유/재합성(`fastApplyMergedScenarioNarration`) 연동 완료.
+  12. **[8번] 단독 실행 인스톨러(.exe) 배포 패키징 (`electron-builder.yml`, `scripts/bundle-resources.ts`, `scripts/bundled-env.cjs`)** 완료 (포터블 Python 3.11/edge-tts + FFmpeg + Playwright Chromium 듀얼 내장).
+  13. **[스마트 영상 병합 & 슬라이드 분기 옵션]**: `✨ 단일 영상으로 완성`(중간 슬라이드 제거 · 앞단 1장 통합) 및 `📚 챕터별 종합본`(표지/대목차 + 각 챕터 슬라이드 유지) 선택 UI, 엔진 분기, 자가 치유 연동 완료.
+  14. **[인앱 자동 업데이트 시스템 (In-App Auto Update)]**: 우측 상단 업데이트 위젯(`#app-update-widget`), `electron-updater` & GitHub Releases 연동, 백그라운드 다운로드 진행률 및 원클릭 재시작 설치, 테스트 파이프라인(`npm run test:update`) 완비.
+  15. **[미설치 로컬 AI CLI 원클릭 자동 설치 시스템]**: `#pill-ai` 모달에서 미설치 CLI(`claude`, `gemini`, `codex`, `copilot`, `ollama` 등) 선택 시 `[📥 원클릭 설치하기]` 노출, 백그라운드 글로벌 패키지 자동 설치(`cliInstallerService.ts`), 테스트 파이프라인(`npm run test:cli`) 완비.
+  16. **[범용 URL 라우팅 보정 (레거시 하드코딩 완전 삭제)]**: `record.ts`, `actionRecorderService.ts`, `authManager.ts`, `visualProbeAgent.ts` 4곳에서 루트 경로(`/`) 접속 시 `/ekp/main/home/homGwMain`을 강제 주입하던 코드를 전수 삭제하여, 모든 외부 사이트 및 그룹웨어가 입력 URL 그대로 브라우저 본연의 정상 리다이렉트를 따르도록 원상 복구 완료.
+  17. **[비-그룹웨어 일반 사이트 & 5분급 가혹 E2E 전 기능 검증 완수]**: Google, Naver, 나무위키, 위키백과, GitHub 등 5개 외부 사이트 및 고밀도 SPA(TodoMVC 21개 액션)·모달 다이얼로그(Bootstrap 5 11개 액션) 대상 녹화, ✂️ 4초 정밀 컷편집(`cutVideoSegment`), 🔗 마스터 영상 병합(`mergeRenderedVideos`: 표지/대목차 슬라이드 + 챕터1 + 챕터2), 🎬 최종 Remotion 렌더링([output/hardcore-master-guide.mp4](file:///c:/dev/IdeaProjects/screen-demo/output/hardcore-master-guide.mp4), 135.9초, 9.51MB) 및 프레임 단위 시각 검증 전수 완료.

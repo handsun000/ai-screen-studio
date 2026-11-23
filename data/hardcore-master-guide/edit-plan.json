@@ -1,0 +1,469 @@
+{
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "totalDurationFrames": 8137,
+  "rawDurationFrames": 7628,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 2148,
+      "endFrame": 2858,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 851,
+        "y": 163
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "[hardcore-todo] Typing: 1. 파이프라인 정밀 검증 + typing: 2. 실시간 AI 음성 대본 생성 + typing: 3. 카메라 줌 모션 렌더링 + typing: 4. 단독 실행 패키징 점검"
+    },
+    {
+      "momentId": 10,
+      "startFrame": 4179,
+      "endFrame": 5361,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 1085,
+        "y": 336
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "[hardcore-todo] Click at (1110, 225) + Click at (855, 345) + Click at (1082, 455) + Click at (1161, 395) + Click at (1315, 275) + Click at (1031, 217)"
+    },
+    {
+      "momentId": 4,
+      "startFrame": 6563,
+      "endFrame": 6978,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 856,
+        "y": 530
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "[hardcore-modal] Click at (679, 530) + Click at (1034, 530)"
+    }
+  ],
+  "cursorStyle": {
+    "size": 24,
+    "color": "#000000",
+    "rippleColor": "rgba(59, 130, 246, 0.45)",
+    "rippleRadius": 36
+  },
+  "narration": {
+    "slug": "hardcore-master-guide",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "할 일 관리 시스템 매뉴얼",
+      "title": "TodoMVC 주요 시나리오 목차",
+      "summary": "총 2개 주요 시나리오(할 일 관리 및 업무 상태 필터링 · 모달 팝업 창 호출 및 제어)의 핵심 개념과 상세 사용 방법을 순서대로 안내합니다.",
+      "items": [
+        {
+          "title": "할 일 관리 및 업무 상태 필터링 가이드",
+          "description": "할 일 등록부터 상태별 조회와 목록 정리 기능을 안내합니다."
+        },
+        {
+          "title": "모달 팝업 창 호출 및 제어 가이드",
+          "description": "화면 내 안내 팝업을 호출하고 종료하는 방법을 안내합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "todomvc.com",
+        "originUrl": "https://todomvc.com/examples/react/dist/",
+        "siteName": "TodoMVC",
+        "manualBadge": "할 일 관리 시스템 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#8DDBFB",
+        "secondaryColor": "#76A6BF",
+        "accentColor": "#A7FFFF",
+        "logoUrl": "/assets/sites/todomvc.com/logo.png",
+        "heroThumbUrl": "/assets/sites/todomvc.com/hero.png",
+        "createdAt": "2026-11-19T07:13:22.968Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "todomvc.com",
+      "originUrl": "https://todomvc.com/examples/react/dist/",
+      "siteName": "TodoMVC",
+      "manualBadge": "할 일 관리 시스템 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#8DDBFB",
+      "secondaryColor": "#76A6BF",
+      "accentColor": "#A7FFFF",
+      "logoUrl": "/assets/sites/todomvc.com/logo.png",
+      "heroThumbUrl": "/assets/sites/todomvc.com/hero.png",
+      "createdAt": "2026-11-19T07:13:22.968Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 19492,
+    "mergedFromSlugs": [
+      "hardcore-todo",
+      "hardcore-modal"
+    ],
+    "style": "manual",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "cues": [
+      {
+        "id": 1,
+        "isIntro": true,
+        "text": "TodoMVC 그룹웨어 사용 매뉴얼 영상을 시작합니다.",
+        "startMs": 200,
+        "endMs": 4400,
+        "videoStartMs": 200,
+        "videoEndMs": 5000,
+        "compStartMs": 200,
+        "compEndMs": 4400,
+        "audioDurationMs": 4200,
+        "autoHoldMs": 0,
+        "extraHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "audioFile": "narration/hardcore-master-guide/ch0_00_cover_intro.mp3"
+      },
+      {
+        "id": 2,
+        "isIntro": true,
+        "text": "이번 통합 매뉴얼은 할 일 관리 및 업무 상태 필터링, 모달 팝업 창 호출 및 제어 등 총 2개 시나리오로 구성되어 있습니다. 각 시나리오의 세부 목차와 실습 영상을 순서대로 살펴보겠습니다.",
+        "startMs": 5000,
+        "endMs": 18992,
+        "videoStartMs": 5000,
+        "videoEndMs": 19692,
+        "compStartMs": 5000,
+        "compEndMs": 18992,
+        "audioDurationMs": 13992,
+        "autoHoldMs": 0,
+        "extraHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "audioFile": "narration/hardcore-master-guide/ch0_01_master_intro.mp3"
+      },
+      {
+        "id": 3,
+        "startMs": 19700,
+        "endMs": 33524,
+        "videoStartMs": 19692,
+        "videoEndMs": 35742,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 19700,
+        "compEndMs": 33524,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.",
+        "audioDurationMs": 13824,
+        "audioFile": "narration/hardcore-master-guide/ch1_01_cue-01.mp3"
+      },
+      {
+        "id": 4,
+        "startMs": 35750,
+        "endMs": 42638,
+        "videoStartMs": 35742,
+        "videoEndMs": 69492,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "상단 입력창에 처리해야 할 주요 업무 항목들을 순차적으로 입력하여 목록에 등록합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 35750,
+        "compEndMs": 42638,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|상단 입력창에 처리해야 할 주요 업무 항목들을 순차적으로 입력하여 목록에 등록합니다.",
+        "audioDurationMs": 6888,
+        "audioFile": "narration/hardcore-master-guide/ch1_02_cue-02.mp3"
+      },
+      {
+        "id": 5,
+        "startMs": 69500,
+        "endMs": 74948,
+        "videoStartMs": 69492,
+        "videoEndMs": 75125,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "처리가 완료된 업무의 체크박스를 선택하여 완료 상태로 전환합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 69500,
+        "compEndMs": 74948,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|처리가 완료된 업무의 체크박스를 선택하여 완료 상태로 전환합니다.",
+        "audioDurationMs": 5448,
+        "audioFile": "narration/hardcore-master-guide/ch1_03_cue-03.mp3"
+      },
+      {
+        "id": 6,
+        "startMs": 75133,
+        "endMs": 81517,
+        "videoStartMs": 75125,
+        "videoEndMs": 81692,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "하단 필터 메뉴를 통해 진행 중인 업무와 완료된 업무를 상태별로 구분하여 조회합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 75133,
+        "compEndMs": 81517,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|하단 필터 메뉴를 통해 진행 중인 업무와 완료된 업무를 상태별로 구분하여 조회합니다.",
+        "audioDurationMs": 6384,
+        "audioFile": "narration/hardcore-master-guide/ch1_04_cue-04.mp3"
+      },
+      {
+        "id": 7,
+        "startMs": 81700,
+        "endMs": 87628,
+        "videoStartMs": 81692,
+        "videoEndMs": 87792,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "완료 항목 정리 버튼을 눌러 처리가 끝난 업무들을 목록에서 일괄 정리합니다.",
+        "autoHoldMs": 8,
+        "effectiveDeltaMs": 8,
+        "playbackRate": 1,
+        "compStartMs": 81700,
+        "compEndMs": 87628,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|완료 항목 정리 버튼을 눌러 처리가 끝난 업무들을 목록에서 일괄 정리합니다.",
+        "audioDurationMs": 5928,
+        "audioFile": "narration/hardcore-master-guide/ch1_05_cue-05.mp3"
+      },
+      {
+        "id": 8,
+        "startMs": 87800,
+        "endMs": 93752,
+        "videoStartMs": 87792,
+        "videoEndMs": 89825,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "전체 보기 탭으로 이동하여 현재 유지 중인 잔여 업무 목록을 최종 확인합니다.",
+        "autoHoldMs": 4099,
+        "effectiveDeltaMs": 4099,
+        "playbackRate": 1,
+        "compStartMs": 87800,
+        "compEndMs": 93752,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|전체 보기 탭으로 이동하여 현재 유지 중인 잔여 업무 목록을 최종 확인합니다.",
+        "audioDurationMs": 5952,
+        "audioFile": "narration/hardcore-master-guide/ch1_06_cue-06.mp3"
+      },
+      {
+        "id": 9,
+        "isIntro": false,
+        "text": "모달 팝업 창 호출 및 제어 사용법에 대해 알아보겠습니다.",
+        "startMs": 93933,
+        "endMs": 98637,
+        "videoStartMs": 89825,
+        "videoEndMs": 90325,
+        "compStartMs": 93933,
+        "compEndMs": 98637,
+        "audioDurationMs": 4704,
+        "autoHoldMs": 4384,
+        "extraHoldMs": 0,
+        "_isAutoBridgeCue": true,
+        "audioFile": "narration/hardcore-master-guide/ch1_99_bridge_next.mp3",
+        "effectiveDeltaMs": 4384,
+        "playbackRate": 1
+      },
+      {
+        "id": 10,
+        "startMs": 98817,
+        "endMs": 113457,
+        "videoStartMs": 90325,
+        "videoEndMs": 109275,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 98817,
+        "compEndMs": 113457,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|모달 팝업은 기존 화면을 유지한 채 주요 공지나 추가 작업을 집중해 확인할 수 있도록 띄우는 안내 창입니다. 이번 영상에서는 모달 팝업을 호출하고 확인 후 정상적으로 닫는 기본 조작 과정을 안내합니다.",
+        "audioDurationMs": 14640,
+        "audioFile": "narration/hardcore-master-guide/ch2_01_cue-01.mp3"
+      },
+      {
+        "id": 11,
+        "startMs": 117767,
+        "endMs": 123047,
+        "videoStartMs": 109275,
+        "videoEndMs": 114742,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "추가 안내 사항을 확인하기 위해 모달 호출 버튼을 눌러 창을 띄웁니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 117767,
+        "compEndMs": 123047,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|추가 안내 사항을 확인하기 위해 모달 호출 버튼을 눌러 창을 띄웁니다.",
+        "audioDurationMs": 5280,
+        "audioFile": "narration/hardcore-master-guide/ch2_02_cue-02.mp3"
+      },
+      {
+        "id": 12,
+        "startMs": 123233,
+        "endMs": 131225,
+        "videoStartMs": 114742,
+        "videoEndMs": 127133,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "팝업된 창의 세부 내용을 모두 확인한 후, 닫기 버튼을 클릭하여 원래 업무 화면으로 안전하게 복귀합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 123233,
+        "compEndMs": 131225,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|팝업된 창의 세부 내용을 모두 확인한 후, 닫기 버튼을 클릭하여 원래 업무 화면으로 안전하게 복귀합니다.",
+        "audioDurationMs": 7992,
+        "audioFile": "narration/hardcore-master-guide/ch2_03_cue-03.mp3"
+      }
+    ],
+    "updatedAt": "2026-11-23T02:05:25.664Z"
+  },
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 300,
+      "compStartFrame": 12,
+      "compEndFrame": 300,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 300,
+      "videoEndFrame": 1182,
+      "compStartFrame": 300,
+      "compEndFrame": 1182,
+      "speed": 1,
+      "cueId": 2
+    },
+    {
+      "videoStartFrame": 1182,
+      "videoEndFrame": 2145,
+      "compStartFrame": 1182,
+      "compEndFrame": 2145,
+      "speed": 1,
+      "cueId": 3
+    },
+    {
+      "videoStartFrame": 2145,
+      "videoEndFrame": 4170,
+      "compStartFrame": 2145,
+      "compEndFrame": 4170,
+      "speed": 1,
+      "cueId": 4
+    },
+    {
+      "videoStartFrame": 4170,
+      "videoEndFrame": 4508,
+      "compStartFrame": 4170,
+      "compEndFrame": 4508,
+      "speed": 1,
+      "cueId": 5
+    },
+    {
+      "videoStartFrame": 4508,
+      "videoEndFrame": 4902,
+      "compStartFrame": 4508,
+      "compEndFrame": 4902,
+      "speed": 1,
+      "cueId": 6
+    },
+    {
+      "videoStartFrame": 4902,
+      "videoEndFrame": 5268,
+      "compStartFrame": 4902,
+      "compEndFrame": 5268,
+      "speed": 1,
+      "cueId": 7
+    },
+    {
+      "videoStartFrame": 5268,
+      "videoEndFrame": 5358,
+      "compStartFrame": 5268,
+      "compEndFrame": 5358,
+      "speed": 1,
+      "cueId": 8
+    },
+    {
+      "videoStartFrame": 5358,
+      "videoEndFrame": 5363,
+      "compStartFrame": 5358,
+      "compEndFrame": 5609,
+      "speed": 0.01992,
+      "cueId": 8
+    },
+    {
+      "videoStartFrame": 5363,
+      "videoEndFrame": 5390,
+      "compStartFrame": 5609,
+      "compEndFrame": 5636,
+      "speed": 1,
+      "cueId": 8
+    },
+    {
+      "videoStartFrame": 5390,
+      "videoEndFrame": 5392,
+      "compStartFrame": 5636,
+      "compEndFrame": 5638,
+      "speed": 1,
+      "cueId": 9
+    },
+    {
+      "videoStartFrame": 5392,
+      "videoEndFrame": 5397,
+      "compStartFrame": 5638,
+      "compEndFrame": 5906,
+      "speed": 0.01866,
+      "cueId": 9
+    },
+    {
+      "videoStartFrame": 5397,
+      "videoEndFrame": 5420,
+      "compStartFrame": 5906,
+      "compEndFrame": 5929,
+      "speed": 1,
+      "cueId": 9
+    },
+    {
+      "videoStartFrame": 5420,
+      "videoEndFrame": 6557,
+      "compStartFrame": 5929,
+      "compEndFrame": 7066,
+      "speed": 1,
+      "cueId": 10
+    },
+    {
+      "videoStartFrame": 6557,
+      "videoEndFrame": 6885,
+      "compStartFrame": 7066,
+      "compEndFrame": 7394,
+      "speed": 1,
+      "cueId": 11
+    },
+    {
+      "videoStartFrame": 6885,
+      "videoEndFrame": 7628,
+      "compStartFrame": 7394,
+      "compEndFrame": 8137,
+      "speed": 1,
+      "cueId": 12
+    }
+  ]
+}

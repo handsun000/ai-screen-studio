@@ -1,0 +1,67 @@
+{
+  "url": "https://getbootstrap.com/docs/5.3/components/modal/",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "requiresLogin": false,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "Bootstrap 모달 가이드 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 450,
+      "description": "라이브 모달 데모 섹션으로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "데모 버튼 위치 확인 대기"
+    },
+    {
+      "type": "click",
+      "selector": "button.btn-primary[data-bs-toggle='modal']:visible, button[data-bs-toggle='modal']:visible, button.btn-primary[data-bs-target='#exampleModalLive']:visible, button[data-bs-target='#exampleModalLive']:visible, button.btn-primary:has-text('Launch demo modal'):visible",
+      "description": "라이브 모달 호출 버튼('Launch demo modal') 클릭",
+      "targetHtml": "<button type=\"button\" class=\"btn btn-primary\" data-bs-toggle=\"modal\" data-bs-target=\"#exampleModalLive\">Launch demo modal</button>"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "모달 다이얼로그 팝업 렌더링 및 백드롭 딤 오버레이 대기"
+    },
+    {
+      "type": "click",
+      "selector": "button.btn-secondary[data-bs-dismiss='modal']:visible, button[data-bs-dismiss='modal']:visible, #exampleModalLive.show button.btn-secondary:has-text('Close'):visible, #exampleModalLive.show button:has-text('Close'):visible, .modal.show button:has-text('Close'):visible, button.btn-secondary:has-text('Close'):visible",
+      "description": "모달 다이얼로그 내부 'Close' 버튼 클릭",
+      "targetHtml": "<button type=\"button\" class=\"btn btn-secondary\" data-bs-dismiss=\"modal\">Close</button>"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "모달 닫힘 감지 및 부모 창 복귀 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 700,
+      "description": "정적 모달 섹션 탐색을 위해 아래로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "정적 모달 컴포넌트 뷰 대기"
+    },
+    {
+      "type": "scroll",
+      "y": -600,
+      "description": "상단으로 다시 스크롤 복귀"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "화면 확인 및 시연 마무리 대기"
+    }
+  ]
+}

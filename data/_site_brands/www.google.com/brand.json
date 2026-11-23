@@ -1,0 +1,12 @@
+{
+  "hostKey": "www.google.com",
+  "originUrl": "https://www.google.com",
+  "siteName": "Google",
+  "manualBadge": "구글 검색 사용 매뉴얼",
+  "tagline": "",
+  "primaryColor": "#8C2600",
+  "secondaryColor": "#761D00",
+  "accentColor": "#A6431C",
+  "heroThumbUrl": "/assets/sites/www.google.com/hero.png",
+  "createdAt": "2026-11-19T02:19:13.392Z"
+}

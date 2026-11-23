@@ -1,0 +1,61 @@
+{
+  "metadata": {
+    "url": "https://ko.wikipedia.org",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 113813,
+    "recordingStart": "2026-11-19T02:30:51.764Z",
+    "calibratedToVideoDurationMs": 113813
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 12652,
+      "description": "위키백과 대문 접속 및 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "type",
+      "timestamp": 14457,
+      "description": "검색창에 '인공지능' 입력 후 Enter",
+      "cursor": {
+        "x": 504,
+        "y": 33
+      },
+      "target": {
+        "x": 488,
+        "y": 17,
+        "width": 423,
+        "height": 32
+      },
+      "keys": "인공지능"
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 106095,
+      "description": "위키백과 문서 로딩 대기"
+    },
+    {
+      "id": 4,
+      "type": "scroll",
+      "timestamp": 108608,
+      "description": "문서 본문 내용 스크롤 탐색",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 109217,
+      "description": "문서 확인 및 시연 마무리"
+    }
+  ]
+}

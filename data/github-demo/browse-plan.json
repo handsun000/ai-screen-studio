@@ -1,0 +1,35 @@
+{
+  "url": "https://github.com",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "requiresLogin": false,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "GitHub 메인 랜딩 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 450,
+      "description": "GitHub 주요 기능 소개 섹션으로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "소개 영역 뷰 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 800,
+      "description": "추가 개발 플랫폼 안내 영역으로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "화면 확인 및 시연 마무리"
+    }
+  ]
+}

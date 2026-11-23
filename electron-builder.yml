@@ -2,6 +2,12 @@ appId: com.screendemo.studio
 productName: Screen Demo Studio
 copyright: Copyright © 2026 Screen Demo Studio
 
+publish:
+  provider: github
+  owner: handsun000
+  repo: ai-screen-studio
+  releaseType: release
+
 directories:
   output: dist
   buildResources: assets

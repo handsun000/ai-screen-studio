@@ -1,0 +1,94 @@
+{
+  "totalDurationFrames": 1227,
+  "rawDurationFrames": 1227,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 1227,
+      "compStartFrame": 12,
+      "compEndFrame": 1227,
+      "speed": 1,
+      "cueId": 1
+    }
+  ],
+  "narration": {
+    "slug": "github-demo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "그룹웨어 사용 매뉴얼",
+      "title": "그룹웨어 접속 및 기본 화면 안내",
+      "summary": "그룹웨어 접속 및 기본 화면 구성을 안내합니다.",
+      "items": [
+        {
+          "title": "기본 화면 및 메뉴 둘러보기",
+          "description": "그룹웨어의 주요 업무 메뉴와 기본 인터페이스 구성을 소개합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "github.com",
+        "originUrl": "https://github.com",
+        "siteName": "GitHub",
+        "manualBadge": "GitHub 사용 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#24292F",
+        "secondaryColor": "#0969DA",
+        "accentColor": "#2DA44E",
+        "heroThumbUrl": "/assets/sites/github.com/hero.png",
+        "createdAt": "2026-11-19T02:34:19.912Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "github.com",
+      "originUrl": "https://github.com",
+      "siteName": "GitHub",
+      "manualBadge": "GitHub 사용 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#24292F",
+      "secondaryColor": "#0969DA",
+      "accentColor": "#2DA44E",
+      "heroThumbUrl": "/assets/sites/github.com/hero.png",
+      "createdAt": "2026-11-19T02:34:19.912Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 11856,
+    "updatedAt": "2026-11-23T02:05:25.722Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 11456,
+        "videoStartMs": 200,
+        "videoEndMs": 20456,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "그룹웨어는 사내 소통과 전반적인 업무 처리를 통합 지원하는 협업 플랫폼입니다. 이번 영상에서는 포털 기본 화면 구성과 주요 기능 메뉴를 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 11456,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|그룹웨어는 사내 소통과 전반적인 업무 처리를 통합 지원하는 협업 플랫폼입니다. 이번 영상에서는 포털 기본 화면 구성과 주요 기능 메뉴를 안내합니다.",
+        "audioDurationMs": 11256,
+        "audioFile": "narration/github-demo/cue-01.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"그룹웨어 사용 매뉴얼\",\"title\":\"그룹웨어 접속 및 기본 화면 안내\",\"summary\":\"그룹웨어 접속 및 기본 화면 구성을 안내합니다.\",\"items\":[{\"title\":\"기본 화면 및 메뉴 둘러보기\",\"description\":\"그룹웨어의 주요 업무 메뉴와 기본 인터페이스 구성을 소개합니다.\"}],\"hostKey\":\"github.com\",\"primaryColor\":\"#24292F\",\"cue0Text\":\"그룹웨어는 사내 소통과 전반적인 업무 처리를 통합 지원하는 협업 플랫폼입니다. 이번 영상에서는 포털 기본 화면 구성과 주요 기능 메뉴를 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|그룹웨어는 사내 소통과 전반적인 업무 처리를 통합 지원하는 협업 플랫폼입니다. 이번 영상에서는 포털 기본 화면 구성과 주요 기능 메뉴를 안내합니다.\",\"introDurationMs\":11856}"
+  }
+}

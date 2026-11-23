@@ -1,0 +1,13 @@
+{
+  "hostKey": "todomvc.com",
+  "originUrl": "https://todomvc.com/examples/react/dist/",
+  "siteName": "TodoMVC",
+  "manualBadge": "할 일 관리 시스템 매뉴얼",
+  "tagline": "",
+  "primaryColor": "#8DDBFB",
+  "secondaryColor": "#76A6BF",
+  "accentColor": "#A7FFFF",
+  "logoUrl": "/assets/sites/todomvc.com/logo.png",
+  "heroThumbUrl": "/assets/sites/todomvc.com/hero.png",
+  "createdAt": "2026-11-19T07:13:22.968Z"
+}

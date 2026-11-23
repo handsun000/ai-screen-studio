@@ -1,0 +1,311 @@
+{
+  "totalDurationFrames": 4480,
+  "rawDurationFrames": 4238,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 978,
+      "endFrame": 1688,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 851,
+        "y": 163
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Typing: 1. 파이프라인 정밀 검증 + typing: 2. 실시간 AI 음성 대본 생성 + typing: 3. 카메라 줌 모션 렌더링 + typing: 4. 단독 실행 패키징 점검"
+    },
+    {
+      "momentId": 10,
+      "startFrame": 3009,
+      "endFrame": 3949,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 1085,
+        "y": 336
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Click at (1110, 225) + Click at (855, 345) + Click at (1082, 455) + Click at (1161, 395) + Click at (1315, 275) + Click at (1031, 217)"
+    }
+  ],
+  "narration": {
+    "slug": "hardcore-todo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "업무 관리 사용 매뉴얼",
+      "title": "할 일 관리 및 업무 상태 필터링 가이드",
+      "summary": "할 일 등록부터 상태별 조회와 목록 정리 기능을 안내합니다.",
+      "items": [
+        {
+          "title": "신규 할 일 등록",
+          "description": "업무 입력창을 통한 새로운 작업 항목 등록 방법을 소개합니다."
+        },
+        {
+          "title": "업무 진행 상태 변경",
+          "description": "체크박스를 활용한 업무 완료 처리 및 상태 전환 기능을 안내합니다."
+        },
+        {
+          "title": "상태별 필터 조회 및 정리",
+          "description": "진행 중·완료 필터 조회와 완료 항목 일괄 정리 방법을 소개합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "todomvc.com",
+        "originUrl": "https://todomvc.com/examples/react/dist/",
+        "siteName": "TodoMVC",
+        "manualBadge": "할 일 관리 시스템 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#8DDBFB",
+        "secondaryColor": "#76A6BF",
+        "accentColor": "#A7FFFF",
+        "logoUrl": "/assets/sites/todomvc.com/logo.png",
+        "heroThumbUrl": "/assets/sites/todomvc.com/hero.png",
+        "createdAt": "2026-11-19T07:13:22.968Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "todomvc.com",
+      "originUrl": "https://todomvc.com/examples/react/dist/",
+      "siteName": "TodoMVC",
+      "manualBadge": "할 일 관리 시스템 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#8DDBFB",
+      "secondaryColor": "#76A6BF",
+      "accentColor": "#A7FFFF",
+      "logoUrl": "/assets/sites/todomvc.com/logo.png",
+      "heroThumbUrl": "/assets/sites/todomvc.com/hero.png",
+      "createdAt": "2026-11-19T07:13:22.968Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 14424,
+    "updatedAt": "2026-11-23T02:05:25.690Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 14024,
+        "videoStartMs": 200,
+        "videoEndMs": 16250,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 14024,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.",
+        "audioDurationMs": 13824,
+        "audioFile": "narration/hardcore-todo/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 16250,
+        "endMs": 23138,
+        "videoStartMs": 16250,
+        "videoEndMs": 50000,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "상단 입력창에 처리해야 할 주요 업무 항목들을 순차적으로 입력하여 목록에 등록합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 16250,
+        "compEndMs": 23138,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|상단 입력창에 처리해야 할 주요 업무 항목들을 순차적으로 입력하여 목록에 등록합니다.",
+        "audioDurationMs": 6888,
+        "audioFile": "narration/hardcore-todo/cue-02.mp3"
+      },
+      {
+        "id": 3,
+        "startMs": 50000,
+        "endMs": 55448,
+        "videoStartMs": 50000,
+        "videoEndMs": 55092,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "처리가 완료된 업무의 체크박스를 선택하여 완료 상태로 전환합니다.",
+        "autoHoldMs": 536,
+        "effectiveDeltaMs": 536,
+        "playbackRate": 1,
+        "compStartMs": 50000,
+        "compEndMs": 55448,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|처리가 완료된 업무의 체크박스를 선택하여 완료 상태로 전환합니다.",
+        "audioDurationMs": 5448,
+        "audioFile": "narration/hardcore-todo/cue-03.mp3"
+      },
+      {
+        "id": 4,
+        "startMs": 55633,
+        "endMs": 62017,
+        "videoStartMs": 55092,
+        "videoEndMs": 61483,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "하단 필터 메뉴를 통해 진행 중인 업무와 완료된 업무를 상태별로 구분하여 조회합니다.",
+        "autoHoldMs": 173,
+        "effectiveDeltaMs": 173,
+        "playbackRate": 1,
+        "compStartMs": 55633,
+        "compEndMs": 62017,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|하단 필터 메뉴를 통해 진행 중인 업무와 완료된 업무를 상태별로 구분하여 조회합니다.",
+        "audioDurationMs": 6384,
+        "audioFile": "narration/hardcore-todo/cue-04.mp3"
+      },
+      {
+        "id": 5,
+        "startMs": 62200,
+        "endMs": 68128,
+        "videoStartMs": 61483,
+        "videoEndMs": 64274,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "완료 항목 정리 버튼을 눌러 처리가 끝난 업무들을 목록에서 일괄 정리합니다.",
+        "autoHoldMs": 3317,
+        "effectiveDeltaMs": 3317,
+        "playbackRate": 1,
+        "compStartMs": 62200,
+        "compEndMs": 68128,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|완료 항목 정리 버튼을 눌러 처리가 끝난 업무들을 목록에서 일괄 정리합니다.",
+        "audioDurationMs": 5928,
+        "audioFile": "narration/hardcore-todo/cue-05.mp3"
+      },
+      {
+        "id": 6,
+        "startMs": 68300,
+        "endMs": 74252,
+        "videoStartMs": 64274,
+        "videoEndMs": 70633,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "전체 보기 탭으로 이동하여 현재 유지 중인 잔여 업무 목록을 최종 확인합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 68300,
+        "compEndMs": 74252,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|전체 보기 탭으로 이동하여 현재 유지 중인 잔여 업무 목록을 최종 확인합니다.",
+        "audioDurationMs": 5952,
+        "audioFile": "narration/hardcore-todo/cue-06.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"업무 관리 사용 매뉴얼\",\"title\":\"할 일 관리 및 업무 상태 필터링 가이드\",\"summary\":\"할 일 등록부터 상태별 조회와 목록 정리 기능을 안내합니다.\",\"items\":[{\"title\":\"신규 할 일 등록\",\"description\":\"업무 입력창을 통한 새로운 작업 항목 등록 방법을 소개합니다.\"},{\"title\":\"업무 진행 상태 변경\",\"description\":\"체크박스를 활용한 업무 완료 처리 및 상태 전환 기능을 안내합니다.\"},{\"title\":\"상태별 필터 조회 및 정리\",\"description\":\"진행 중·완료 필터 조회와 완료 항목 일괄 정리 방법을 소개합니다.\"}],\"hostKey\":\"todomvc.com\",\"primaryColor\":\"#8DDBFB\",\"cue0Text\":\"할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|할 일 관리 도구는 개인과 팀의 업무 항목을 체계적으로 기록하고 처리 현황을 점검하는 기능입니다. 이번 영상에서는 업무 등록부터 상태별 필터링과 완료 내역 정리 방법을 안내합니다.\",\"introDurationMs\":14424}"
+  },
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 975,
+      "compStartFrame": 12,
+      "compEndFrame": 975,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 975,
+      "videoEndFrame": 3000,
+      "compStartFrame": 975,
+      "compEndFrame": 3000,
+      "speed": 1,
+      "cueId": 2
+    },
+    {
+      "videoStartFrame": 3000,
+      "videoEndFrame": 3274,
+      "compStartFrame": 3000,
+      "compEndFrame": 3274,
+      "speed": 1,
+      "cueId": 3
+    },
+    {
+      "videoStartFrame": 3274,
+      "videoEndFrame": 3279,
+      "compStartFrame": 3274,
+      "compEndFrame": 3311,
+      "speed": 0.13514,
+      "cueId": 3
+    },
+    {
+      "videoStartFrame": 3279,
+      "videoEndFrame": 3306,
+      "compStartFrame": 3311,
+      "compEndFrame": 3338,
+      "speed": 1,
+      "cueId": 3
+    },
+    {
+      "videoStartFrame": 3306,
+      "videoEndFrame": 3657,
+      "compStartFrame": 3338,
+      "compEndFrame": 3689,
+      "speed": 1,
+      "cueId": 4
+    },
+    {
+      "videoStartFrame": 3657,
+      "videoEndFrame": 3662,
+      "compStartFrame": 3689,
+      "compEndFrame": 3705,
+      "speed": 0.3125,
+      "cueId": 4
+    },
+    {
+      "videoStartFrame": 3662,
+      "videoEndFrame": 3689,
+      "compStartFrame": 3705,
+      "compEndFrame": 3732,
+      "speed": 1,
+      "cueId": 4
+    },
+    {
+      "videoStartFrame": 3689,
+      "videoEndFrame": 3824,
+      "compStartFrame": 3732,
+      "compEndFrame": 3867,
+      "speed": 1,
+      "cueId": 5
+    },
+    {
+      "videoStartFrame": 3824,
+      "videoEndFrame": 3829,
+      "compStartFrame": 3867,
+      "compEndFrame": 4071,
+      "speed": 0.02451,
+      "cueId": 5
+    },
+    {
+      "videoStartFrame": 3829,
+      "videoEndFrame": 3856,
+      "compStartFrame": 4071,
+      "compEndFrame": 4098,
+      "speed": 1,
+      "cueId": 5
+    },
+    {
+      "videoStartFrame": 3856,
+      "videoEndFrame": 4238,
+      "compStartFrame": 4098,
+      "compEndFrame": 4480,
+      "speed": 1,
+      "cueId": 6
+    }
+  ]
+}

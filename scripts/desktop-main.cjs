@@ -5,6 +5,18 @@ const http = require("http");
 const { spawn, execSync } = require("child_process");
 const { setupBundledEnvironment } = require("./bundled-env.cjs");
 
+let autoUpdater = null;
+try {
+  const updaterModule = require("electron-updater");
+  autoUpdater = updaterModule.autoUpdater;
+  if (autoUpdater) {
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+  }
+} catch (err) {
+  console.warn("[Desktop] electron-updater not loaded:", err.message);
+}
+
 const ROOT_DIR = path.resolve(__dirname, "..");
 setupBundledEnvironment(ROOT_DIR);
 
@@ -60,6 +72,117 @@ function applyOverlayTheme(theme) {
 
 ipcMain.on("desktop:set-theme", (_event, theme) => {
   applyOverlayTheme(theme);
+});
+
+function setupAutoUpdater(win) {
+  if (!autoUpdater || !win) return;
+
+  function broadcast(eventName, payload) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("app-update-event", eventName, payload);
+    }
+  }
+
+  autoUpdater.removeAllListeners();
+
+  autoUpdater.on("checking-for-update", () => {
+    broadcast("checking", { version: app.getVersion() });
+  });
+
+  autoUpdater.on("update-available", (info) => {
+    broadcast("available", {
+      version: info.version,
+      releaseName: info.releaseName || `v${info.version}`,
+      releaseNotes: typeof info.releaseNotes === "string" ? info.releaseNotes : "",
+      releaseDate: info.releaseDate,
+      isSimulation: false,
+    });
+  });
+
+  autoUpdater.on("update-not-available", (info) => {
+    broadcast("not-available", {
+      version: info?.version || app.getVersion(),
+      isSimulation: false,
+    });
+  });
+
+  autoUpdater.on("download-progress", (progressObj) => {
+    broadcast("download-progress", {
+      percent: Math.round(progressObj.percent),
+      bytesPerSecond: progressObj.bytesPerSecond,
+      transferred: progressObj.transferred,
+      total: progressObj.total,
+    });
+  });
+
+  autoUpdater.on("update-downloaded", (info) => {
+    broadcast("downloaded", {
+      version: info.version,
+      releaseName: info.releaseName,
+    });
+  });
+
+  autoUpdater.on("error", (err) => {
+    broadcast("error", {
+      message: err?.message || String(err),
+    });
+  });
+}
+
+ipcMain.on("desktop:app-update-check", async () => {
+  if (!autoUpdater) return;
+  try {
+    if (app.isPackaged) {
+      await autoUpdater.checkForUpdates();
+    } else {
+      console.log("[Desktop] Dev mode update check triggered (trying GitHub release)...");
+      try {
+        await autoUpdater.checkForUpdates();
+      } catch (err) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("app-update-event", "not-available", {
+            version: app.getVersion(),
+            message: "개발 모드: GitHub 릴리즈 에셋이 아직 없거나 로컬 개발 중입니다.",
+          });
+        }
+      }
+    }
+  } catch (err) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("app-update-event", "error", { message: err.message });
+    }
+  }
+});
+
+ipcMain.on("desktop:app-update-download", async () => {
+  if (!autoUpdater) return;
+  try {
+    await autoUpdater.downloadUpdate();
+  } catch (err) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("app-update-event", "error", { message: err.message });
+    }
+  }
+});
+
+ipcMain.on("desktop:app-update-quit-and-install", () => {
+  if (!autoUpdater) return;
+  stopBackendServer();
+  autoUpdater.quitAndInstall(false, true);
+});
+
+// 테스트 및 시뮬레이션용 IPC 핸들러
+ipcMain.on("desktop:app-update-simulate", (_event, options) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const targetVer = options?.version || "0.2.0";
+
+  // 1. Available 알림
+  mainWindow.webContents.send("app-update-event", "available", {
+    version: targetVer,
+    releaseName: `Screen Demo Studio v${targetVer} (시뮬레이션)`,
+    releaseNotes: `### ✨ 주요 변경 내역 (v${targetVer})\n\n- Antigravity 스타일 우측 상단 자동 업데이트 위젯\n- 원클릭 다운로드 & 백그라운드 설치 지원\n- 헬스체크 및 안정성 최적화`,
+    isSimulation: true,
+  });
 });
 
 function checkServerReady() {
@@ -298,6 +421,17 @@ async function createWindow() {
   }
 
   await mainWindow.loadURL(DASHBOARD_URL);
+
+  setupAutoUpdater(mainWindow);
+
+  // Check for updates in background shortly after startup
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && autoUpdater) {
+      if (app.isPackaged) {
+        autoUpdater.checkForUpdates().catch(() => {});
+      }
+    }
+  }, 4000);
 
   mainWindow.on("closed", () => {
     mainWindow = null;

@@ -1,0 +1,28 @@
+{
+  "url": "https://www.google.com",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "requiresLogin": false,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "구글 홈페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "type": "type",
+      "selector": "textarea[name='q']:visible, input[name='q']:visible",
+      "text": "Playwright 브라우저 자동화",
+      "pressEnter": true,
+      "description": "검색창에 'Playwright 브라우저 자동화' 입력 후 Enter",
+      "targetHtml": "<textarea name=\"q\" class=\"gLFyf\" rows=\"1\"></textarea>"
+    },
+    {
+      "type": "wait",
+      "ms": 2500,
+      "description": "검색 결과 페이지 로딩 대기"
+    }
+  ]
+}

@@ -5,6 +5,25 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setTheme: (theme) => {
     ipcRenderer.send("desktop:set-theme", theme);
   },
+  appUpdate: {
+    checkForUpdates: () => {
+      ipcRenderer.send("desktop:app-update-check");
+    },
+    downloadUpdate: () => {
+      ipcRenderer.send("desktop:app-update-download");
+    },
+    quitAndInstall: () => {
+      ipcRenderer.send("desktop:app-update-quit-and-install");
+    },
+    simulateTest: (options) => {
+      ipcRenderer.send("desktop:app-update-simulate", options);
+    },
+    onUpdateEvent: (callback) => {
+      const listener = (_event, eventName, data) => callback(eventName, data);
+      ipcRenderer.on("app-update-event", listener);
+      return () => ipcRenderer.removeListener("app-update-event", listener);
+    },
+  },
 });
 
 window.addEventListener("DOMContentLoaded", () => {

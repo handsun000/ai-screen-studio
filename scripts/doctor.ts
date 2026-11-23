@@ -380,6 +380,30 @@ async function runDoctor() {
   );
 
   // ---------------------------------------------------------------------------
+  // 7. 인앱 자동 업데이트 & 릴리즈 파이프라인 점검 (Antigravity Style Auto-Update)
+  // ---------------------------------------------------------------------------
+  const builderYamlPath = path.join(ROOT_DIR, "electron-builder.yml");
+  const hasBuilder = fs.existsSync(builderYamlPath);
+  let publishConfigValid = false;
+  if (hasBuilder) {
+    const bText = fs.readFileSync(builderYamlPath, "utf-8");
+    publishConfigValid = bText.includes("provider: github") && bText.includes("repo: ai-screen-studio");
+  }
+
+  const pkgJsonPath = path.join(ROOT_DIR, "package.json");
+  const pkgData = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
+  const hasUpdaterDep = Boolean(pkgData.dependencies?.["electron-updater"]);
+
+  addResult(
+    "7. 자동 업데이트",
+    "GitHub 릴리즈 & electron-updater",
+    publishConfigValid && hasUpdaterDep ? "PASS" : "FAIL",
+    publishConfigValid && hasUpdaterDep
+      ? `GitHub Releases 연동(handsun000/ai-screen-studio) · 앱 버전 v${pkgData.version} · electron-updater 완비`
+      : `설정 누락 (publish: ${publishConfigValid}, electron-updater: ${hasUpdaterDep})`
+  );
+
+  // ---------------------------------------------------------------------------
   // 결과 리포트 출력
   // ---------------------------------------------------------------------------
   for (const item of results) {

@@ -1524,13 +1524,7 @@ async function isSessionValid(
     });
     const checkPage = await checkContext.newPage();
 
-    let targetTestUrl = url;
-    try {
-      const parsed = new URL(url);
-      if (parsed.pathname === "" || parsed.pathname === "/") {
-        targetTestUrl = new URL("/ekp/main/home/homGwMain", url).toString();
-      }
-    } catch {}
+    const targetTestUrl = url;
 
     await checkPage.goto(targetTestUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
     // Brief sleep to catch client-side URL redirects (e.g. location.href = '/login')
@@ -2684,13 +2678,7 @@ async function main() {
     await page.bringToFront().catch(() => { });
     bringWindowToForeground();
   }
-  let targetNavUrl = plan.url;
-  try {
-    const parsed = new URL(plan.url);
-    if (parsed.pathname === "" || parsed.pathname === "/") {
-      targetNavUrl = new URL("/ekp/main/home/homGwMain", plan.url).toString();
-    }
-  } catch {}
+  const targetNavUrl = plan.url;
 
   console.log(`페이지 이동 중: ${targetNavUrl}`);
   await page.goto(targetNavUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
@@ -3812,7 +3800,7 @@ async function main() {
                 })();
               `).catch(() => {});
               await context.clearCookies().catch(() => {});
-              const rootLoginUrl = new URL("/ekp/main/home/homGwMain", page.url()).href;
+              const rootLoginUrl = plan.url;
               await page.goto(rootLoginUrl, { waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => {});
               await page.locator("input#userId:visible, input[name='userId']:visible").first().waitFor({ state: "visible", timeout: 10000 }).catch(() => {});
             } else if (isLoginAction) {

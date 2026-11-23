@@ -1,0 +1,139 @@
+{
+  "totalDurationFrames": 1546,
+  "rawDurationFrames": 1547,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 983,
+      "endFrame": 1103,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 651,
+        "y": 122
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Typing: Screen Demo Studio 자동화"
+    }
+  ],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 980,
+      "compStartFrame": 12,
+      "compEndFrame": 980,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 980,
+      "videoEndFrame": 1547,
+      "compStartFrame": 980,
+      "compEndFrame": 1546,
+      "speed": 1.00177,
+      "cueId": 2
+    }
+  ],
+  "narration": {
+    "slug": "naver-demo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "포털 활용 매뉴얼",
+      "title": "통합 검색 활용 가이드",
+      "summary": "포털 내 원하는 정보를 빠르게 찾는 검색 기능을 안내합니다.",
+      "items": [
+        {
+          "title": "통합 검색창 진입",
+          "description": "포털 메인 화면의 통합 검색창 위치와 기본 인터페이스를 확인합니다."
+        },
+        {
+          "title": "검색어 입력 및 결과 조회",
+          "description": "원하는 키워드를 입력하여 관련 문서와 정보를 신속하게 탐색하는 방법을 안내합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "www.naver.com",
+        "originUrl": "https://www.naver.com",
+        "siteName": "네이버",
+        "manualBadge": "포털 서비스 사용 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#03C75A",
+        "secondaryColor": "#039744",
+        "accentColor": "#15F784",
+        "heroThumbUrl": "/assets/sites/www.naver.com/hero.png",
+        "createdAt": "2026-11-19T02:25:34.051Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "www.naver.com",
+      "originUrl": "https://www.naver.com",
+      "siteName": "네이버",
+      "manualBadge": "포털 서비스 사용 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#03C75A",
+      "secondaryColor": "#039744",
+      "accentColor": "#15F784",
+      "heroThumbUrl": "/assets/sites/www.naver.com/hero.png",
+      "createdAt": "2026-11-19T02:25:34.051Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 14208,
+    "updatedAt": "2026-11-23T02:05:25.767Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 13808,
+        "videoStartMs": 200,
+        "videoEndMs": 16336,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "통합 검색은 포털 전반에 등록된 방대한 업무 자료와 콘텐츠를 신속하게 찾아주는 핵심 도구입니다. 이번 영상에서는 키워드 입력으로 원하는 정보를 빠르게 탐색하는 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 13808,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 포털 전반에 등록된 방대한 업무 자료와 콘텐츠를 신속하게 찾아주는 핵심 도구입니다. 이번 영상에서는 키워드 입력으로 원하는 정보를 빠르게 탐색하는 방법을 안내합니다.",
+        "audioDurationMs": 13608,
+        "audioFile": "narration/naver-demo/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 16333,
+        "endMs": 24133,
+        "videoStartMs": 16336,
+        "videoEndMs": 25775,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "필요한 정보와 문서를 한눈에 찾을 수 있는 통합 검색창에 검색 키워드를 입력하고 검색 결과를 조회합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 16333,
+        "compEndMs": 24133,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|필요한 정보와 문서를 한눈에 찾을 수 있는 통합 검색창에 검색 키워드를 입력하고 검색 결과를 조회합니다.",
+        "audioDurationMs": 7800,
+        "audioFile": "narration/naver-demo/cue-02.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"포털 활용 매뉴얼\",\"title\":\"통합 검색 활용 가이드\",\"summary\":\"포털 내 원하는 정보를 빠르게 찾는 검색 기능을 안내합니다.\",\"items\":[{\"title\":\"통합 검색창 진입\",\"description\":\"포털 메인 화면의 통합 검색창 위치와 기본 인터페이스를 확인합니다.\"},{\"title\":\"검색어 입력 및 결과 조회\",\"description\":\"원하는 키워드를 입력하여 관련 문서와 정보를 신속하게 탐색하는 방법을 안내합니다.\"}],\"hostKey\":\"www.naver.com\",\"primaryColor\":\"#03C75A\",\"cue0Text\":\"통합 검색은 포털 전반에 등록된 방대한 업무 자료와 콘텐츠를 신속하게 찾아주는 핵심 도구입니다. 이번 영상에서는 키워드 입력으로 원하는 정보를 빠르게 탐색하는 방법을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 포털 전반에 등록된 방대한 업무 자료와 콘텐츠를 신속하게 찾아주는 핵심 도구입니다. 이번 영상에서는 키워드 입력으로 원하는 정보를 빠르게 탐색하는 방법을 안내합니다.\",\"introDurationMs\":14208}"
+  }
+}

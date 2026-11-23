@@ -1,0 +1,12 @@
+{
+  "hostKey": "www.naver.com",
+  "originUrl": "https://www.naver.com",
+  "siteName": "네이버",
+  "manualBadge": "포털 서비스 사용 매뉴얼",
+  "tagline": "",
+  "primaryColor": "#03C75A",
+  "secondaryColor": "#039744",
+  "accentColor": "#15F784",
+  "heroThumbUrl": "/assets/sites/www.naver.com/hero.png",
+  "createdAt": "2026-11-19T02:25:34.051Z"
+}

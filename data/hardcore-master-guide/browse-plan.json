@@ -1,0 +1,194 @@
+{
+  "baseUrl": "",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "recordedByEyedropper": true,
+  "mergedFromSlugs": [
+    "hardcore-todo",
+    "hardcore-modal"
+  ],
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "[챕터 1: hardcore-todo] TodoMVC 태스크 관리 시스템 접속 및 초기 화면 렌더링 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input.new-todo:visible",
+      "text": "1. 파이프라인 정밀 검증",
+      "pressEnter": true,
+      "description": "첫 번째 할 일 '1. 파이프라인 정밀 검증' 입력 후 등록",
+      "targetHtml": "<input class=\"new-todo\" placeholder=\"What needs to be done?\" autofocus=\"\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "첫 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input.new-todo:visible",
+      "text": "2. 실시간 AI 음성 대본 생성",
+      "pressEnter": true,
+      "description": "두 번째 할 일 '2. 실시간 AI 음성 대본 생성' 입력 후 등록",
+      "targetHtml": "<input class=\"new-todo\" placeholder=\"What needs to be done?\" autofocus=\"\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "두 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input.new-todo:visible",
+      "text": "3. 카메라 줌 모션 렌더링",
+      "pressEnter": true,
+      "description": "세 번째 할 일 '3. 카메라 줌 모션 렌더링' 입력 후 등록",
+      "targetHtml": "<input class=\"new-todo\" placeholder=\"What needs to be done?\" autofocus=\"\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "세 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input.new-todo:visible",
+      "text": "4. 단독 실행 패키징 점검",
+      "pressEnter": true,
+      "description": "네 번째 할 일 '4. 단독 실행 패키징 점검' 입력 후 등록",
+      "targetHtml": "<input class=\"new-todo\" placeholder=\"What needs to be done?\" autofocus=\"\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "등록된 4개 할 일 목록 확인"
+    },
+    {
+      "type": "click",
+      "selector": "label:has-text('1. 파이프라인 정밀 검증'):visible",
+      "description": "첫 번째 할 일 완료 체크박스 클릭",
+      "targetHtml": "<input class=\"toggle\" type=\"checkbox\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "완료 상태 반영 대기"
+    },
+    {
+      "type": "click",
+      "selector": ".todo-list li:nth-child(3) input.toggle:visible, .todo-list li:nth-child(3) label:visible",
+      "description": "세 번째 할 일 완료 체크박스 클릭",
+      "targetHtml": "<input class=\"toggle\" type=\"checkbox\">"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "완료 상태 반영 대기"
+    },
+    {
+      "type": "click",
+      "selector": "ul.filters a[href='#/active']:visible, ul.filters a:has-text('Active'):visible",
+      "description": "미완료 항목 필터 탭 클릭",
+      "targetHtml": "<a href=\"#/active\">Active</a>"
+    },
+    {
+      "type": "wait",
+      "ms": 1800,
+      "description": "미완료 항목 필터 결과 확인"
+    },
+    {
+      "type": "click",
+      "selector": "ul.filters a[href='#/completed']:visible, ul.filters a:has-text('Completed'):visible",
+      "description": "완료 항목 필터 탭 클릭",
+      "targetHtml": "<a href=\"#/completed\">Completed</a>"
+    },
+    {
+      "type": "wait",
+      "ms": 1800,
+      "description": "완료 항목 필터 결과 확인"
+    },
+    {
+      "type": "click",
+      "selector": "button.clear-completed:has-text('Clear completed'):visible",
+      "description": "완료 항목 일괄 정리 버튼 클릭",
+      "targetHtml": "<button class=\"clear-completed\">Clear completed</button>"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "정리 완료 후 상태 대기"
+    },
+    {
+      "type": "click",
+      "selector": "ul.filters a[href='#/']:visible, ul.filters a:has-text('All'):visible",
+      "description": "전체 목록 필터 탭 클릭하여 복귀",
+      "targetHtml": "<a href=\"#/\">All</a>"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "최종 정리된 태스크 목록 확인 및 시연 마무리"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "[챕터 2: hardcore-modal] Bootstrap 모달 가이드 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 450,
+      "description": "라이브 모달 데모 섹션으로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "데모 버튼 위치 확인 대기"
+    },
+    {
+      "type": "click",
+      "selector": "button.btn-primary[data-bs-toggle='modal']:visible, button[data-bs-toggle='modal']:visible, button.btn-primary[data-bs-target='#exampleModalLive']:visible, button[data-bs-target='#exampleModalLive']:visible, button.btn-primary:has-text('Launch demo modal'):visible",
+      "description": "라이브 모달 호출 버튼('Launch demo modal') 클릭",
+      "targetHtml": "<button type=\"button\" class=\"btn btn-primary\" data-bs-toggle=\"modal\" data-bs-target=\"#exampleModalLive\">Launch demo modal</button>"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "모달 다이얼로그 팝업 렌더링 및 백드롭 딤 오버레이 대기"
+    },
+    {
+      "type": "click",
+      "selector": "button.btn-secondary[data-bs-dismiss='modal']:visible, button[data-bs-dismiss='modal']:visible, #exampleModalLive.show button.btn-secondary:has-text('Close'):visible, #exampleModalLive.show button:has-text('Close'):visible, .modal.show button:has-text('Close'):visible, button.btn-secondary:has-text('Close'):visible",
+      "description": "모달 다이얼로그 내부 'Close' 버튼 클릭",
+      "targetHtml": "<button type=\"button\" class=\"btn btn-secondary\" data-bs-dismiss=\"modal\">Close</button>"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "모달 닫힘 감지 및 부모 창 복귀 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 700,
+      "description": "정적 모달 섹션 탐색을 위해 아래로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "정적 모달 컴포넌트 뷰 대기"
+    },
+    {
+      "type": "scroll",
+      "y": -600,
+      "description": "상단으로 다시 스크롤 복귀"
+    },
+    {
+      "type": "wait",
+      "ms": 2000,
+      "description": "화면 확인 및 시연 마무리 대기"
+    }
+  ]
+}

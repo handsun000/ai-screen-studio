@@ -1,0 +1,13 @@
+{
+  "hostKey": "ko.wikipedia.org",
+  "originUrl": "https://ko.wikipedia.org",
+  "siteName": "위키백과",
+  "manualBadge": "위키백과 이용 매뉴얼",
+  "tagline": "",
+  "primaryColor": "#3366CC",
+  "secondaryColor": "#2B4E9B",
+  "accentColor": "#488AFF",
+  "logoUrl": "/assets/sites/ko.wikipedia.org/logo.png",
+  "heroThumbUrl": "/assets/sites/ko.wikipedia.org/hero.png",
+  "createdAt": "2026-11-19T02:33:07.854Z"
+}

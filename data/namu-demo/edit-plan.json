@@ -1,0 +1,139 @@
+{
+  "totalDurationFrames": 1732,
+  "rawDurationFrames": 1733,
+  "fps": 60,
+  "defaultZoom": 1,
+  "segments": [
+    {
+      "momentId": 2,
+      "startFrame": 1113,
+      "endFrame": 1191,
+      "speed": 1,
+      "zoom": 1.18,
+      "zoomTarget": {
+        "x": 1278,
+        "y": 28
+      },
+      "easeInFrames": 18,
+      "easeOutFrames": 20,
+      "description": "Typing: 인공지능"
+    }
+  ],
+  "timeRegions": [
+    {
+      "videoStartFrame": 0,
+      "videoEndFrame": 12,
+      "compStartFrame": 0,
+      "compEndFrame": 12,
+      "speed": 1
+    },
+    {
+      "videoStartFrame": 12,
+      "videoEndFrame": 1110,
+      "compStartFrame": 12,
+      "compEndFrame": 1110,
+      "speed": 1,
+      "cueId": 1
+    },
+    {
+      "videoStartFrame": 1110,
+      "videoEndFrame": 1733,
+      "compStartFrame": 1110,
+      "compEndFrame": 1732,
+      "speed": 1.00161,
+      "cueId": 2
+    }
+  ],
+  "narration": {
+    "slug": "namu-demo",
+    "voice": "ko-KR-SunHiNeural",
+    "rate": "+5%",
+    "pitch": "+0Hz",
+    "style": "manual",
+    "enabled": true,
+    "showSubtitles": true,
+    "showIntroToc": true,
+    "introToc": {
+      "enabled": true,
+      "badge": "그룹웨어 사용 매뉴얼",
+      "title": "그룹웨어 통합 검색 활용 안내",
+      "summary": "원하는 사내 정보를 빠르게 찾는 통합 검색 기능을 안내합니다.",
+      "items": [
+        {
+          "title": "통합 검색창 위치 확인",
+          "description": "포털 내 문서와 게시물을 신속히 탐색하는 상단 통합 검색 영역을 소개합니다."
+        },
+        {
+          "title": "키워드 검색 및 결과 조회",
+          "description": "업무 키워드를 입력하여 관련 전자결재, 메일, 게시글을 통합 조회하는 방법을 안내합니다."
+        }
+      ],
+      "siteBrand": {
+        "hostKey": "namu.wiki",
+        "originUrl": "https://namu.wiki",
+        "siteName": "나무위키",
+        "manualBadge": "나무위키 사용 매뉴얼",
+        "tagline": "",
+        "primaryColor": "#DFFFFF",
+        "secondaryColor": "#BBC2C2",
+        "accentColor": "#FEFFFF",
+        "heroThumbUrl": "/assets/sites/namu.wiki/hero.png",
+        "createdAt": "2026-11-19T02:30:18.142Z"
+      }
+    },
+    "siteBrand": {
+      "hostKey": "namu.wiki",
+      "originUrl": "https://namu.wiki",
+      "siteName": "나무위키",
+      "manualBadge": "나무위키 사용 매뉴얼",
+      "tagline": "",
+      "primaryColor": "#DFFFFF",
+      "secondaryColor": "#BBC2C2",
+      "accentColor": "#FEFFFF",
+      "heroThumbUrl": "/assets/sites/namu.wiki/hero.png",
+      "createdAt": "2026-11-19T02:30:18.142Z"
+    },
+    "introBakedIntoVideo": true,
+    "bakedIntroDurationMs": 15912,
+    "updatedAt": "2026-11-23T02:05:25.749Z",
+    "cues": [
+      {
+        "id": 1,
+        "startMs": 200,
+        "endMs": 15512,
+        "videoStartMs": 200,
+        "videoEndMs": 18506,
+        "extraHoldMs": 0,
+        "isIntro": true,
+        "text": "통합 검색은 사내 전자결재 문서와 게시글, 메일 등 흩어져 있는 업무 정보를 키워드로 한 번에 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 정보를 신속하게 조회하는 방법을 안내합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 200,
+        "compEndMs": 15512,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 사내 전자결재 문서와 게시글, 메일 등 흩어져 있는 업무 정보를 키워드로 한 번에 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 정보를 신속하게 조회하는 방법을 안내합니다.",
+        "audioDurationMs": 15312,
+        "audioFile": "narration/namu-demo/cue-01.mp3"
+      },
+      {
+        "id": 2,
+        "startMs": 18500,
+        "endMs": 26060,
+        "videoStartMs": 18506,
+        "videoEndMs": 28879,
+        "extraHoldMs": 0,
+        "isIntro": false,
+        "text": "상단 통합 검색창에 찾고자 하는 업무 키워드를 입력하고 엔터를 눌러 관련 결과를 빠르게 조회합니다.",
+        "autoHoldMs": 0,
+        "effectiveDeltaMs": 0,
+        "playbackRate": 1,
+        "compStartMs": 18500,
+        "compEndMs": 26060,
+        "_ttsSig": "ko-KR-SunHiNeural|+5%|+0Hz|상단 통합 검색창에 찾고자 하는 업무 키워드를 입력하고 엔터를 눌러 관련 결과를 빠르게 조회합니다.",
+        "audioDurationMs": 7560,
+        "audioFile": "narration/namu-demo/cue-02.mp3"
+      }
+    ],
+    "_bakedSlideSig": "{\"layoutVersion\":\"contents-only-v2\",\"badge\":\"그룹웨어 사용 매뉴얼\",\"title\":\"그룹웨어 통합 검색 활용 안내\",\"summary\":\"원하는 사내 정보를 빠르게 찾는 통합 검색 기능을 안내합니다.\",\"items\":[{\"title\":\"통합 검색창 위치 확인\",\"description\":\"포털 내 문서와 게시물을 신속히 탐색하는 상단 통합 검색 영역을 소개합니다.\"},{\"title\":\"키워드 검색 및 결과 조회\",\"description\":\"업무 키워드를 입력하여 관련 전자결재, 메일, 게시글을 통합 조회하는 방법을 안내합니다.\"}],\"hostKey\":\"namu.wiki\",\"primaryColor\":\"#DFFFFF\",\"cue0Text\":\"통합 검색은 사내 전자결재 문서와 게시글, 메일 등 흩어져 있는 업무 정보를 키워드로 한 번에 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 정보를 신속하게 조회하는 방법을 안내합니다.\",\"cue0Sig\":\"ko-KR-SunHiNeural|+5%|+0Hz|통합 검색은 사내 전자결재 문서와 게시글, 메일 등 흩어져 있는 업무 정보를 키워드로 한 번에 찾아주는 핵심 기능입니다. 이번 영상에서는 검색창을 활용해 원하는 정보를 신속하게 조회하는 방법을 안내합니다.\",\"introDurationMs\":15912}"
+  }
+}

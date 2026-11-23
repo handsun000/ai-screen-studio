@@ -155,6 +155,7 @@ document.addEventListener("DOMContentLoaded", () => {
   fetchStatus();
   renderActionCards();
   fetchScenarios();
+  initAppUpdateWidget();
   bindEvents();
 });
 
@@ -906,6 +907,9 @@ async function openAiUsageModal() {
               <select id="modal-cli-provider-select" class="narration-select" style="flex:1 1 210px;min-width:0;">
                 ${cliProviderOptionsHtml}
               </select>
+              <button type="button" class="btn btn-sm btn-primary btn-glow" id="btn-install-cli" style="display:none;white-space:nowrap;flex-shrink:0;" title="미설치된 CLI 도구를 글로벌 패키지로 즉시 자동 설치합니다">
+                📥 원클릭 설치하기
+              </button>
               <span style="font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap;flex-shrink:0;">모델:</span>
               <select id="modal-cli-model-select" class="narration-select" style="flex:1.15 1 240px;min-width:0;">
                 ${getModelsHtmlForProvider(currentCliProvider, currentCliModel)}
@@ -1005,8 +1009,33 @@ async function openAiUsageModal() {
 
     const cliProviderSelect = overlay.querySelector("#modal-cli-provider-select");
     const cliModelSelect = overlay.querySelector("#modal-cli-model-select");
+    const btnInstallCli = overlay.querySelector("#btn-install-cli");
     const testCliBtn = overlay.querySelector("#btn-test-cli-mode");
     const cliTestResultEl = overlay.querySelector("#modal-cli-test-result");
+
+    const refreshCliInstallButton = (provId) => {
+      const cliItem = availableClis.find((c) => c.id === provId);
+      if (!cliItem || cliItem.installed) {
+        if (btnInstallCli) btnInstallCli.style.display = "none";
+        if (cliTestResultEl && !cliTestResultEl.textContent.includes("연결 성공") && !cliTestResultEl.textContent.includes("설치 완료")) {
+          cliTestResultEl.textContent = "※ PC에 설치 및 로그인된 CLI 도구를 호출하여 API 요금(₩0) 없이 무료로 사용합니다.";
+          cliTestResultEl.style.color = "var(--text-3)";
+        }
+      } else {
+        if (btnInstallCli) {
+          btnInstallCli.style.display = "inline-flex";
+          btnInstallCli.disabled = false;
+          btnInstallCli.innerHTML = "📥 원클릭 설치하기";
+          btnInstallCli.style.background = "";
+          btnInstallCli.style.borderColor = "";
+        }
+        if (cliTestResultEl) {
+          cliTestResultEl.innerHTML = `<span style="color:var(--fail);">※ <strong>${cliItem.name}</strong>가 아직 설치되지 않았습니다. <strong>[📥 원클릭 설치하기]</strong>를 클릭하면 PC에 즉시 자동 설치됩니다.</span>`;
+        }
+      }
+    };
+
+    refreshCliInstallButton(cliProviderSelect?.value || currentCliProvider);
 
     const refreshApiCardAndInputs = (provId) => {
       const cfg = apiProviderConfigs[provId] || apiProviderConfigs.gemini;
@@ -1188,7 +1217,68 @@ async function openAiUsageModal() {
       if (cliModelSelect) {
         cliModelSelect.innerHTML = getModelsHtmlForProvider(nextProvider, "");
       }
+      refreshCliInstallButton(nextProvider);
       await applyModalModeSelection("cli");
+    });
+
+    btnInstallCli?.addEventListener("click", async () => {
+      const targetProv = cliProviderSelect?.value;
+      const targetCliItem = availableClis.find((c) => c.id === targetProv);
+      if (!targetProv || !btnInstallCli || !cliTestResultEl) return;
+
+      btnInstallCli.disabled = true;
+      btnInstallCli.innerHTML = '<span class="render-dock-spinner" style="width:12px;height:12px;border-width:2px;display:inline-block;margin-right:5px;"></span> 설치 진행 중... (약 10~20초)';
+      cliTestResultEl.style.color = "var(--accent)";
+      cliTestResultEl.textContent = `⏳ ${targetCliItem?.name || targetProv} 패키지를 다운로드 및 설치하고 있습니다. 잠시만 기다려주세요...`;
+
+      try {
+        const resInstall = await fetch("/api/cli-tools/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cliId: targetProv }),
+        });
+        const dataInstall = await resInstall.json();
+
+        if (resInstall.ok && dataInstall.success) {
+          btnInstallCli.innerHTML = "✅ 설치 완료!";
+          btnInstallCli.style.background = "#10b981";
+          btnInstallCli.style.borderColor = "#10b981";
+          cliTestResultEl.style.color = "var(--ok)";
+          cliTestResultEl.textContent = `✅ ${targetCliItem?.name || targetProv} 설치 완료! 이제 바로 CLI 모드로 사용하실 수 있습니다.`;
+
+          // Update availableClis list
+          if (Array.isArray(dataInstall.availableClis)) {
+            const updated = dataInstall.availableClis.find((c) => c.id === targetProv);
+            if (updated) {
+              const localIdx = availableClis.findIndex((c) => c.id === targetProv);
+              if (localIdx >= 0) {
+                availableClis[localIdx] = { ...availableClis[localIdx], ...updated, installed: true };
+              }
+            }
+          } else if (targetCliItem) {
+            targetCliItem.installed = true;
+          }
+
+          // Update select option text
+          const selOpt = cliProviderSelect.querySelector(`option[value="${targetProv}"]`);
+          if (selOpt) {
+            selOpt.textContent = `${targetCliItem?.name || targetProv} (✅ 설치됨)`;
+          }
+
+          setTimeout(() => {
+            if (btnInstallCli) btnInstallCli.style.display = "none";
+          }, 2500);
+
+          await fetchStatus();
+        } else {
+          throw new Error(dataInstall.message || dataInstall.error || "설치 실패");
+        }
+      } catch (err) {
+        btnInstallCli.disabled = false;
+        btnInstallCli.innerHTML = "⚠️ 설치 재시도";
+        cliTestResultEl.style.color = "var(--fail)";
+        cliTestResultEl.textContent = `❌ ${err.message}`;
+      }
     });
 
     cliModelSelect?.addEventListener("change", async () => {
@@ -8376,3 +8466,381 @@ function bindEvents() {
         fetchScenarios();
       });
     }
+
+/* ==========================================================================
+   Antigravity Style In-App Auto-Update Widget & Modal Logic
+   ========================================================================== */
+let appUpdateState = {
+  status: "idle", // "idle" | "checking" | "available" | "downloading" | "downloaded" | "error"
+  currentVersion: "0.2.0",
+  latestVersion: null,
+  updateAvailable: false,
+  releaseName: "",
+  releaseNotes: "",
+  publishedAt: "",
+  downloadUrl: "",
+  htmlUrl: "",
+  downloadProgress: null,
+  isSimulation: false,
+};
+
+let appUpdatePollTimer = null;
+
+function initAppUpdateWidget() {
+  const widget = document.getElementById("app-update-widget");
+  const btnUpdate = document.getElementById("btn-app-update");
+  const modalOverlay = document.getElementById("app-update-modal-overlay");
+  const btnCloseModal = document.getElementById("btn-close-app-update-modal");
+  const btnDismiss = document.getElementById("btn-dismiss-app-update");
+  const btnAction = document.getElementById("btn-action-app-update");
+  const btnSimulate = document.getElementById("btn-simulate-update-test");
+
+  if (!widget || !btnUpdate) return;
+
+  // 1. Electron Native Desktop IPC Registration
+  const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
+
+  if (isDesktop) {
+    try {
+      window.electronAPI.appUpdate.onUpdateEvent((eventName, payload) => {
+        handleAppUpdateEvent(eventName, payload);
+      });
+      // Initial check from Desktop runner
+      setTimeout(() => {
+        window.electronAPI.appUpdate.checkForUpdates();
+      }, 3000);
+    } catch (err) {
+      console.warn("[AppUpdate] Electron IPC listener registration failed:", err);
+    }
+  }
+
+  // 2. Fetch Initial State from Server API (Web + Desktop fallback)
+  fetchAppUpdateStatus();
+
+  // 3. Event Listeners
+  btnUpdate.addEventListener("click", () => {
+    openAppUpdateModal();
+  });
+
+  // Right-click shortcut on widget for instant simulation test
+  btnUpdate.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    triggerSimulationTest("0.2.0");
+  });
+
+  if (btnCloseModal) {
+    btnCloseModal.addEventListener("click", () => {
+      closeAppUpdateModal();
+    });
+  }
+
+  if (btnDismiss) {
+    btnDismiss.addEventListener("click", () => {
+      closeAppUpdateModal();
+    });
+  }
+
+  if (modalOverlay) {
+    modalOverlay.addEventListener("click", (e) => {
+      if (e.target === modalOverlay) {
+        closeAppUpdateModal();
+      }
+    });
+  }
+
+  if (btnAction) {
+    btnAction.addEventListener("click", () => {
+      handleAppUpdateAction();
+    });
+  }
+
+  if (btnSimulate) {
+    btnSimulate.addEventListener("click", () => {
+      triggerSimulationTest("0.2.0");
+    });
+  }
+}
+
+async function fetchAppUpdateStatus() {
+  try {
+    const res = await fetch("/api/app-update/status");
+    if (res.ok) {
+      const data = await res.json();
+      updateAppUpdateState(data);
+    }
+  } catch (err) {
+    // silently fail offline
+  }
+}
+
+function handleAppUpdateEvent(eventName, payload) {
+  console.log(`[AppUpdate Event] ${eventName}:`, payload);
+  switch (eventName) {
+    case "checking":
+      updateAppUpdateState({ status: "checking" });
+      break;
+    case "available":
+      updateAppUpdateState({
+        status: "available",
+        updateAvailable: true,
+        latestVersion: payload.version,
+        releaseName: payload.releaseName || `v${payload.version}`,
+        releaseNotes: payload.releaseNotes || "",
+        publishedAt: payload.releaseDate || "",
+        isSimulation: Boolean(payload.isSimulation),
+      });
+      break;
+    case "not-available":
+      updateAppUpdateState({
+        status: "not-available",
+        updateAvailable: false,
+        currentVersion: payload.version || appUpdateState.currentVersion,
+      });
+      break;
+    case "download-progress":
+      updateAppUpdateState({
+        status: "downloading",
+        updateAvailable: true,
+        downloadProgress: payload,
+      });
+      break;
+    case "downloaded":
+      updateAppUpdateState({
+        status: "downloaded",
+        updateAvailable: true,
+        latestVersion: payload.version,
+        downloadProgress: { percent: 100 },
+      });
+      break;
+    case "error":
+      console.warn("[AppUpdate] Error:", payload.message);
+      break;
+  }
+}
+
+function updateAppUpdateState(patch) {
+  appUpdateState = { ...appUpdateState, ...patch };
+  renderAppUpdateUI();
+}
+
+function renderAppUpdateUI() {
+  const widget = document.getElementById("app-update-widget");
+  const btnUpdate = document.getElementById("btn-app-update");
+  const updateLabel = document.getElementById("app-update-label");
+  const updateIcon = document.getElementById("app-update-icon");
+
+  if (!widget || !btnUpdate || !updateLabel || !updateIcon) return;
+
+  const { status, updateAvailable, latestVersion, currentVersion, downloadProgress } = appUpdateState;
+
+  if (updateAvailable || status === "available" || status === "downloading" || status === "downloaded") {
+    widget.style.display = "inline-flex";
+
+    btnUpdate.classList.remove("downloading", "ready-to-restart");
+
+    if (status === "downloading") {
+      btnUpdate.classList.add("downloading");
+      const pct = downloadProgress?.percent ?? 0;
+      updateLabel.textContent = `다운로드 ${pct}%`;
+      updateIcon.textContent = "⏳";
+    } else if (status === "downloaded") {
+      btnUpdate.classList.add("ready-to-restart");
+      updateLabel.textContent = "🔄 재시작하여 적용";
+      updateIcon.textContent = "🔄";
+    } else {
+      updateLabel.textContent = latestVersion ? `Update v${latestVersion}` : "Update";
+      updateIcon.textContent = "✨";
+    }
+  } else {
+    widget.style.display = "none";
+  }
+
+  // Render Modal UI elements if open
+  renderAppUpdateModalContent();
+}
+
+function openAppUpdateModal() {
+  const modalOverlay = document.getElementById("app-update-modal-overlay");
+  if (!modalOverlay) return;
+  modalOverlay.classList.remove("hidden");
+  renderAppUpdateModalContent();
+}
+
+function closeAppUpdateModal() {
+  const modalOverlay = document.getElementById("app-update-modal-overlay");
+  if (modalOverlay) modalOverlay.classList.add("hidden");
+}
+
+function renderAppUpdateModalContent() {
+  const modalOverlay = document.getElementById("app-update-modal-overlay");
+  if (!modalOverlay || modalOverlay.classList.contains("hidden")) return;
+
+  const tagEl = document.getElementById("app-update-version-tag");
+  const curVerEl = document.getElementById("app-update-current-ver");
+  const dateEl = document.getElementById("app-update-release-date");
+  const notesBody = document.getElementById("app-update-notes-body");
+  const progressWrap = document.getElementById("app-update-progress-wrap");
+  const progressStatus = document.getElementById("app-update-progress-status");
+  const progressPercent = document.getElementById("app-update-progress-percent");
+  const progressFill = document.getElementById("app-update-progress-fill");
+  const progressSpeed = document.getElementById("app-update-progress-speed");
+  const btnAction = document.getElementById("btn-action-app-update");
+
+  const { status, latestVersion, currentVersion, publishedAt, releaseNotes, downloadProgress, isSimulation } = appUpdateState;
+
+  if (tagEl) tagEl.textContent = latestVersion ? `v${latestVersion}` : "v0.2.0";
+  if (curVerEl) curVerEl.textContent = `현재 버전: v${currentVersion || "0.2.0"}${isSimulation ? " (🧪 시뮬레이션 모드)" : ""}`;
+  if (dateEl) {
+    dateEl.textContent = publishedAt ? new Date(publishedAt).toLocaleDateString() : "";
+  }
+
+  if (notesBody) {
+    if (releaseNotes) {
+      notesBody.innerHTML = formatReleaseNotesMarkdown(releaseNotes);
+    } else {
+      notesBody.innerHTML = `
+        <p><strong>Screen Demo Studio</strong>의 최신 개선 사항 및 새로운 기능이 포함되어 있습니다.</p>
+        <ul>
+          <li>신규 기능 및 UI 최적화</li>
+          <li>안정성 향상 및 버그 수정</li>
+        </ul>
+      `;
+    }
+  }
+
+  if (status === "downloading") {
+    if (progressWrap) progressWrap.classList.remove("hidden");
+    const pct = downloadProgress?.percent ?? 0;
+    if (progressStatus) progressStatus.textContent = "최신 앱 패키지 다운로드 중...";
+    if (progressPercent) progressPercent.textContent = `${pct}%`;
+    if (progressFill) progressFill.style.width = `${pct}%`;
+
+    if (progressSpeed && downloadProgress?.bytesPerSecond) {
+      const mbps = (downloadProgress.bytesPerSecond / (1024 * 1024)).toFixed(1);
+      progressSpeed.textContent = `다운로드 속도: ${mbps} MB/s`;
+    }
+
+    if (btnAction) {
+      btnAction.disabled = true;
+      btnAction.textContent = `⏳ 다운로드 중 (${pct}%)`;
+      btnAction.className = "btn btn-secondary";
+    }
+  } else if (status === "downloaded") {
+    if (progressWrap) progressWrap.classList.remove("hidden");
+    if (progressStatus) progressStatus.textContent = "✅ 새 버전 다운로드 완료!";
+    if (progressPercent) progressPercent.textContent = "100%";
+    if (progressFill) {
+      progressFill.style.width = "100%";
+      progressFill.style.background = "linear-gradient(90deg, #10b981, #059669)";
+    }
+    if (progressSpeed) progressSpeed.textContent = "앱을 재시작하면 새 버전이 자동으로 교체 설치됩니다.";
+
+    if (btnAction) {
+      btnAction.disabled = false;
+      btnAction.textContent = "🔄 재시작하여 업데이트 적용";
+      btnAction.className = "btn btn-primary btn-glow";
+      btnAction.style.background = "#10b981";
+      btnAction.style.borderColor = "#10b981";
+    }
+  } else {
+    if (progressWrap) progressWrap.classList.add("hidden");
+    if (btnAction) {
+      btnAction.disabled = false;
+      btnAction.textContent = "📥 지금 다운로드";
+      btnAction.className = "btn btn-primary btn-glow";
+      btnAction.style.background = "";
+      btnAction.style.borderColor = "";
+    }
+  }
+}
+
+function formatReleaseNotesMarkdown(md) {
+  if (!md) return "";
+  return md
+    .replace(/^### (.*$)/gim, "<h3>$1</h3>")
+    .replace(/^## (.*$)/gim, "<h2>$1</h2>")
+    .replace(/^# (.*$)/gim, "<h1>$1</h1>")
+    .replace(/^\s*\-\s+(.*$)/gim, "<li>$1</li>")
+    .replace(/\*\*(.*?)\*\*/gim, "<strong>$1</strong>")
+    .replace(/\*(.*?)\*/gim, "<em>$1</em>")
+    .replace(/\n\n/gim, "<br><br>")
+    .replace(/<\/li><br><br><li>/gim, "</li><li>");
+}
+
+async function handleAppUpdateAction() {
+  const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
+  const { status, downloadUrl, isSimulation } = appUpdateState;
+
+  if (status === "downloaded") {
+    if (isDesktop && !isSimulation) {
+      // Electron Native Quit and Install
+      window.electronAPI.appUpdate.quitAndInstall();
+    } else {
+      // Simulation or Browser notice
+      alert("🎉 [시뮬레이션 완료] 실제 패키징된 데스크톱 앱에서는 지금 즉시 재시작되며 최신 버전으로 자동 설치가 완료됩니다!");
+      closeAppUpdateModal();
+      // Reset state after test
+      try {
+        await fetch("/api/app-update/reset", { method: "POST" });
+        fetchAppUpdateStatus();
+      } catch {}
+    }
+    return;
+  }
+
+  // Downloading Action
+  if (isDesktop && !isSimulation) {
+    window.electronAPI.appUpdate.downloadUpdate();
+    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
+  } else {
+    // Simulation / Web Download Progress Flow
+    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
+    try {
+      await fetch("/api/app-update/simulate-download", { method: "POST" });
+      pollSimulationDownloadProgress();
+    } catch (e) {
+      console.warn("Failed to trigger simulation download:", e);
+    }
+  }
+}
+
+function pollSimulationDownloadProgress() {
+  if (appUpdatePollTimer) clearInterval(appUpdatePollTimer);
+  appUpdatePollTimer = setInterval(async () => {
+    try {
+      const res = await fetch("/api/app-update/status");
+      if (res.ok) {
+        const data = await res.json();
+        updateAppUpdateState(data);
+        if (data.status === "downloaded") {
+          clearInterval(appUpdatePollTimer);
+          appUpdatePollTimer = null;
+        }
+      }
+    } catch {
+      clearInterval(appUpdatePollTimer);
+      appUpdatePollTimer = null;
+    }
+  }, 400);
+}
+
+async function triggerSimulationTest(targetVer = "0.2.0") {
+  try {
+    const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
+    if (isDesktop) {
+      window.electronAPI.appUpdate.simulateTest({ version: targetVer });
+    }
+    const res = await fetch("/api/app-update/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetVersion: targetVer }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      updateAppUpdateState(data);
+      openAppUpdateModal();
+    }
+  } catch (err) {
+    console.error("Simulation test failed:", err);
+  }
+}

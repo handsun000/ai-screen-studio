@@ -1,0 +1,122 @@
+{
+  "metadata": {
+    "url": "https://getbootstrap.com/docs/5.3/components/modal/",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 37007,
+    "recordingStart": "2026-11-19T07:14:29.460Z",
+    "calibratedToVideoDurationMs": 37007
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 15581,
+      "description": "Bootstrap 모달 가이드 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "scroll",
+      "timestamp": 17093,
+      "description": "라이브 모달 데모 섹션으로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 17704,
+      "description": "데모 버튼 위치 확인 대기"
+    },
+    {
+      "id": 4,
+      "type": "click",
+      "timestamp": 19242,
+      "description": "라이브 모달 호출 버튼('Launch demo modal') 클릭",
+      "cursor": {
+        "x": 679,
+        "y": 530
+      },
+      "target": {
+        "x": 591,
+        "y": 511,
+        "width": 176,
+        "height": 38
+      }
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 20326,
+      "description": "모달 다이얼로그 팝업 렌더링 및 백드롭 딤 오버레이 대기"
+    },
+    {
+      "id": 6,
+      "type": "click",
+      "timestamp": 22620,
+      "description": "모달 다이얼로그 내부 'Close' 버튼 클릭",
+      "cursor": {
+        "x": 1034,
+        "y": 530
+      },
+      "target": {
+        "x": 1002,
+        "y": 511,
+        "width": 65,
+        "height": 38
+      }
+    },
+    {
+      "id": 7,
+      "type": "wait",
+      "timestamp": 27176,
+      "description": "모달 닫힘 감지 및 부모 창 복귀 대기"
+    },
+    {
+      "id": 8,
+      "type": "scroll",
+      "timestamp": 29184,
+      "description": "정적 모달 섹션 탐색을 위해 아래로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 9,
+      "type": "wait",
+      "timestamp": 29792,
+      "description": "정적 모달 컴포넌트 뷰 대기"
+    },
+    {
+      "id": 10,
+      "type": "scroll",
+      "timestamp": 31298,
+      "description": "상단으로 다시 스크롤 복귀",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 11,
+      "type": "wait",
+      "timestamp": 31906,
+      "description": "화면 확인 및 시연 마무리 대기"
+    }
+  ]
+}

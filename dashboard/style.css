@@ -5224,6 +5224,241 @@ input[type="checkbox"] {
   cursor: default;
 }
 
+/* ── Antigravity Style App Auto-Update Widget & Modal ─────────── */
+.app-update-widget {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+}
+
+.btn-app-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid rgba(0, 134, 240, 0.4);
+  background: linear-gradient(135deg, rgba(0, 134, 240, 0.12), rgba(0, 95, 184, 0.18));
+  color: var(--accent);
+  position: relative;
+  transition: all 0.2s cubic-bezier(0.1, 0.9, 0.2, 1);
+  box-shadow: 0 2px 8px rgba(0, 95, 184, 0.15);
+  user-select: none;
+}
+
+.btn-app-update:hover {
+  background: linear-gradient(135deg, rgba(0, 134, 240, 0.22), rgba(0, 95, 184, 0.28));
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 95, 184, 0.25);
+}
+
+.btn-app-update .update-icon {
+  font-size: 12px;
+  animation: pulse-icon 2s ease-in-out infinite;
+}
+
+.btn-app-update .update-label {
+  letter-spacing: -0.01em;
+}
+
+.btn-app-update .update-pulse-ring {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 rgba(0, 134, 240, 0.6);
+  animation: update-pulse 2s infinite;
+}
+
+/* Ready to Restart State */
+.btn-app-update.ready-to-restart {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(5, 150, 105, 0.25));
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #10b981;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.2);
+}
+
+.btn-app-update.ready-to-restart:hover {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(5, 150, 105, 0.35));
+  border-color: #10b981;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+}
+
+.btn-app-update.ready-to-restart .update-pulse-ring {
+  background: #10b981;
+  box-shadow: 0 0 0 rgba(16, 185, 129, 0.6);
+  animation: update-pulse-green 2s infinite;
+}
+
+/* Downloading State */
+.btn-app-update.downloading {
+  background: var(--subtle-2);
+  border-color: var(--stroke);
+  color: var(--text-1);
+}
+
+@keyframes pulse-icon {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.15); }
+}
+
+@keyframes update-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 134, 240, 0.6); }
+  70% { box-shadow: 0 0 0 6px rgba(0, 134, 240, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 134, 240, 0); }
+}
+
+@keyframes update-pulse-green {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6); }
+  70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+/* Update Modal Specifics */
+.app-update-modal-dialog {
+  max-width: 540px !important;
+  width: 92% !important;
+}
+
+.app-update-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.app-update-version-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  box-shadow: 0 2px 6px rgba(0, 95, 184, 0.3);
+}
+
+.app-update-current-ver {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.app-update-release-date {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-left: auto;
+}
+
+.app-update-notes-container {
+  background: var(--subtle-1);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-card);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.app-update-notes-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.app-update-notes-body {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.app-update-notes-body h1,
+.app-update-notes-body h2,
+.app-update-notes-body h3 {
+  font-size: 13.5px;
+  margin: 8px 0 4px;
+  color: var(--text-1);
+}
+
+.app-update-notes-body ul {
+  margin: 4px 0 8px 18px;
+  padding: 0;
+}
+
+.app-update-notes-body li {
+  margin-bottom: 4px;
+}
+
+/* Progress Section */
+.app-update-progress-wrap {
+  margin: 14px 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-update-progress-info {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.app-update-progress-bar {
+  height: 8px;
+  background: var(--subtle-2);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--stroke);
+}
+
+.app-update-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #0086f0, #005fb8);
+  border-radius: 999px;
+  transition: width 0.3s cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+.app-update-progress-speed {
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  text-align: right;
+}
+
+.app-update-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+.app-update-footer-left {
+  display: flex;
+  align-items: center;
+}
+
+.app-update-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 
 
 

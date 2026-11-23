@@ -1,0 +1,61 @@
+{
+  "metadata": {
+    "url": "https://namu.wiki",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 28879,
+    "recordingStart": "2026-11-19T02:29:35.693Z",
+    "calibratedToVideoDurationMs": 28879
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 16724,
+      "description": "나무위키 메인 대문 접속 및 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "type",
+      "timestamp": 18556,
+      "description": "검색창에 '인공지능' 입력 후 Enter",
+      "cursor": {
+        "x": 1278,
+        "y": 28
+      },
+      "target": {
+        "x": 1262,
+        "y": 8,
+        "width": 200,
+        "height": 40
+      },
+      "keys": "인공지능"
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 20216,
+      "description": "문서 페이지 로딩 대기"
+    },
+    {
+      "id": 4,
+      "type": "scroll",
+      "timestamp": 22730,
+      "description": "문서 본문 내용 스크롤 탐색",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 23351,
+      "description": "문서 확인 및 시연 마무리"
+    }
+  ]
+}

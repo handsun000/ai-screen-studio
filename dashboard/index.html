@@ -48,6 +48,13 @@
           <span class="status-dot" id="auth-status-dot"></span>
           <span class="pill-label" id="pill-auth-label">로그인 확인 중...</span>
         </div>
+        <div class="app-update-widget" id="app-update-widget" style="display: none;">
+          <button type="button" class="btn-app-update" id="btn-app-update" title="새 버전 업데이트 알림 (클릭하여 상세 보기)">
+            <span class="update-icon" id="app-update-icon">✨</span>
+            <span class="update-label" id="app-update-label">Update</span>
+            <span class="update-pulse-ring"></span>
+          </button>
+        </div>
         <button type="button" class="status-pill clickable-pill theme-toggle-pill" id="btn-theme-toggle" title="Fluent 라이트 / 다크 테마 전환">
           <span id="theme-toggle-label">☀️ 라이트</span>
         </button>
@@ -717,6 +724,55 @@
         <button class="btn btn-primary" id="btn-confirm-recorder-done">
           ✅ 시범 완료 및 AI 시나리오 변환
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Antigravity Style App Auto-Update Modal -->
+  <div class="login-modal-overlay hidden" id="app-update-modal-overlay">
+    <div class="login-modal-dialog app-update-modal-dialog">
+      <div class="login-modal-header">
+        <div class="login-modal-title">
+          <span class="login-modal-icon">✨</span>
+          <span id="app-update-modal-title">Screen Demo Studio 새 버전 업데이트</span>
+        </div>
+        <button class="login-modal-close" id="btn-close-app-update-modal" title="모달 닫기">✕</button>
+      </div>
+      <div class="login-modal-body">
+        <div class="app-update-badge-row">
+          <span class="app-update-version-tag" id="app-update-version-tag">v0.2.0</span>
+          <span class="app-update-current-ver" id="app-update-current-ver">현재 버전: v0.2.0</span>
+          <span class="app-update-release-date" id="app-update-release-date"></span>
+        </div>
+        <div class="app-update-notes-container" id="app-update-notes-container">
+          <div class="app-update-notes-title">주요 변경 내역 (Release Notes)</div>
+          <div class="app-update-notes-body" id="app-update-notes-body">
+            최신 버전 정보를 불러오는 중...
+          </div>
+        </div>
+        <div class="app-update-progress-wrap hidden" id="app-update-progress-wrap">
+          <div class="app-update-progress-info">
+            <span id="app-update-progress-status">다운로드 준비 중...</span>
+            <span id="app-update-progress-percent">0%</span>
+          </div>
+          <div class="app-update-progress-bar">
+            <div class="app-update-progress-fill" id="app-update-progress-fill" style="width: 0%;"></div>
+          </div>
+          <div class="app-update-progress-speed" id="app-update-progress-speed"></div>
+        </div>
+      </div>
+      <div class="login-modal-footer app-update-footer">
+        <div class="app-update-footer-left">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-simulate-update-test" title="실제 릴리즈 배포 전 UI/UX 및 상태 머신을 시뮬레이션 테스트합니다">
+            🧪 시뮬레이션 테스트
+          </button>
+        </div>
+        <div class="app-update-footer-right">
+          <button type="button" class="btn btn-secondary" id="btn-dismiss-app-update">나중에</button>
+          <button type="button" class="btn btn-primary btn-glow" id="btn-action-app-update">
+            📥 지금 다운로드
+          </button>
+        </div>
       </div>
     </div>
   </div>

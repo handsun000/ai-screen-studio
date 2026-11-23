@@ -1,0 +1,38 @@
+{
+  "url": "https://namu.wiki",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "requiresLogin": false,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "나무위키 메인 대문 접속 및 렌더링 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input[placeholder*='검색']:visible, input[type='search']:visible",
+      "text": "인공지능",
+      "pressEnter": true,
+      "description": "검색창에 '인공지능' 입력 후 Enter",
+      "targetHtml": "<input type=\"search\" placeholder=\"여기에서 검색\" class=\"roA++dfi\">"
+    },
+    {
+      "type": "wait",
+      "ms": 2500,
+      "description": "문서 페이지 로딩 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 400,
+      "description": "문서 본문 내용 스크롤 탐색"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "문서 확인 및 시연 마무리"
+    }
+  ]
+}

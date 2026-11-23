@@ -58,6 +58,8 @@ import {
 } from "../src/services/siteBrandService";
 import { getAiUsageSummary, resetAiUsageStore } from "../src/services/aiUsageTracker";
 import { detectAvailableClis, generateAiContent, getGeminiApiKeys } from "../src/services/aiClient";
+import { appUpdateService } from "../src/services/appUpdateService";
+import { cliInstallerService } from "../src/services/cliInstallerService";
 
 dotenv.config({ override: true });
 
@@ -1150,6 +1152,76 @@ app.post("/api/storage/cleanup", (req: Request, res: Response) => {
   } catch (err: any) {
     console.error("[Storage Cleanup Error]", err);
     res.status(500).json({ error: err.message || "디스크 용량 최적화 중 오류가 발생했습니다." });
+  }
+});
+
+// App Version & In-App Auto Update APIs (Antigravity Style)
+app.get("/api/app-update/status", (_req: Request, res: Response) => {
+  res.json(appUpdateService.getState());
+});
+
+app.post("/api/app-update/check", async (_req: Request, res: Response) => {
+  try {
+    const info = await appUpdateService.checkForUpdates(true);
+    res.json(info);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "업데이트 확인 실패" });
+  }
+});
+
+app.post("/api/app-update/simulate", (req: Request, res: Response) => {
+  try {
+    const { targetVersion } = req.body || {};
+    const info = appUpdateService.simulateUpdate(targetVersion);
+    res.json(info);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "시뮬레이션 시작 실패" });
+  }
+});
+
+app.post("/api/app-update/simulate-download", (_req: Request, res: Response) => {
+  try {
+    appUpdateService.simulateDownloadProgress();
+    res.json({ message: "시뮬레이션 다운로드가 시작되었습니다.", state: appUpdateService.getState() });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "다운로드 시뮬레이션 실패" });
+  }
+});
+
+app.post("/api/app-update/reset", (_req: Request, res: Response) => {
+  res.json(appUpdateService.resetState());
+});
+
+// CLI Tools Auto-Installer APIs
+app.get("/api/cli-tools/recipes", (_req: Request, res: Response) => {
+  res.json(cliInstallerService.getRecipes());
+});
+
+app.post("/api/cli-tools/install", async (req: Request, res: Response) => {
+  try {
+    const { cliId } = req.body || {};
+    if (!cliId) {
+      return res.status(400).json({ error: "cliId 파라미터가 필요합니다." });
+    }
+    const result = await cliInstallerService.installCli(cliId);
+    // 재감지된 최신 CLI 목록 함께 반환
+    const availableClis = detectAvailableClis(true);
+    res.json({
+      ...result,
+      availableClis,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "CLI 설치 실패" });
+  }
+});
+
+app.post("/api/cli-tools/simulate", (req: Request, res: Response) => {
+  try {
+    const { cliId } = req.body || {};
+    const result = cliInstallerService.simulateInstall(cliId || "claude");
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "시뮬레이션 실패" });
   }
 });
 

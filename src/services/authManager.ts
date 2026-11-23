@@ -126,13 +126,7 @@ export async function isSessionValid(
     });
     const checkPage = await checkContext.newPage();
 
-    let targetTestUrl = url;
-    try {
-      const parsed = new URL(url);
-      if (parsed.pathname === "" || parsed.pathname === "/") {
-        targetTestUrl = new URL("/ekp/main/home/homGwMain", url).toString();
-      }
-    } catch {}
+    const targetTestUrl = url;
 
     await checkPage.goto(targetTestUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
     // Brief sleep to catch client-side URL redirects (e.g. location.href = '/login')

@@ -1,0 +1,358 @@
+{
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 34009,
+      "description": "[챕터 1: hardcore-todo] TodoMVC 태스크 관리 시스템 접속 및 초기 화면 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "type",
+      "timestamp": 35792,
+      "description": "[챕터 1: hardcore-todo] 첫 번째 할 일 '1. 파이프라인 정밀 검증' 입력 후 등록",
+      "cursor": {
+        "x": 851,
+        "y": 163
+      },
+      "target": {
+        "x": 835,
+        "y": 130,
+        "width": 550,
+        "height": 65
+      },
+      "keys": "1. 파이프라인 정밀 검증"
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 37875,
+      "description": "[챕터 1: hardcore-todo] 첫 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "id": 4,
+      "type": "type",
+      "timestamp": 39292,
+      "description": "[챕터 1: hardcore-todo] 두 번째 할 일 '2. 실시간 AI 음성 대본 생성' 입력 후 등록",
+      "cursor": {
+        "x": 851,
+        "y": 163
+      },
+      "target": {
+        "x": 835,
+        "y": 130,
+        "width": 550,
+        "height": 65
+      },
+      "keys": "2. 실시간 AI 음성 대본 생성"
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 41492,
+      "description": "[챕터 1: hardcore-todo] 두 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "id": 6,
+      "type": "type",
+      "timestamp": 42925,
+      "description": "[챕터 1: hardcore-todo] 세 번째 할 일 '3. 카메라 줌 모션 렌더링' 입력 후 등록",
+      "cursor": {
+        "x": 851,
+        "y": 163
+      },
+      "target": {
+        "x": 835,
+        "y": 130,
+        "width": 550,
+        "height": 65
+      },
+      "keys": "3. 카메라 줌 모션 렌더링"
+    },
+    {
+      "id": 7,
+      "type": "wait",
+      "timestamp": 44992,
+      "description": "[챕터 1: hardcore-todo] 세 번째 항목 등록 후 안정화 대기"
+    },
+    {
+      "id": 8,
+      "type": "type",
+      "timestamp": 46442,
+      "description": "[챕터 1: hardcore-todo] 네 번째 할 일 '4. 단독 실행 패키징 점검' 입력 후 등록",
+      "cursor": {
+        "x": 851,
+        "y": 163
+      },
+      "target": {
+        "x": 835,
+        "y": 130,
+        "width": 550,
+        "height": 65
+      },
+      "keys": "4. 단독 실행 패키징 점검"
+    },
+    {
+      "id": 9,
+      "type": "wait",
+      "timestamp": 48509,
+      "description": "[챕터 1: hardcore-todo] 등록된 4개 할 일 목록 확인"
+    },
+    {
+      "id": 10,
+      "type": "click",
+      "timestamp": 69642,
+      "description": "[챕터 1: hardcore-todo] 첫 번째 할 일 완료 체크박스 클릭",
+      "cursor": {
+        "x": 1110,
+        "y": 225
+      },
+      "target": {
+        "x": 835,
+        "y": 196,
+        "width": 550,
+        "height": 59
+      }
+    },
+    {
+      "id": 11,
+      "type": "wait",
+      "timestamp": 70692,
+      "description": "[챕터 1: hardcore-todo] 완료 상태 반영 대기"
+    },
+    {
+      "id": 12,
+      "type": "click",
+      "timestamp": 71909,
+      "description": "[챕터 1: hardcore-todo] 세 번째 할 일 완료 체크박스 클릭",
+      "cursor": {
+        "x": 855,
+        "y": 345
+      },
+      "target": {
+        "x": 835,
+        "y": 325,
+        "width": 40,
+        "height": 40
+      }
+    },
+    {
+      "id": 13,
+      "type": "wait",
+      "timestamp": 72975,
+      "description": "[챕터 1: hardcore-todo] 완료 상태 반영 대기"
+    },
+    {
+      "id": 14,
+      "type": "click",
+      "timestamp": 75225,
+      "description": "[챕터 1: hardcore-todo] 미완료 항목 필터 탭 클릭",
+      "cursor": {
+        "x": 1082,
+        "y": 455
+      },
+      "target": {
+        "x": 1054,
+        "y": 442,
+        "width": 57,
+        "height": 25
+      }
+    },
+    {
+      "id": 15,
+      "type": "wait",
+      "timestamp": 76509,
+      "description": "[챕터 1: hardcore-todo] 미완료 항목 필터 결과 확인"
+    },
+    {
+      "id": 16,
+      "type": "click",
+      "timestamp": 78475,
+      "description": "[챕터 1: hardcore-todo] 완료 항목 필터 탭 클릭",
+      "cursor": {
+        "x": 1161,
+        "y": 395
+      },
+      "target": {
+        "x": 1116,
+        "y": 382,
+        "width": 89,
+        "height": 25
+      }
+    },
+    {
+      "id": 17,
+      "type": "wait",
+      "timestamp": 79592,
+      "description": "[챕터 1: hardcore-todo] 완료 항목 필터 결과 확인"
+    },
+    {
+      "id": 18,
+      "type": "click",
+      "timestamp": 81792,
+      "description": "[챕터 1: hardcore-todo] 완료 항목 일괄 정리 버튼 클릭",
+      "cursor": {
+        "x": 1315,
+        "y": 275
+      },
+      "target": {
+        "x": 1261,
+        "y": 266,
+        "width": 109,
+        "height": 19
+      }
+    },
+    {
+      "id": 19,
+      "type": "wait",
+      "timestamp": 82859,
+      "description": "[챕터 1: hardcore-todo] 정리 완료 후 상태 대기"
+    },
+    {
+      "id": 20,
+      "type": "click",
+      "timestamp": 87892,
+      "description": "[챕터 1: hardcore-todo] 전체 목록 필터 탭 클릭하여 복귀",
+      "cursor": {
+        "x": 1031,
+        "y": 217
+      },
+      "target": {
+        "x": 1015,
+        "y": 204,
+        "width": 33,
+        "height": 25
+      }
+    },
+    {
+      "id": 21,
+      "type": "wait",
+      "timestamp": 88975,
+      "description": "[챕터 1: hardcore-todo] 최종 정리된 태스크 목록 확인 및 시연 마무리"
+    },
+    {
+      "id": 22,
+      "type": "wait",
+      "timestamp": 105708,
+      "description": "[챕터 2: hardcore-modal] Bootstrap 모달 가이드 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "id": 23,
+      "type": "scroll",
+      "timestamp": 107225,
+      "description": "[챕터 2: hardcore-modal] 라이브 모달 데모 섹션으로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 24,
+      "type": "wait",
+      "timestamp": 107825,
+      "description": "[챕터 2: hardcore-modal] 데모 버튼 위치 확인 대기"
+    },
+    {
+      "id": 25,
+      "type": "click",
+      "timestamp": 109375,
+      "description": "[챕터 2: hardcore-modal] 라이브 모달 호출 버튼('Launch demo modal') 클릭",
+      "cursor": {
+        "x": 679,
+        "y": 530
+      },
+      "target": {
+        "x": 591,
+        "y": 511,
+        "width": 176,
+        "height": 38
+      }
+    },
+    {
+      "id": 26,
+      "type": "wait",
+      "timestamp": 110458,
+      "description": "[챕터 2: hardcore-modal] 모달 다이얼로그 팝업 렌더링 및 백드롭 딤 오버레이 대기"
+    },
+    {
+      "id": 27,
+      "type": "click",
+      "timestamp": 114842,
+      "description": "[챕터 2: hardcore-modal] 모달 다이얼로그 내부 'Close' 버튼 클릭",
+      "cursor": {
+        "x": 1034,
+        "y": 530
+      },
+      "target": {
+        "x": 1002,
+        "y": 511,
+        "width": 65,
+        "height": 38
+      }
+    },
+    {
+      "id": 28,
+      "type": "wait",
+      "timestamp": 119408,
+      "description": "[챕터 2: hardcore-modal] 모달 닫힘 감지 및 부모 창 복귀 대기"
+    },
+    {
+      "id": 29,
+      "type": "scroll",
+      "timestamp": 121408,
+      "description": "[챕터 2: hardcore-modal] 정적 모달 섹션 탐색을 위해 아래로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 30,
+      "type": "wait",
+      "timestamp": 122025,
+      "description": "[챕터 2: hardcore-modal] 정적 모달 컴포넌트 뷰 대기"
+    },
+    {
+      "id": 31,
+      "type": "scroll",
+      "timestamp": 123525,
+      "description": "[챕터 2: hardcore-modal] 상단으로 다시 스크롤 복귀",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 32,
+      "type": "wait",
+      "timestamp": 124125,
+      "description": "[챕터 2: hardcore-modal] 화면 확인 및 시연 마무리 대기"
+    }
+  ],
+  "cursorTrajectory": [],
+  "metadata": {
+    "totalDurationMs": 127133,
+    "calibratedToVideoDurationMs": 127133,
+    "viewport": {
+      "width": 1920,
+      "height": 1080
+    },
+    "recordedAt": "2026-11-19T07:17:30.919Z",
+    "mergedFromSlugs": [
+      "hardcore-todo",
+      "hardcore-modal"
+    ]
+  }
+}

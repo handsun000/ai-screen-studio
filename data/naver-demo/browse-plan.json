@@ -1,0 +1,38 @@
+{
+  "url": "https://www.naver.com",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "requiresLogin": false,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "네이버 메인 페이지 접속 및 화면 안정화 대기"
+    },
+    {
+      "type": "type",
+      "selector": "input#query:visible, #query:visible, input[name='query']:visible",
+      "text": "Screen Demo Studio 자동화",
+      "pressEnter": true,
+      "description": "검색창에 'Screen Demo Studio 자동화' 입력 후 Enter",
+      "targetHtml": "<input id=\"query\" name=\"query\" type=\"search\" title=\"검색어 입력\" maxlength=\"255\" class=\"search_input\">"
+    },
+    {
+      "type": "wait",
+      "ms": 2500,
+      "description": "검색 결과 페이지 로딩 대기"
+    },
+    {
+      "type": "scroll",
+      "y": 350,
+      "description": "검색 결과 화면 아래로 스크롤"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "검색 결과 확인 및 마무리 대기"
+    }
+  ]
+}

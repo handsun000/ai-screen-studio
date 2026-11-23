@@ -1,0 +1,58 @@
+{
+  "metadata": {
+    "url": "https://github.com",
+    "viewportWidth": 1920,
+    "viewportHeight": 1080,
+    "totalDurationMs": 20456,
+    "recordingStart": "2026-11-19T02:33:46.159Z",
+    "calibratedToVideoDurationMs": 20456
+  },
+  "moments": [
+    {
+      "id": 1,
+      "type": "wait",
+      "timestamp": 12490,
+      "description": "GitHub 메인 랜딩 페이지 접속 및 화면 렌더링 대기"
+    },
+    {
+      "id": 2,
+      "type": "scroll",
+      "timestamp": 14054,
+      "description": "GitHub 주요 기능 소개 섹션으로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 3,
+      "type": "wait",
+      "timestamp": 14703,
+      "description": "소개 영역 뷰 대기"
+    },
+    {
+      "id": 4,
+      "type": "scroll",
+      "timestamp": 15914,
+      "description": "추가 개발 플랫폼 안내 영역으로 스크롤",
+      "cursor": {
+        "x": 960,
+        "y": 540
+      },
+      "scrollDelta": {
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "id": 5,
+      "type": "wait",
+      "timestamp": 16570,
+      "description": "화면 확인 및 시연 마무리"
+    }
+  ]
+}
