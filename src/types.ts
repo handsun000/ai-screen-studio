@@ -97,9 +97,24 @@ export interface Moment {
   description: string;
 }
 
+export interface SensitiveElementCandidate {
+  id: string;
+  name: string;
+  selector: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  startMs: number;
+  endMs: number;
+  reason?: string;
+  inModal?: boolean;
+}
+
 export interface MomentsFile {
   metadata: MomentsMetadata;
   moments: Moment[];
+  sensitiveElements?: SensitiveElementCandidate[];
 }
 
 // -- Edit Plan (drives Remotion composition) --
@@ -156,6 +171,24 @@ export interface IntroTocConfig {
   siteBrand?: SiteBrandProfile;
 }
 
+export type BlurStyle = "blur" | "frosted" | "blackout" | "pixelate";
+
+export interface BlurRegion {
+  id: string;
+  name?: string;               // e.g. "비밀번호 입력란", "개인정보"
+  x: number;                   // X position in pixels (relative to viewportWidth)
+  y: number;                   // Y position in pixels (relative to viewportHeight)
+  width: number;               // Width in pixels (relative to viewportWidth)
+  height: number;              // Height in pixels (relative to viewportHeight)
+  startMs?: number;            // Start timestamp in ms (video time; <=0 or undefined = from start)
+  endMs?: number;              // End timestamp in ms (video time; <=0 or undefined = until end)
+  blurRadius?: number;         // Blur radius in px (default: 16)
+  style?: BlurStyle;           // "blur" | "frosted" | "blackout" | "pixelate"
+  opacity?: number;            // 0.0 ~ 1.0 (default: 1.0)
+  borderRadius?: number;       // border-radius in px (default: 6)
+  label?: string;              // Optional label overlay e.g. "PROTECTED"
+}
+
 export interface NarrationCue {
   id: number;
   startMs: number;
@@ -200,4 +233,5 @@ export interface EditPlan {
   segments: EditSegment[];
   cursor?: CursorSettings;
   narration?: NarrationFile;
+  blurRegions?: BlurRegion[];
 }

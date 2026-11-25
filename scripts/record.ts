@@ -9,7 +9,7 @@ import * as fs from "fs";
 import * as readline from "readline";
 import { execSync } from "child_process";
 import { getVideoMetadata } from "@remotion/renderer";
-import type { BrowsePlan, BrowsePlanAction, Moment, MomentsFile, BoundingBox } from "../src/types";
+import type { BrowsePlan, BrowsePlanAction, Moment, MomentsFile, BoundingBox, SensitiveElementCandidate } from "../src/types";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
 import { selfHealElement, saveHealedPlan } from "../src/services/elementSelfHealer";
 import { findExistingAuthSession, syncAuthSession } from "../src/services/authManager";
@@ -2698,6 +2698,139 @@ async function main() {
   let lastTypedBox: BoundingBox | null = null;
   let lastTypedTime = 0;
 
+  // Real-time Sensitive Elements Tracking (detects passwords, SSNs, cards, phones with exact startMs/endMs)
+  interface InternalSensitiveItem extends SensitiveElementCandidate {
+    uniqueKey: string;
+    active: boolean;
+  }
+  const detectedSensitiveElements: InternalSensitiveItem[] = [];
+
+  const trackSensitiveElementsAt = async (currentMs: number) => {
+    try {
+      const activePage = pageStack[pageStack.length - 1] || page;
+      if (!activePage || activePage.isClosed()) return;
+      const scanned = await activePage.evaluate(() => {
+        const results: Array<{
+          uniqueKey: string;
+          name: string;
+          selector: string;
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          reason: string;
+          inModal: boolean;
+        }> = [];
+
+        const SENSITIVE_ATTR_REGEX = /password|passwd|pwd|pass|ssn|resident|rrn|security|pin|secret|credit|card|account|jumin/i;
+        const RESIDENT_NUM_REGEX = /\b\d{6}\s*-\s*[1-4]\d{6}\b/;
+        const CARD_NUM_REGEX = /\b\d{4}\s*-\s*\d{4}\s*-\s*\d{4}\s*-\s*\d{4}\b/;
+        const PHONE_NUM_REGEX = /\b01[016789]\s*-\s*\d{3,4}\s*-\s*\d{4}\b/;
+
+        const inputs = Array.from(document.querySelectorAll("input, textarea, [data-sensitive='true']"));
+        for (const el of inputs) {
+          const input = el as HTMLInputElement;
+          const type = (input.type || "").toLowerCase();
+          const id = input.id || "";
+          const name = input.name || "";
+          const ph = input.placeholder || "";
+          const title = input.title || "";
+          const val = input.value || "";
+
+          let isSensitive = false;
+          let reason = "";
+
+          if (type === "password") {
+            isSensitive = true;
+            reason = "비밀번호";
+          } else if (SENSITIVE_ATTR_REGEX.test(id) || SENSITIVE_ATTR_REGEX.test(name) || SENSITIVE_ATTR_REGEX.test(ph) || SENSITIVE_ATTR_REGEX.test(title)) {
+            isSensitive = true;
+            reason = /pass|pwd/i.test(id + name + ph) ? "비밀번호" : /ssn|resident|rrn|jumin/i.test(id + name + ph) ? "주민등록번호" : "개인인증정보";
+          } else if (val) {
+            if (RESIDENT_NUM_REGEX.test(val)) {
+              isSensitive = true;
+              reason = "주민등록번호";
+            } else if (CARD_NUM_REGEX.test(val)) {
+              isSensitive = true;
+              reason = "카드번호";
+            } else if (PHONE_NUM_REGEX.test(val)) {
+              isSensitive = true;
+              reason = "전화번호";
+            }
+          }
+
+          if (isSensitive) {
+            const rect = input.getBoundingClientRect();
+            if (rect.width >= 10 && rect.height >= 8 && rect.bottom > 0 && rect.right > 0) {
+              const style = window.getComputedStyle(input);
+              if (style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity || "1") > 0.05) {
+                const inModal = Boolean(input.closest(".ui-dialog, .modal, .layer_pop, [role='dialog']"));
+                const labelEl = id ? document.querySelector(`label[for='${id}']`) : null;
+                const labelText = labelEl ? (labelEl.textContent || "").trim() : "";
+                const friendlyName = labelText || ph || title || name || id || "민감 정보";
+
+                const selector = id ? `#${id}` : name ? `input[name='${name}']` : `input[type='${type}']`;
+                const uniqueKey = `${selector}#${Math.round(rect.x)}x${Math.round(rect.y)}`;
+
+                results.push({
+                  uniqueKey,
+                  name: `${friendlyName} (${reason})`,
+                  selector,
+                  x: Math.round(rect.x),
+                  y: Math.round(rect.y),
+                  width: Math.round(rect.width),
+                  height: Math.round(rect.height),
+                  reason,
+                  inModal,
+                });
+              }
+            }
+          }
+        }
+        return results;
+      }).catch(() => []);
+
+      const seenKeys = new Set<string>();
+      for (const item of scanned) {
+        seenKeys.add(item.uniqueKey);
+        const existing = detectedSensitiveElements.find(
+          (e) => e.uniqueKey === item.uniqueKey || (e.selector === item.selector && Math.hypot(e.x - item.x, e.y - item.y) < 40)
+        );
+        if (existing) {
+          existing.endMs = Math.max(existing.endMs, currentMs + 500);
+          existing.active = true;
+          existing.x = item.x;
+          existing.y = item.y;
+          existing.width = item.width;
+          existing.height = item.height;
+        } else {
+          detectedSensitiveElements.push({
+            id: `sens-${detectedSensitiveElements.length + 1}`,
+            uniqueKey: item.uniqueKey,
+            name: item.name,
+            selector: item.selector,
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            startMs: Math.max(0, currentMs - 200),
+            endMs: currentMs + 800,
+            reason: item.reason,
+            inModal: item.inModal,
+            active: true,
+          });
+        }
+      }
+
+      for (const item of detectedSensitiveElements) {
+        if (item.active && !seenKeys.has(item.uniqueKey)) {
+          item.active = false;
+          item.endMs = Math.min(item.endMs, currentMs);
+        }
+      }
+    } catch {}
+  };
+
   console.log(`\nRecording started for "${slug}" at ${plan.url}`);
 
   try {
@@ -2710,6 +2843,8 @@ async function main() {
       }
       const action = plan.actions[actionIdx];
       momentId++;
+
+      await trackSensitiveElementsAt(Date.now() - recordingStart);
 
       const moment: Moment = {
         id: momentId,
@@ -4393,8 +4528,8 @@ async function main() {
 
         case "scroll": {
           const deltaY = action.deltaY ?? 300;
-          let cursorX = 960;
-          let cursorY = 540;
+          let cursorX = action.clickCoords?.x ?? 960;
+          let cursorY = action.clickCoords?.y ?? 540;
 
           if (action.selector) {
             const el = await getLocatorWithWait(page, action);
@@ -4409,11 +4544,11 @@ async function main() {
                 );
                 cursorX = Math.round(clamped.x);
                 cursorY = Math.round(clamped.y);
-                await page.mouse.move(cursorX, cursorY).catch(() => { });
               }
             }
           }
 
+          await page.mouse.move(cursorX, cursorY).catch(() => { });
           moment.cursor = {
             x: cursorX,
             y: cursorY,
@@ -5071,6 +5206,15 @@ async function main() {
     m.id = idx + 1;
   });
 
+  for (const item of detectedSensitiveElements) {
+    if (item.active) {
+      item.endMs = Math.round(finalVideoDurationMs);
+    }
+  }
+  if (detectedSensitiveElements.length > 0) {
+    console.log(`  [🔒 민감 정보 감지] 총 ${detectedSensitiveElements.length}개 민감 입력 필드(비밀번호 등) 구간 메타데이터 기록 완료`);
+  }
+
   // Write moments.json using exact video duration
   const totalDurationMs = finalVideoDurationMs;
   const momentsFile: MomentsFile = {
@@ -5082,6 +5226,7 @@ async function main() {
       recordingStart: new Date(recordingStart).toISOString(),
     },
     moments,
+    sensitiveElements: detectedSensitiveElements.map(({ active, uniqueKey, ...rest }) => rest),
   };
 
   const momentsPath = path.join(dataDir, "moments.json");

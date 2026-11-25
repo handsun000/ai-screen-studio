@@ -126,8 +126,8 @@ npm run doctor:fix
 
 ## 5. 현재 프로젝트 상태 및 다음 세션 인수인계 (Handoff Status)
 
-* **현재 완료 상태 ([1번]~[17번] 전수 완료)**:
-  1. 스포이드 1:1 정밀 캡처(`verifyAndRankCandidatesInLiveDom`, 트리/형제 스코핑, 자식 핑거프린팅, 에디터 템플릿 보존, `selectOption`, `upload`, `rightclick`, 스크롤바 오탐 차단, `windowBounds`, HUD 회피) 및 `planSanitizer.ts` 구축 완료.
+* **현재 완료 상태 ([1번]~[19번] 전수 완료)**:
+  1. 스포이드 1:1 정밀 캡처(`verifyAndRankCandidatesInLiveDom`, 트리/형제 스코핑, 자식 핑거프린팅, 에디터 템플릿 보존, `selectOption`, `upload`, `rightclick`, 스크롤바 오탐 차단, `windowBounds`, HUD 회피) 및 `planSanitizer.ts` 완비.
   2. 멀티창 팝업(`pageStack`) 보존, 모달 닫힘 감지(`waitForModalToCloseIfTriggered`), 로그인 시연 보존, 동적 항목 텍스트 우선 매칭 완료 (`taskboard` 324모멘트 자가 치유 0건 검증 완료).
   3. **대시보드 `🔌 API / 💻 CLI` 원클릭 전환 시스템 (`src/services/aiClient.ts`)** 구축 완료 (`Antigravity CLI` · `NAON CODE (naoncode)` · `Claude Code` · `Gemini` · `Codex` · `Ollama` · `Copilot` 연동).
   4. 시나리오별 완전 격리 백그라운드 렌더링(`renderRunner.ts`), 플로팅 도크(`#background-render-dock`), `30/60fps` 선택, 구간 잘라내기(`✂️`)/챕터 합치기(`🔗`)/시나리오 삭제(`🗑️`) 완료.
@@ -136,11 +136,13 @@ npm run doctor:fix
   7. **[3번] 4단 멀티트랙 타임라인 분리 + `Ctrl + 휠` 줌 + 타임라인 ↔ 대본 양방향 점프 + 오프닝 슬라이드 싱크 보정** 완료.
   8. **[4번] 사이트 브랜드(테마 색상·로고·기관명) 상위 도메인 자동 상속 및 대시보드 UI (`#narration-site-brand-bar`)** 완료.
   9. **[5번] 플레이어 상태 배지 명확화 및 미반영 대본 알림 배너 (`#narration-unapplied-banner`)** 완료.
-  10. **[6번] 디스크 용량 최적화 (`storageOptimizerService.ts`, NTFS 하드링크 중복 제거 드로어 `#storage-optimizer-drawer`)** 완료 (1GB+ 물리 용량 즉시 절감).
+  10. **[6번] 디스크 용량 최적화 (`storageOptimizerService.ts`, NTFS 하드링크 중복 제거 드로어 `#storage-optimizer-drawer`)** 완료 (1GB+ 물리 절감).
   11. **[7번] 통합 헬스체크 (`npm run doctor` / `npm run doctor:fix`, `scripts/doctor.ts`)** 구축 완료.
-  12. **[8번] 단독 실행 인스톨러(.exe) 배포 패키징 (`electron-builder.yml`, `scripts/bundle-resources.ts`, `scripts/bundled-env.cjs`)** 완료 (포터블 Python 3.11/edge-tts + FFmpeg + Playwright Chromium 듀얼 내장).
-  13. **[스마트 영상 병합 & 슬라이드 분기 옵션]**: `✨ 단일 영상으로 완성`(중간 슬라이드 제거 · 앞단 1장 통합) 및 `📚 챕터별 종합본`(표지/대목차 + 각 챕터 슬라이드 유지) 선택 UI, 엔진 분기, 자가 치유 연동 완료.
-  14. **[인앱 자동 업데이트 시스템 (In-App Auto Update)]**: 우측 상단 업데이트 위젯(`#app-update-widget`), `electron-updater` & GitHub Releases 연동, 백그라운드 다운로드 진행률 및 원클릭 재시작 설치, 테스트 파이프라인(`npm run test:update`) 완비.
-  15. **[미설치 로컬 AI CLI 원클릭 자동 설치 시스템]**: `#pill-ai` 모달에서 미설치 CLI(`claude`, `gemini`, `codex`, `copilot`, `ollama` 등) 선택 시 `[📥 원클릭 설치하기]` 노출, 백그라운드 글로벌 패키지 자동 설치(`cliInstallerService.ts`), 테스트 파이프라인(`npm run test:cli`) 완비.
-  16. **[범용 URL 라우팅 보정 (레거시 하드코딩 완전 삭제)]**: `record.ts`, `actionRecorderService.ts`, `authManager.ts`, `visualProbeAgent.ts` 4곳에서 루트 경로(`/`) 접속 시 `/ekp/main/home/homGwMain`을 강제 주입하던 코드를 전수 삭제하여, 모든 외부 사이트 및 그룹웨어가 입력 URL 그대로 브라우저 본연의 정상 리다이렉트를 따르도록 원상 복구 완료.
-  17. **[비-그룹웨어 일반 사이트 & 5분급 가혹 E2E 전 기능 검증 완수]**: Google, Naver, 나무위키, 위키백과, GitHub 등 5개 외부 사이트 및 고밀도 SPA(TodoMVC 21개 액션)·모달 다이얼로그(Bootstrap 5 11개 액션) 대상 녹화, ✂️ 4초 정밀 컷편집(`cutVideoSegment`), 🔗 마스터 영상 병합(`mergeRenderedVideos`: 표지/대목차 슬라이드 + 챕터1 + 챕터2), 🎬 최종 Remotion 렌더링([output/hardcore-master-guide.mp4](file:///c:/dev/IdeaProjects/screen-demo/output/hardcore-master-guide.mp4), 135.9초, 9.51MB) 및 프레임 단위 시각 검증 전수 완료.
+  12. **[8번] 단독 실행 인스톨러(.exe) 배포 패키징 (`electron-builder.yml`, `scripts/bundle-resources.ts`, `scripts/bundled-env.cjs`)** 완료 (포터블 Python 3.11/edge-tts + FFmpeg + Chromium 내장).
+  13. **[스마트 영상 병합 & 슬라이드 분기]**: `✨ 단일 영상 완성`(중간 슬라이드 제거) 및 `📚 챕터별 종합본`(표지/대목차 + 각 챕터 슬라이드 유지) 선택 UI 및 엔진 분기 완료.
+  14. **[인앱 자동 업데이트 시스템]**: 우측 상단 위젯(`#app-update-widget`), `electron-updater` & GitHub Releases 연동, 백그라운드 다운로드 진행률 및 원클릭 재시작 설치(`npm run test:update`) 완비.
+  15. **[미설치 AI CLI 자동 설치]**: `#pill-ai` 모달 미설치 CLI(`claude`, `gemini`, `codex`, `copilot`, `ollama` 등) 원클릭 글로벌 패키지 자동 설치(`cliInstallerService.ts`, `npm run test:cli`) 완비.
+  16. **[범용 URL 라우팅 원상 복구]**: 레거시 기본 경로 강제 주입 삭제, 모든 외부 사이트 및 그룹웨어가 입력 URL 그대로 브라우저 본연의 정상 리다이렉트를 따르도록 조치 완료.
+  17. **[비-그룹웨어 사이트 & 5분급 가혹 E2E 검증]**: Google, Naver, 나무위키, 위키백과, GitHub 등 5개 외부 사이트 및 SPA(TodoMVC)·모달(Bootstrap 5) 녹화, ✂️ 컷편집, 🔗 병합, 🎬 Remotion 렌더링(`output/hardcore-master-guide.mp4`) 전수 완료.
+  18. **[영상 부분 블러 및 민감 정보 선택 마스킹 시스템]**: Remotion 비파괴 오버레이(`BlurOverlay.tsx`), 가우시안/프로스티드/암전/모자이크 스타일, 카메라 줌인 1:1 좌표 추적, 실시간 DOM 민감요소(비밀번호·주민번호 등) 출현·소멸(모달 닫힘/이동 연동 `startMs`/`endMs`) 기록, 대시보드 선택형 팝업 모달(`#modal-sensitive-detect-overlay`) 옵트인 UI 및 프레임 렌더링 실측 검증(`npm run test:blur`) 완비.
+  19. **[스포이드 마우스 휠 스크롤 실시간 감지 및 재생 연동]**: 실시간 브라우저 `wheel` 이벤트 디바운스 감지(320ms), 800ms 내 연속 스크롤 단일 동작 병합, 스크롤 컨테이너/창 단위 셀렉터 및 커서 좌표 캡처, `record.ts` 1:1 재현 및 스토리보드 UI 편집(`npm run test:scroll`) 완비.

@@ -156,6 +156,7 @@ document.addEventListener("DOMContentLoaded", () => {
   renderActionCards();
   fetchScenarios();
   initAppUpdateWidget();
+  initBlurEditor();
   bindEvents();
 });
 
@@ -2087,6 +2088,7 @@ async function loadScenarioIntoEditor(slug, switchToEditorTab = true) {
       if (!res.ok) throw new Error("시나리오 로드 실패");
       details = await res.json();
       scenarioDetailsCache[slug] = details;
+    loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
     }
     if (details && details.browsePlan) {
       currentPlan = JSON.parse(JSON.stringify(details.browsePlan));
@@ -2139,6 +2141,7 @@ async function selectScenario(slug, preferMode = null) {
     const res = await fetch(`/api/scenarios/${slug}?t=${Date.now()}`, { cache: "no-store" });
     const details = await res.json();
     scenarioDetailsCache[slug] = details;
+    loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
 
     const actions = details.browsePlan?.actions || [];
     const coreActionsCount = actions.filter((a) => a.type !== "wait" && a.type !== "navigate").length;
@@ -3843,6 +3846,8 @@ function updateVideoPlaybackSync() {
 
   let compCurMs = rawCurSec * 1000;
   let compTotalMs = rawDurSec * 1000;
+
+  updateLiveVideoBlurOverlay(rawCurSec, compCurMs);
 
   const badgeEl = document.getElementById("live-timewarp-badge");
   const subEl = document.getElementById("live-subtitle-overlay");
@@ -6174,6 +6179,8 @@ function renderRecorderLiveEvents(status) {
           ? "var(--accent)"
           : ev.kind === "dragAndDrop" || ev.kind === "upload"
           ? "var(--warn)"
+          : ev.kind === "scroll"
+          ? "var(--neutral)"
           : "var(--ok)";
       const kindLabel =
         ev.kind === "click"
@@ -6190,6 +6197,8 @@ function renderRecorderLiveEvents(status) {
           ? "📎 첨부"
           : ev.kind === "dragAndDrop"
           ? "✊ 드래그"
+          : ev.kind === "scroll"
+          ? "📜 스크롤"
           : "🖱️ 동작";
       const safeLabel = escapeHtmlAttr(ev.label || "");
       const safeText = ev.text ? ` <strong style="color:var(--accent);">'${escapeHtmlAttr(ev.text)}'</strong>` : "";
@@ -6665,6 +6674,7 @@ function renderActionCards() {
     const typeCount = acts.filter((a) => a.type === "type").length;
     const uploadCount = acts.filter((a) => a.type === "upload").length;
     const dragCount = acts.filter((a) => a.type === "dragAndDrop" || (a.sourceSelector && a.targetSelector)).length;
+    const scrollCount = acts.filter((a) => a.type === "scroll").length;
     const waitCount = acts.filter((a) => a.type === "wait").length;
     planStatsPills.innerHTML = [
       `<span class="plan-stat-pill">총 ${acts.length}단계</span>`,
@@ -6672,6 +6682,7 @@ function renderActionCards() {
       typeCount > 0 ? `<span class="plan-stat-pill" style="color:var(--ok);">⌨️ 입력 ${typeCount}</span>` : "",
       uploadCount > 0 ? `<span class="plan-stat-pill" style="color:var(--accent);">📎 첨부 ${uploadCount}</span>` : "",
       dragCount > 0 ? `<span class="plan-stat-pill" style="color:var(--warn);">✊ 드래그 ${dragCount}</span>` : "",
+      scrollCount > 0 ? `<span class="plan-stat-pill" style="color:var(--neutral);">📜 스크롤 ${scrollCount}</span>` : "",
       waitCount > 0 ? `<span class="plan-stat-pill" style="color:var(--neutral);">⏳ 대기 ${waitCount}</span>` : "",
     ]
       .filter(Boolean)
@@ -6735,6 +6746,15 @@ function renderActionCards() {
           <input type="text" class="storyboard-inline-input" placeholder="파일 경로 또는 파일명 (예: 샘플문서.pdf)" value="${escapeHtmlAttr(fileDisplay)}" data-field="filePath">
         </div>
       `;
+    } else if (act.type === "scroll") {
+      const deltaVal = act.deltaY !== undefined ? act.deltaY : 300;
+      inlineValueHtml = `
+        <div class="storyboard-inline-field storyboard-wait-field">
+          <span class="storyboard-field-tag">📜 이동거리</span>
+          <input type="number" step="50" class="storyboard-inline-input" style="width:72px;" value="${deltaVal}" data-field="deltaY" title="양수는 아래로, 음수는 위로 스크롤">
+          <span class="storyboard-unit">px</span>
+        </div>
+      `;
     } else if (act.type === "click" || act.type === "rightclick" || act.type === "hover" || act.type === "dblclick") {
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-target-field" title="클릭할 버튼이나 메뉴의 글자를 수정하면 내부 셀렉터가 자동으로 변경됩니다">
@@ -6758,6 +6778,7 @@ function renderActionCards() {
           <option value="click" ${act.type === "click" ? "selected" : ""}>🖱️ 클릭</option>
           <option value="type" ${act.type === "type" ? "selected" : ""}>⌨️ 입력</option>
           <option value="upload" ${act.type === "upload" ? "selected" : ""}>📎 파일 첨부</option>
+          <option value="scroll" ${act.type === "scroll" ? "selected" : ""}>📜 스크롤</option>
           <option value="wait" ${act.type === "wait" ? "selected" : ""}>⏳ 대기</option>
           <option value="hover" ${act.type === "hover" ? "selected" : ""}>👆 마우스 올리기</option>
           <option value="dragAndDrop" ${act.type === "dragAndDrop" ? "selected" : ""}>✊ 드래그 이동</option>
@@ -6832,6 +6853,9 @@ function renderActionCards() {
           }
         } else if (field === "filePath") {
           act.filePath = input.value.trim();
+        } else if (field === "deltaY") {
+          const dy = parseInt(input.value, 10);
+          act.deltaY = !isNaN(dy) ? dy : 300;
         } else if (field === "waitSec") {
           const sec = parseFloat(input.value);
           if (!isNaN(sec) && sec > 0) {
@@ -6855,6 +6879,9 @@ function renderActionCards() {
           renderActionCards();
         } else if (field === "filePath") {
           act.filePath = input.value.trim();
+        } else if (field === "deltaY") {
+          const dy = parseInt(input.value, 10);
+          act.deltaY = !isNaN(dy) ? dy : 300;
         } else if (field === "waitSec") {
           const sec = parseFloat(input.value);
           act.ms = !isNaN(sec) && sec > 0 ? Math.round(sec * 1000) : 2000;
@@ -8843,4 +8870,726 @@ async function triggerSimulationTest(targetVer = "0.2.0") {
   } catch (err) {
     console.error("Simulation test failed:", err);
   }
+}
+
+/* ==========================================================================
+   Video Partial Blur & Masking Regions UI Logic
+   ========================================================================== */
+let currentBlurRegions = [];
+let selectedBlurId = null;
+let isBlurDrawMode = false;
+let isBlurMouseDown = false;
+let blurDrawStart = null;
+
+function initBlurEditor() {
+  const btnToggle = document.getElementById("btn-toggle-blur-editor");
+  const bar = document.getElementById("video-blur-editor-bar");
+  const btnClose = document.getElementById("btn-close-blur-editor");
+  const btnDraw = document.getElementById("btn-blur-draw-toggle");
+  const btnSuggest = document.getElementById("btn-blur-auto-suggest");
+  const btnSave = document.getElementById("btn-save-blurs");
+  const btnDelete = document.getElementById("btn-delete-blur-region");
+  const btnSetIn = document.getElementById("btn-set-blur-time-in");
+  const btnSetOut = document.getElementById("btn-set-blur-time-out");
+  const blurLayer = document.getElementById("video-blur-layer");
+
+  if (btnToggle && bar) {
+    btnToggle.addEventListener("click", () => {
+      const isHidden = bar.classList.contains("hidden");
+      bar.classList.toggle("hidden", !isHidden);
+      btnToggle.classList.toggle("active", isHidden);
+      if (isHidden) {
+        renderBlurRegionsList();
+      } else {
+        setBlurDrawMode(false);
+      }
+    });
+  }
+
+  if (btnClose && bar) {
+    btnClose.addEventListener("click", () => {
+      bar.classList.add("hidden");
+      if (btnToggle) btnToggle.classList.remove("active");
+      setBlurDrawMode(false);
+    });
+  }
+
+  if (btnDraw) {
+    btnDraw.addEventListener("click", () => {
+      setBlurDrawMode(!isBlurDrawMode);
+    });
+  }
+
+  if (btnSuggest) {
+    btnSuggest.addEventListener("click", handleAutoSuggestBlurs);
+  }
+
+  if (btnSave) {
+    btnSave.addEventListener("click", handleSaveBlurRegions);
+  }
+
+  if (btnDelete) {
+    btnDelete.addEventListener("click", handleDeleteSelectedBlur);
+  }
+
+  if (btnSetIn) {
+    btnSetIn.addEventListener("click", () => {
+      const curSec = (videoPlayer?.currentTime || 0).toFixed(1);
+      const inInput = document.getElementById("blur-start-input");
+      if (inInput) {
+        inInput.value = curSec;
+        updateSelectedBlurFromForm();
+      }
+    });
+  }
+
+  if (btnSetOut) {
+    btnSetOut.addEventListener("click", () => {
+      const curSec = (videoPlayer?.currentTime || 0).toFixed(1);
+      const outInput = document.getElementById("blur-end-input");
+      if (outInput) {
+        outInput.value = curSec;
+        updateSelectedBlurFromForm();
+      }
+    });
+  }
+
+  ["blur-name-input", "blur-style-select", "blur-radius-input", "blur-start-input", "blur-end-input", "blur-label-input"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("input", updateSelectedBlurFromForm);
+      el.addEventListener("change", updateSelectedBlurFromForm);
+    }
+  });
+
+  if (blurLayer) {
+    blurLayer.addEventListener("mousedown", handleBlurMouseDown);
+    window.addEventListener("mousemove", handleBlurMouseMove);
+    window.addEventListener("mouseup", handleBlurMouseUp);
+  }
+
+  // Sensitive Detect Modal wiring
+  const btnCloseModal = document.getElementById("btn-close-sensitive-detect-modal");
+  const btnCancelModal = document.getElementById("btn-cancel-sensitive-detect");
+  const btnApplyModal = document.getElementById("btn-apply-sensitive-detect");
+  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
+  const modalOverlay = document.getElementById("modal-sensitive-detect-overlay");
+
+  if (btnCloseModal && modalOverlay) {
+    btnCloseModal.addEventListener("click", () => modalOverlay.classList.add("hidden"));
+  }
+  if (btnCancelModal && modalOverlay) {
+    btnCancelModal.addEventListener("click", () => modalOverlay.classList.add("hidden"));
+  }
+  if (btnApplyModal) {
+    btnApplyModal.addEventListener("click", handleApplySensitiveBlurs);
+  }
+  if (chkSelectAll) {
+    chkSelectAll.addEventListener("change", () => {
+      const isChecked = chkSelectAll.checked;
+      document.querySelectorAll(".sensitive-detect-chk").forEach((c) => {
+        c.checked = isChecked;
+        const card = c.closest(".sensitive-detect-item-card");
+        if (card) card.classList.toggle("is-selected", isChecked);
+      });
+      updateSelectAllState();
+    });
+  }
+}
+
+function setBlurDrawMode(active) {
+  isBlurDrawMode = active;
+  const btn = document.getElementById("btn-blur-draw-toggle");
+  const layer = document.getElementById("video-blur-layer");
+  if (btn) btn.classList.toggle("active", active);
+  if (layer) layer.classList.toggle("drawing-active", active);
+}
+
+function getVideoRenderBox() {
+  if (!videoPlayer) return null;
+  const rect = videoPlayer.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  const vw = videoPlayer.videoWidth || 1920;
+  const vh = videoPlayer.videoHeight || 1080;
+  const videoAspect = vw / vh;
+  const containerAspect = rect.width / rect.height;
+
+  let renderW = rect.width;
+  let renderH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (containerAspect > videoAspect) {
+    renderW = rect.height * videoAspect;
+    offsetX = (rect.width - renderW) / 2;
+  } else {
+    renderH = rect.width / videoAspect;
+    offsetY = (rect.height - renderH) / 2;
+  }
+
+  return { rect, renderW, renderH, offsetX, offsetY, vw, vh };
+}
+
+function handleBlurMouseDown(e) {
+  if (!isBlurDrawMode || !videoPlayer) return;
+  e.preventDefault();
+  const box = getVideoRenderBox();
+  if (!box) return;
+
+  const mouseX = e.clientX - box.rect.left;
+  const mouseY = e.clientY - box.rect.top;
+
+  if (
+    mouseX < box.offsetX ||
+    mouseX > box.offsetX + box.renderW ||
+    mouseY < box.offsetY ||
+    mouseY > box.offsetY + box.renderH
+  ) {
+    return;
+  }
+
+  isBlurMouseDown = true;
+  blurDrawStart = { x: mouseX, y: mouseY };
+
+  const drawBox = document.getElementById("video-blur-draw-box");
+  if (drawBox) {
+    drawBox.style.left = `${mouseX}px`;
+    drawBox.style.top = `${mouseY}px`;
+    drawBox.style.width = "0px";
+    drawBox.style.height = "0px";
+    drawBox.classList.remove("hidden");
+  }
+}
+
+function handleBlurMouseMove(e) {
+  if (!isBlurMouseDown || !blurDrawStart || !videoPlayer) return;
+  const box = getVideoRenderBox();
+  if (!box) return;
+
+  const mouseX = Math.max(box.offsetX, Math.min(box.offsetX + box.renderW, e.clientX - box.rect.left));
+  const mouseY = Math.max(box.offsetY, Math.min(box.offsetY + box.renderH, e.clientY - box.rect.top));
+
+  const left = Math.min(blurDrawStart.x, mouseX);
+  const top = Math.min(blurDrawStart.y, mouseY);
+  const width = Math.abs(mouseX - blurDrawStart.x);
+  const height = Math.abs(mouseY - blurDrawStart.y);
+
+  const drawBox = document.getElementById("video-blur-draw-box");
+  if (drawBox) {
+    drawBox.style.left = `${left}px`;
+    drawBox.style.top = `${top}px`;
+    drawBox.style.width = `${width}px`;
+    drawBox.style.height = `${height}px`;
+  }
+}
+
+function handleBlurMouseUp(e) {
+  if (!isBlurMouseDown || !blurDrawStart) return;
+  isBlurMouseDown = false;
+  const drawBox = document.getElementById("video-blur-draw-box");
+  if (drawBox) drawBox.classList.add("hidden");
+
+  const box = getVideoRenderBox();
+  if (!box) return;
+
+  const mouseX = Math.max(box.offsetX, Math.min(box.offsetX + box.renderW, e.clientX - box.rect.left));
+  const mouseY = Math.max(box.offsetY, Math.min(box.offsetY + box.renderH, e.clientY - box.rect.top));
+
+  const domLeft = Math.min(blurDrawStart.x, mouseX) - box.offsetX;
+  const domTop = Math.min(blurDrawStart.y, mouseY) - box.offsetY;
+  const domW = Math.abs(mouseX - blurDrawStart.x);
+  const domH = Math.abs(mouseY - blurDrawStart.y);
+
+  if (domW < 8 || domH < 8) {
+    blurDrawStart = null;
+    return;
+  }
+
+  const details = scenarioDetailsCache[selectedScenario];
+  const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
+  const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
+
+  const scaleX = nativeVw / box.renderW;
+  const scaleY = nativeVh / box.renderH;
+
+  const actualX = Math.round(domLeft * scaleX);
+  const actualY = Math.round(domTop * scaleY);
+  const actualW = Math.round(domW * scaleX);
+  const actualH = Math.round(domH * scaleY);
+
+  const curSec = videoPlayer.currentTime || 0;
+  const newRegion = {
+    id: `blur-${Date.now().toString(36)}`,
+    name: `블러 영역 ${currentBlurRegions.length + 1}`,
+    x: actualX,
+    y: actualY,
+    width: actualW,
+    height: actualH,
+    startMs: Math.round(Math.max(0, curSec - 0.5) * 1000),
+    endMs: Math.round((curSec + 4.0) * 1000),
+    blurRadius: 16,
+    style: "blur",
+    label: "",
+  };
+
+  currentBlurRegions.push(newRegion);
+  selectedBlurId = newRegion.id;
+  setBlurDrawMode(false);
+  renderBlurRegionsList();
+  populateBlurForm(newRegion);
+  updateLiveVideoBlurOverlay();
+  blurDrawStart = null;
+}
+
+function loadBlurRegionsForScenario(slug, existingBlurs = null) {
+  if (Array.isArray(existingBlurs)) {
+    currentBlurRegions = existingBlurs.slice();
+    selectedBlurId = currentBlurRegions[0]?.id || null;
+    renderBlurRegionsList();
+    if (selectedBlurId) {
+      populateBlurForm(currentBlurRegions[0]);
+    } else {
+      const form = document.getElementById("blur-region-form");
+      if (form) form.classList.add("hidden");
+    }
+    updateLiveVideoBlurOverlay();
+  } else {
+    fetch(`/api/scenarios/${slug}/blurs`)
+      .then((r) => r.json())
+      .then((data) => {
+        currentBlurRegions = data.blurRegions || [];
+        selectedBlurId = currentBlurRegions[0]?.id || null;
+        renderBlurRegionsList();
+        if (selectedBlurId) {
+          populateBlurForm(currentBlurRegions[0]);
+        } else {
+          const form = document.getElementById("blur-region-form");
+          if (form) form.classList.add("hidden");
+        }
+        updateLiveVideoBlurOverlay();
+      })
+      .catch(() => {
+        currentBlurRegions = [];
+        renderBlurRegionsList();
+      });
+  }
+}
+
+function renderBlurRegionsList() {
+  const listEl = document.getElementById("blur-regions-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  if (currentBlurRegions.length === 0) {
+    listEl.innerHTML = `<span class="blur-empty-hint">등록된 블러 영역이 없습니다. [✏️ 화면 드래그로 영역 추가]를 누르거나 [💡 민감필드 자동감지]를 클릭하세요.</span>`;
+    const form = document.getElementById("blur-region-form");
+    if (form) form.classList.add("hidden");
+    return;
+  }
+
+  currentBlurRegions.forEach((r, idx) => {
+    const card = document.createElement("div");
+    card.className = `blur-region-card ${r.id === selectedBlurId ? "selected" : ""}`;
+    const startSec = r.startMs != null && r.startMs > 0 ? (r.startMs / 1000).toFixed(1) + "s" : "처음";
+    const endSec = r.endMs != null && r.endMs > 0 ? (r.endMs / 1000).toFixed(1) + "s" : "끝";
+    const styleLabel =
+      r.style === "blackout"
+        ? "암전"
+        : r.style === "frosted"
+        ? "유리"
+        : r.style === "pixelate"
+        ? "모자이크"
+        : "블러";
+
+    card.innerHTML = `
+      <span>🛡️ ${r.name || `영역 ${idx + 1}`}</span>
+      <span class="badge-style">${styleLabel}</span>
+      <span style="font-family: var(--font-mono); color: var(--text-3); font-size: 10px;">${startSec}~${endSec}</span>
+      <span class="btn-card-del" title="삭제">&times;</span>
+    `;
+
+    card.querySelector(".btn-card-del").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      currentBlurRegions = currentBlurRegions.filter((item) => item.id !== r.id);
+      if (selectedBlurId === r.id) {
+        selectedBlurId = currentBlurRegions[0]?.id || null;
+      }
+      renderBlurRegionsList();
+      if (selectedBlurId) {
+        const next = currentBlurRegions.find((item) => item.id === selectedBlurId);
+        if (next) populateBlurForm(next);
+      } else {
+        const form = document.getElementById("blur-region-form");
+        if (form) form.classList.add("hidden");
+      }
+      updateLiveVideoBlurOverlay();
+    });
+
+    card.addEventListener("click", () => {
+      selectBlurRegion(r.id);
+    });
+
+    listEl.appendChild(card);
+  });
+}
+
+function selectBlurRegion(id) {
+  selectedBlurId = id;
+  const region = currentBlurRegions.find((r) => r.id === id);
+  if (!region) return;
+
+  renderBlurRegionsList();
+  populateBlurForm(region);
+
+  if (region.startMs != null && region.startMs > 0 && videoPlayer) {
+    videoPlayer.currentTime = region.startMs / 1000;
+  }
+  updateLiveVideoBlurOverlay();
+}
+
+function populateBlurForm(region) {
+  const form = document.getElementById("blur-region-form");
+  if (!form) return;
+  form.classList.remove("hidden");
+
+  const nameInput = document.getElementById("blur-name-input");
+  const styleSelect = document.getElementById("blur-style-select");
+  const radiusInput = document.getElementById("blur-radius-input");
+  const startInput = document.getElementById("blur-start-input");
+  const endInput = document.getElementById("blur-end-input");
+  const labelInput = document.getElementById("blur-label-input");
+
+  if (nameInput) nameInput.value = region.name || "";
+  if (styleSelect) styleSelect.value = region.style || "blur";
+  if (radiusInput) radiusInput.value = region.blurRadius || 16;
+  if (startInput) startInput.value = region.startMs != null && region.startMs > 0 ? (region.startMs / 1000).toFixed(1) : "";
+  if (endInput) endInput.value = region.endMs != null && region.endMs > 0 ? (region.endMs / 1000).toFixed(1) : "";
+  if (labelInput) labelInput.value = region.label || "";
+}
+
+function updateSelectedBlurFromForm() {
+  if (!selectedBlurId) return;
+  const region = currentBlurRegions.find((r) => r.id === selectedBlurId);
+  if (!region) return;
+
+  const nameInput = document.getElementById("blur-name-input");
+  const styleSelect = document.getElementById("blur-style-select");
+  const radiusInput = document.getElementById("blur-radius-input");
+  const startInput = document.getElementById("blur-start-input");
+  const endInput = document.getElementById("blur-end-input");
+  const labelInput = document.getElementById("blur-label-input");
+
+  if (nameInput) region.name = nameInput.value.trim() || "블러 영역";
+  if (styleSelect) region.style = styleSelect.value;
+  if (radiusInput) region.blurRadius = Math.max(4, parseInt(radiusInput.value, 10) || 16);
+  if (startInput) {
+    const val = parseFloat(startInput.value);
+    region.startMs = isNaN(val) ? undefined : Math.round(val * 1000);
+  }
+  if (endInput) {
+    const val = parseFloat(endInput.value);
+    region.endMs = isNaN(val) ? undefined : Math.round(val * 1000);
+  }
+  if (labelInput) region.label = labelInput.value.trim();
+
+  renderBlurRegionsList();
+  updateLiveVideoBlurOverlay();
+}
+
+function handleDeleteSelectedBlur() {
+  if (!selectedBlurId) return;
+  currentBlurRegions = currentBlurRegions.filter((r) => r.id !== selectedBlurId);
+  selectedBlurId = currentBlurRegions[0]?.id || null;
+  renderBlurRegionsList();
+  if (selectedBlurId) {
+    const next = currentBlurRegions.find((r) => r.id === selectedBlurId);
+    if (next) populateBlurForm(next);
+  } else {
+    const form = document.getElementById("blur-region-form");
+    if (form) form.classList.add("hidden");
+  }
+  updateLiveVideoBlurOverlay();
+}
+
+let pendingSensitiveSuggestions = [];
+
+function openSensitiveDetectModal(suggestions) {
+  pendingSensitiveSuggestions = suggestions;
+  const overlay = document.getElementById("modal-sensitive-detect-overlay");
+  const listWrap = document.getElementById("sensitive-detect-list-wrap");
+  const countBadge = document.getElementById("sensitive-detect-count-badge");
+  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
+
+  if (!overlay || !listWrap) return;
+
+  if (chkSelectAll) chkSelectAll.checked = true;
+  if (countBadge) countBadge.textContent = `감지 항목: ${suggestions.length}개`;
+
+  listWrap.innerHTML = suggestions
+    .map((s, idx) => {
+      const startSec = s.startMs / 1000;
+      const endSec = s.endMs / 1000;
+      const durSec = ((s.endMs - s.startMs) / 1000).toFixed(1);
+      const isPwd = /비밀번호|pwd|pass/i.test(s.reason || s.name);
+      const badgeCls = isPwd ? "badge-password" : "badge-ssn";
+      const badgeText = s.reason || (isPwd ? "비밀번호" : "민감정보");
+      const modalTag = s.inModal ? '<span style="color:var(--text-muted); font-size:11px;">[팝업/모달]</span>' : "";
+
+      return `
+        <div class="sensitive-detect-item-card is-selected" data-index="${idx}">
+          <input type="checkbox" class="sensitive-detect-chk" data-index="${idx}" checked />
+          <div class="sensitive-item-info">
+            <div class="sensitive-item-top">
+              <span class="sensitive-item-name" title="${escapeHtmlAttr(s.name)}">${escapeHtmlAttr(s.name)}</span>
+              <span class="sensitive-reason-badge ${badgeCls}">${badgeText}</span>
+              ${modalTag}
+            </div>
+            <div class="sensitive-item-bottom">
+              <span class="sensitive-item-time" title="감지된 영상 노출 구간">⏱️ ${formatTimecode(startSec)} ~ ${formatTimecode(endSec)} (${durSec}초간)</span>
+              <span class="sensitive-item-pos" title="화면 상 좌표">📍 (${s.x}, ${s.y}) · ${s.width}×${s.height}px</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listWrap.querySelectorAll(".sensitive-detect-item-card").forEach((card) => {
+    const idx = parseInt(card.getAttribute("data-index"), 10);
+    const chk = card.querySelector(".sensitive-detect-chk");
+    const item = suggestions[idx];
+
+    card.addEventListener("click", (e) => {
+      if (e.target !== chk) {
+        chk.checked = !chk.checked;
+      }
+      card.classList.toggle("is-selected", chk.checked);
+      updateSelectAllState();
+    });
+
+    chk.addEventListener("change", () => {
+      card.classList.toggle("is-selected", chk.checked);
+      updateSelectAllState();
+    });
+
+    card.addEventListener("mouseenter", () => {
+      if (videoPlayer && item && Number.isFinite(item.startMs)) {
+        videoPlayer.currentTime = Math.max(0, item.startMs / 1000);
+      }
+    });
+  });
+
+  overlay.classList.remove("hidden");
+}
+
+function updateSelectAllState() {
+  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
+  const chks = Array.from(document.querySelectorAll(".sensitive-detect-chk"));
+  if (chkSelectAll && chks.length > 0) {
+    const checkedCount = chks.filter((c) => c.checked).length;
+    chkSelectAll.checked = checkedCount === chks.length;
+    chkSelectAll.indeterminate = checkedCount > 0 && checkedCount < chks.length;
+    const countBadge = document.getElementById("sensitive-detect-count-badge");
+    if (countBadge) {
+      countBadge.textContent = `선택: ${checkedCount} / ${chks.length}개`;
+    }
+  }
+}
+
+function handleApplySensitiveBlurs() {
+  const chks = Array.from(document.querySelectorAll(".sensitive-detect-chk"));
+  const selectedIndices = chks.filter((c) => c.checked).map((c) => parseInt(c.getAttribute("data-index"), 10));
+
+  if (selectedIndices.length === 0) {
+    showFluentDialog("블러를 적용할 항목을 하나 이상 선택해주세요.", { title: "선택 필요" });
+    return;
+  }
+
+  let appliedCount = 0;
+  selectedIndices.forEach((idx) => {
+    const s = pendingSensitiveSuggestions[idx];
+    if (!s) return;
+    const exists = currentBlurRegions.some(
+      (r) => Math.hypot(r.x - s.x, r.y - s.y) < 30 && Math.abs(r.startMs - s.startMs) < 1500
+    );
+    if (!exists) {
+      currentBlurRegions.push({
+        id: `blur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: s.name || "민감 정보 마스킹",
+        x: s.x,
+        y: s.y,
+        width: s.width,
+        height: s.height,
+        startMs: s.startMs,
+        endMs: s.endMs,
+        blurRadius: 16,
+        style: "blur",
+        label: s.reason ? `PROTECTED (${s.reason})` : "PROTECTED",
+      });
+      appliedCount++;
+    }
+  });
+
+  const overlay = document.getElementById("modal-sensitive-detect-overlay");
+  if (overlay) overlay.classList.add("hidden");
+
+  renderBlurRegionsList();
+  if (currentBlurRegions.length > 0) {
+    selectedBlurId = currentBlurRegions[currentBlurRegions.length - 1].id;
+    populateBlurForm(currentBlurRegions[currentBlurRegions.length - 1]);
+  }
+  updateLiveVideoBlurOverlay();
+
+  showFluentDialog(
+    `${appliedCount}개의 민감 정보 영역이 블러로 등록되었습니다.\n확인 후 [💾 블러 저장]을 누르면 영상에 영구 반영됩니다.`,
+    { title: "블러 영역 등록 완료" }
+  );
+}
+
+async function handleAutoSuggestBlurs() {
+  if (!selectedScenario) return;
+  const btn = document.getElementById("btn-blur-auto-suggest");
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "탐색 중...";
+  }
+  try {
+    const res = await fetch(`/api/scenarios/${selectedScenario}/blurs/suggest`);
+    const data = await res.json();
+    const suggestions = data.suggestions || [];
+    if (suggestions.length === 0) {
+      showFluentDialog(
+        "시나리오 내에서 비밀번호나 개인정보 등 민감 입력 필드가 감지되지 않았습니다.\n[✏️ 화면 드래그로 영역 추가]를 사용하여 원하는 영역을 직접 지정하세요.",
+        { title: "민감 필드 자동 감지" }
+      );
+      return;
+    }
+
+    openSensitiveDetectModal(suggestions);
+  } catch (err) {
+    showFluentDialog(`민감 필드 탐색 중 오류: ${err.message}`, { title: "오류" });
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+async function handleSaveBlurRegions() {
+  if (!selectedScenario) return;
+  const btn = document.getElementById("btn-save-blurs");
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "저장 중...";
+  }
+  try {
+    const res = await fetch(`/api/scenarios/${selectedScenario}/blurs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blurRegions: currentBlurRegions }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || "블러 저장 실패");
+    }
+    if (scenarioDetailsCache[selectedScenario]?.editPlan) {
+      scenarioDetailsCache[selectedScenario].editPlan.blurRegions = currentBlurRegions;
+    }
+    showFluentDialog(
+      "블러 마스킹 설정이 성공적으로 저장되었습니다.\n영상 렌더링 시 자동으로 반영됩니다.",
+      { title: "블러 저장 완료" }
+    );
+  } catch (err) {
+    showFluentDialog(`블러 저장 중 오류가 발생했습니다: ${err.message}`, { title: "오류" });
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+function updateLiveVideoBlurOverlay(rawCurSec = null, compCurMs = null) {
+  const layer = document.getElementById("video-blur-layer");
+  if (!layer || !videoPlayer) return;
+
+  const box = getVideoRenderBox();
+  if (!box || currentBlurRegions.length === 0) {
+    Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
+    return;
+  }
+
+  const details = scenarioDetailsCache[selectedScenario];
+  const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
+  const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
+  const curTimeMs = (rawCurSec !== null ? rawCurSec : videoPlayer.currentTime || 0) * 1000;
+
+  const scaleX = box.renderW / nativeVw;
+  const scaleY = box.renderH / nativeVh;
+
+  Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
+
+  currentBlurRegions.forEach((r) => {
+    const hasStart = r.startMs != null && r.startMs > 0;
+    const hasEnd = r.endMs != null && r.endMs > 0;
+
+    if (hasStart && curTimeMs < r.startMs) return;
+    if (hasEnd && curTimeMs > r.endMs) return;
+
+    const domLeft = box.offsetX + r.x * scaleX;
+    const domTop = box.offsetY + r.y * scaleY;
+    const domW = r.width * scaleX;
+    const domH = r.height * scaleY;
+
+    const boxEl = document.createElement("div");
+    boxEl.className = `video-blur-preview-box ${selectedBlurId === r.id ? "selected" : ""}`;
+    boxEl.style.left = `${Math.round(domLeft)}px`;
+    boxEl.style.top = `${Math.round(domTop)}px`;
+    boxEl.style.width = `${Math.round(domW)}px`;
+    boxEl.style.height = `${Math.round(domH)}px`;
+
+    const radius = r.blurRadius || 16;
+    if (r.style === "blackout") {
+      boxEl.style.background = "rgba(18, 20, 24, 0.94)";
+      boxEl.style.backdropFilter = `blur(${Math.min(8, radius)}px)`;
+      boxEl.style.webkitBackdropFilter = `blur(${Math.min(8, radius)}px)`;
+      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.2)";
+    } else if (r.style === "frosted") {
+      boxEl.style.backdropFilter = `blur(${radius + 4}px) saturate(180%)`;
+      boxEl.style.webkitBackdropFilter = `blur(${radius + 4}px) saturate(180%)`;
+      boxEl.style.background = "rgba(255, 255, 255, 0.38)";
+      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.5)";
+    } else if (r.style === "pixelate") {
+      boxEl.style.backdropFilter = `blur(${radius * 1.5}px) contrast(140%)`;
+      boxEl.style.webkitBackdropFilter = `blur(${radius * 1.5}px) contrast(140%)`;
+      boxEl.style.background = "rgba(240, 240, 248, 0.45)";
+      boxEl.style.backgroundImage = "radial-gradient(rgba(0, 0, 0, 0.22) 1.5px, transparent 0)";
+      boxEl.style.backgroundSize = "6px 6px";
+      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.35)";
+    } else {
+      boxEl.style.backdropFilter = `blur(${radius}px)`;
+      boxEl.style.webkitBackdropFilter = `blur(${radius}px)`;
+      boxEl.style.background = "rgba(255, 255, 255, 0.22)";
+      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.3)";
+    }
+
+    if (r.label) {
+      const lbl = document.createElement("span");
+      lbl.textContent = r.label;
+      lbl.style.cssText =
+        "font-size: 10px; font-weight: bold; color: #222; background: rgba(255,255,255,0.7); padding: 1px 4px; border-radius: 3px; position: absolute; top: 2px; left: 2px;";
+      boxEl.appendChild(lbl);
+    }
+
+    boxEl.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selectBlurRegion(r.id);
+    });
+
+    layer.appendChild(boxEl);
+  });
 }

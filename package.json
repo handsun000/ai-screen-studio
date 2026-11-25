@@ -19,6 +19,8 @@
     "verify:package": "tsx scripts/verify-packaged-pipeline.ts",
     "test:update": "tsx scripts/test-auto-updater.ts",
     "test:cli": "tsx scripts/test-cli-installer.ts",
+    "test:blur": "tsx scripts/test-blur-pipeline.ts",
+    "test:scroll": "tsx scripts/test-scroll-capture.ts",
     "build:exe": "tsx scripts/bundle-resources.ts && tsx scripts/verify-packaged-pipeline.ts && electron-builder --win"
   },
   "dependencies": {

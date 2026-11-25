@@ -16,6 +16,7 @@ export interface RecordedRawEvent {
   seq: number;
   timestamp: number;
   kind: "click" | "rightclick" | "dblclick" | "hover" | "type" | "dragAndDrop" | "select" | "scroll" | "upload";
+  deltaY?: number;
   selector: string;
   sourceSelector?: string;
   targetSelector?: string;
@@ -53,7 +54,7 @@ export interface RecorderSessionStatus {
   statusMessage: string;
 }
 
-class ActionRecorderService {
+export class ActionRecorderService {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
   private mainPage: Page | null = null;
@@ -220,6 +221,21 @@ class ActionRecorderService {
         return;
       }
 
+      // If user scrolls consecutively within 800ms, accumulate deltaY into a single smooth scroll step
+      if (
+        raw.kind === "scroll" &&
+        last.kind === "scroll" &&
+        (last.selector === raw.selector || !raw.selector || !last.selector) &&
+        now - last.timestamp < 800
+      ) {
+        last.deltaY = (last.deltaY || 0) + (raw.deltaY || 0);
+        last.label = (last.deltaY || 0) > 0 ? "화면 아래로 스크롤" : "화면 위로 스크롤";
+        last.timestamp = now;
+        this.statusMessage = `📜 스크롤 #${last.seq}: ${last.label} (${Math.abs(last.deltaY || 0)}px)`;
+        this.notifyListeners();
+        return;
+      }
+
       // If user clicked a <select> dropdown and then selected an option (firing change with raw.text),
       // upgrade the preceding bare click on the same <select> into the option-selection event
       if (
@@ -324,6 +340,8 @@ class ActionRecorderService {
         ? "✊ 드래그앤드롭"
         : evt.kind === "upload"
         ? "📎 파일 첨부"
+        : evt.kind === "scroll"
+        ? "📜 스크롤"
         : "🖱️ 동작";
     const typeSuffix =
       evt.kind === "type"
@@ -3632,6 +3650,75 @@ export function getInjectedEyedropperScript(): string {
     }
   }, true);
 
+  // Capture Mouse Wheel Scrolling on scrollable containers or window with debounced accumulation
+  let wheelAccumulator = 0;
+  let wheelTimer = null;
+  let wheelStartTarget = null;
+  let wheelCursorCoords = null;
+
+  window.addEventListener("wheel", function(e) {
+    if (!e || typeof e.deltaY !== "number") return;
+    const rawTarget = e.target;
+    if (rawTarget && rawTarget.closest && rawTarget.closest("#__sd_recorder_hud")) return;
+
+    if (!wheelStartTarget) {
+      wheelStartTarget = rawTarget;
+      wheelCursorCoords = { x: e.clientX, y: e.clientY };
+    }
+    wheelAccumulator += e.deltaY;
+
+    if (wheelTimer) clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(function() {
+      const totalDelta = Math.round(wheelAccumulator);
+      const targetEl = wheelStartTarget;
+      const coords = wheelCursorCoords;
+      wheelAccumulator = 0;
+      wheelTimer = null;
+      wheelStartTarget = null;
+      wheelCursorCoords = null;
+
+      // Filter out micro vibrations (< 35px)
+      if (Math.abs(totalDelta) < 35) return;
+
+      flushAllFrames();
+
+      let targetContainer = null;
+      if (targetEl && targetEl.closest) {
+        targetContainer = targetEl.closest(
+          ".scroll_area, .scroll, .mCSB_container, .dynatree-container, .fancytree-container, .tree_menu, .list_area, .doc_view_scroll, .ui-dialog-content, div[style*='overflow']"
+        );
+      }
+      const el = targetContainer || (targetEl && targetEl !== document.body && targetEl !== document.documentElement ? targetEl : null);
+      const selector = el ? buildRobustSelector(el) : "";
+      const isDown = totalDelta > 0;
+      const label = isDown ? "화면 아래로 스크롤" : "화면 위로 스크롤";
+
+      try {
+        const topDoc = window.top.document;
+        const hudStep = topDoc.getElementById("__sd_hud_last_step");
+        if (hudStep) {
+          hudStep.textContent = "최근 감지: 📜 " + label + " (" + Math.abs(totalDelta) + "px)";
+        }
+      } catch (err) {}
+
+      if (typeof window.__screenDemoRecordAction === "function") {
+        window.__screenDemoRecordAction({
+          kind: "scroll",
+          deltaY: totalDelta,
+          selector: selector,
+          targetHtml: el ? extractTargetHtml(el) : "",
+          iframe: getCurrentIframeSelector(),
+          tagName: el && el.tagName ? el.tagName.toLowerCase() : "window",
+          label: label,
+          pageUrl: location.href,
+          inModal: Boolean(el && el.closest && el.closest(".ui-dialog, .modal, .layer_pop")),
+          clickCoords: coords,
+          windowMetrics: getTopWindowMetrics()
+        });
+      }
+    }, 320);
+  }, { capture: true, passive: true });
+
   // Capture Backspace/Delete clearing and Enter key submission inside input / editor fields
   // Attached on window in capture phase so it runs BEFORE page/element keydown handlers (e.g. AI Chat mentiony-content which clears innerText on Enter!)
   window.addEventListener("keydown", function(e) {
@@ -3727,7 +3814,7 @@ export function getInjectedEyedropperScript(): string {
  * Preserves 100% of captured DOM selectors & iframes while using AI (or deterministic director rules)
  * to polish descriptions and insert appropriate wait steps between transitions.
  */
-async function refineRecordedEventsIntoPlan(
+export async function refineRecordedEventsIntoPlan(
   events: RecordedRawEvent[],
   targetUrl: string,
   _customTitleHint?: string,
@@ -3873,6 +3960,24 @@ async function refineRecordedEventsIntoPlan(
         type: "wait",
         ms: scaleMs(1000),
         description: `${desc} 반응 및 하위 노드 로드 대기`,
+      });
+    } else if (ev.kind === "scroll") {
+      const desc = ev.label || (ev.deltaY && ev.deltaY > 0 ? "화면 아래로 스크롤" : "화면 위로 스크롤");
+      promptSteps.push(desc);
+      actions.push({
+        type: "scroll",
+        deltaY: ev.deltaY || 300,
+        selector: ev.selector || undefined,
+        iframe: ev.iframe,
+        ...(ev.clickCoords ? { clickCoords: ev.clickCoords } : {}),
+        description: desc,
+        recordedByEyedropper: true,
+        targetHtml: ev.targetHtml,
+      });
+      actions.push({
+        type: "wait",
+        ms: scaleMs(600),
+        description: "스크롤 후 화면 렌더링 안정화 대기",
       });
     } else {
       // If a native <select> was clicked to open the dropdown and immediately followed by selecting an option (change event),

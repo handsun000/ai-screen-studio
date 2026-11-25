@@ -1079,6 +1079,197 @@ app.post("/api/site-brands/:slug", async (req: Request, res: Response) => {
   }
 });
 
+// 11-C. Video Partial Blur & Masking Regions APIs
+app.get("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug as string;
+    const editPlanPath = path.join(DATA_DIR, slug, "edit-plan.json");
+    if (!fs.existsSync(editPlanPath)) {
+      res.json({ blurRegions: [] });
+      return;
+    }
+    const editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+    res.json({ blurRegions: editPlan.blurRegions || [] });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug as string;
+    const { blurRegions } = req.body || {};
+    if (!Array.isArray(blurRegions)) {
+      res.status(400).json({ error: "blurRegions 배열 데이터가 필요합니다." });
+      return;
+    }
+    const editPlanPath = path.join(DATA_DIR, slug, "edit-plan.json");
+    if (!fs.existsSync(editPlanPath)) {
+      res.status(404).json({ error: `edit-plan.json 을 찾을 수 없습니다 (${slug})` });
+      return;
+    }
+    const editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+    editPlan.blurRegions = blurRegions;
+    fs.writeFileSync(editPlanPath, JSON.stringify(editPlan, null, 2), "utf-8");
+    res.json({ success: true, blurRegions: editPlan.blurRegions });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "블러 영역 저장 실패" });
+  }
+});
+
+app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug as string;
+    const dirPath = path.join(DATA_DIR, slug);
+    const browsePlanPath = path.join(dirPath, "browse-plan.json");
+    const momentsPath = path.join(dirPath, "moments.json");
+    const suggestions: any[] = [];
+
+    let actions: any[] = [];
+    let moments: any[] = [];
+    let sensitiveElementsFromMoments: any[] = [];
+    let totalDurationMs = 0;
+
+    if (fs.existsSync(momentsPath)) {
+      try {
+        const rawMoments = JSON.parse(fs.readFileSync(momentsPath, "utf-8"));
+        moments = rawMoments.moments || [];
+        sensitiveElementsFromMoments = rawMoments.sensitiveElements || [];
+        totalDurationMs = rawMoments.metadata?.totalDurationMs || 0;
+      } catch {}
+    }
+    if (fs.existsSync(browsePlanPath)) {
+      try {
+        actions = JSON.parse(fs.readFileSync(browsePlanPath, "utf-8")).actions || [];
+      } catch {}
+    }
+
+    // 1. If recorded with real-time DOM sensitive element tracking, use high-precision candidates
+    if (Array.isArray(sensitiveElementsFromMoments) && sensitiveElementsFromMoments.length > 0) {
+      sensitiveElementsFromMoments.forEach((s: any, idx: number) => {
+        suggestions.push({
+          id: `suggest-${idx + 1}`,
+          name: s.name || "민감 입력 필드",
+          selector: s.selector || "",
+          x: Math.max(0, Math.round(s.x - 4)),
+          y: Math.max(0, Math.round(s.y - 4)),
+          width: Math.round(s.width + 8),
+          height: Math.round(s.height + 8),
+          startMs: Math.max(0, s.startMs),
+          endMs: Math.max(s.startMs + 500, s.endMs),
+          blurRadius: 16,
+          style: "blur",
+          label: s.reason ? `PROTECTED (${s.reason})` : "PROTECTED",
+          reason: s.reason || "비밀번호",
+          inModal: Boolean(s.inModal),
+        });
+      });
+    } else {
+      // 2. Fallback for pre-recorded legacy scenarios: calculate precise timestamps from actions & moments
+      const SENSITIVE_REGEX = /password|pwd|pass|ssn|resident|rrn|security|pin|secret|auth|credit|card/i;
+
+      actions.forEach((act: any, actIdx: number) => {
+        const targetHtml = act.targetHtml || "";
+        const selector = act.selector || "";
+        const desc = act.description || "";
+        const isSensitive =
+          SENSITIVE_REGEX.test(targetHtml) ||
+          SENSITIVE_REGEX.test(selector) ||
+          (act.type === "type" && SENSITIVE_REGEX.test(desc));
+
+        if (isSensitive) {
+          const matchingMoment = moments.find(
+            (m: any, mIdx: number) =>
+              Math.abs(mIdx - actIdx) <= 1 && m.target && m.target.width && m.target.height
+          );
+          if (matchingMoment && matchingMoment.target) {
+            const t = matchingMoment.target;
+            const startMs = Math.max(0, matchingMoment.timestamp - 400);
+
+            // Determine accurate endMs: check if in modal and find when modal closed or next navigation occurred
+            const isInsideModal =
+              selector.includes(".ui-dialog") ||
+              selector.includes(".modal") ||
+              selector.includes(".layer_pop") ||
+              desc.includes("모달") ||
+              desc.includes("팝업");
+
+            let calculatedEndMs = startMs + 3000;
+            if (isInsideModal) {
+              // Search subsequent actions for modal closing actions (확인, 저장, 닫기, 취소)
+              for (let nextIdx = actIdx + 1; nextIdx < actions.length; nextIdx++) {
+                const nextAct = actions[nextIdx];
+                const nextDesc = (nextAct.description || "").toLowerCase();
+                const nextSel = (nextAct.selector || "").toLowerCase();
+                const isCloseAction =
+                  nextAct.type === "click" &&
+                  (nextDesc.includes("확인") ||
+                    nextDesc.includes("저장") ||
+                    nextDesc.includes("닫기") ||
+                    nextDesc.includes("취소") ||
+                    nextDesc.includes("적용") ||
+                    nextSel.includes("close") ||
+                    nextSel.includes("btn_confirm") ||
+                    nextSel.includes("btn_save"));
+                if (isCloseAction) {
+                  const closeMoment = moments.find((m: any, mIdx: number) => Math.abs(mIdx - nextIdx) <= 1);
+                  if (closeMoment && closeMoment.timestamp > startMs) {
+                    calculatedEndMs = closeMoment.timestamp + 500; // close moment + 500ms transition
+                    break;
+                  }
+                }
+                if (nextAct.type === "navigate") {
+                  const navMoment = moments.find((m: any, mIdx: number) => Math.abs(mIdx - nextIdx) <= 1);
+                  if (navMoment && navMoment.timestamp > startMs) {
+                    calculatedEndMs = navMoment.timestamp;
+                    break;
+                  }
+                }
+              }
+            } else {
+              // Non-modal: check next navigation
+              for (let nextIdx = actIdx + 1; nextIdx < actions.length; nextIdx++) {
+                if (actions[nextIdx].type === "navigate") {
+                  const navMoment = moments.find((m: any, mIdx: number) => Math.abs(mIdx - nextIdx) <= 1);
+                  if (navMoment && navMoment.timestamp > startMs) {
+                    calculatedEndMs = navMoment.timestamp;
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (totalDurationMs > 0) {
+              calculatedEndMs = Math.min(calculatedEndMs, totalDurationMs);
+            }
+
+            suggestions.push({
+              id: `suggest-${suggestions.length + 1}`,
+              name: act.description ? `${act.description} (자동감지)` : "민감 입력 필드",
+              selector: selector,
+              x: Math.max(0, Math.round(t.x - 4)),
+              y: Math.max(0, Math.round(t.y - 4)),
+              width: Math.round(t.width + 8),
+              height: Math.round(t.height + 8),
+              startMs,
+              endMs: Math.max(startMs + 600, calculatedEndMs),
+              blurRadius: 16,
+              style: "blur",
+              label: "PROTECTED",
+              reason: /pass|pwd/i.test(selector + desc) ? "비밀번호" : "개인인증정보",
+              inModal: isInsideModal,
+            });
+          }
+        }
+      });
+    }
+
+    res.json({ suggestions });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 12. Direct Video Cut & Undo/Restore APIs
 app.get("/api/video-edit/:slug/status", (req: Request, res: Response) => {
   try {

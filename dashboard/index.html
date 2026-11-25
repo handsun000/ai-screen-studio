@@ -396,6 +396,9 @@
                 <div class="live-intro-toc-overlay hidden" id="live-intro-toc-overlay"></div>
                 <div class="live-timewarp-badge hidden" id="live-timewarp-badge"></div>
                 <div class="live-subtitle-overlay hidden" id="live-subtitle-overlay"></div>
+                <div class="video-blur-layer" id="video-blur-layer">
+                  <div class="video-blur-draw-box hidden" id="video-blur-draw-box"></div>
+                </div>
                 <div class="video-empty-state" id="video-empty">
                   <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 8 6 4-6 4Z"/></svg>
                   <p>녹화된 비디오 파일이 없습니다.</p>
@@ -424,6 +427,9 @@
                     <span id="timeline-stats">0 Segments, 0 Clicks</span>
                     <button type="button" class="btn-timeline-cut-toggle" id="btn-toggle-cut-editor" title="불필요한 영상 구간 잘라내기 바 열기/닫기 (타임라인에서 Shift+드래그로도 선택 가능)">
                       ✂️ 구간 자르기
+                    </button>
+                    <button type="button" class="btn-timeline-blur-toggle" id="btn-toggle-blur-editor" title="영상 화면의 특정 영역에 블러(마스킹) 처리를 적용하거나 민감 필드를 자동 감지합니다">
+                      🛡️ 블러 마스킹
                     </button>
                   </div>
                 </div>
@@ -468,6 +474,52 @@
                     <button type="button" class="btn btn-sm btn-outline hidden" id="btn-undo-video-cut" title="직전 컷 편집을 취소하고 바로 이전 영상 상태로 되돌립니다">↩️ 실행 취소</button>
                     <button type="button" class="btn btn-sm btn-outline hidden" id="btn-restore-orig-video" title="모든 컷 편집을 취소하고 최초 녹화 원본 영상으로 복원합니다">🔄 원본 복원</button>
                   </div>
+                </div>
+
+                <!-- Video Blur & Masking Editor Bar -->
+                <div class="video-blur-editor-bar hidden" id="video-blur-editor-bar">
+                  <div class="blur-editor-header">
+                    <div class="blur-editor-header-left">
+                      <span class="blur-editor-label" title="영상 화면의 특정 영역에 블러(마스킹) 처리를 적용합니다">🛡️ 부분 블러 마스킹</span>
+                      <button type="button" class="btn-blur-tool" id="btn-blur-draw-toggle" title="클릭 후 영상 화면에서 마우스를 드래그하여 블러 영역을 직접 그립니다">
+                        ✏️ 화면 드래그로 영역 추가
+                      </button>
+                      <button type="button" class="btn-blur-tool" id="btn-blur-auto-suggest" title="비밀번호·개인정보 등 민감 입력 필드를 자동으로 찾아 블러 영역을 제안합니다">
+                        🔍 민감필드 자동감지
+                      </button>
+                    </div>
+                    <div class="blur-editor-header-right">
+                      <button type="button" class="btn btn-sm btn-primary" id="btn-save-blurs" title="설정한 블러 영역을 저장합니다">
+                        💾 블러 저장
+                      </button>
+                      <button type="button" class="btn btn-sm btn-outline" id="btn-close-blur-editor" title="블러 편집기 닫기">
+                        닫기
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Active Blur Region Edit Form (shown when a region is selected or newly drawn) -->
+                  <div class="blur-region-form hidden" id="blur-region-form">
+                    <div class="blur-form-row">
+                      <input type="text" id="blur-name-input" class="blur-input blur-name" placeholder="블러 영역 이름 (예: 비밀번호 입력란)" />
+                      <select id="blur-style-select" class="blur-select" title="블러 스타일">
+                        <option value="blur" selected>가우시안 블러 (흐림)</option>
+                        <option value="frosted">반투명 유리 (프로스티드)</option>
+                        <option value="blackout">블랙아웃 (완전 암전)</option>
+                        <option value="pixelate">모자이크 (픽셀화)</option>
+                      </select>
+                      <label class="blur-field-label">강도: <input type="number" id="blur-radius-input" class="blur-num-input" min="4" max="64" value="16" />px</label>
+                      <label class="blur-field-label">시작: <input type="number" id="blur-start-input" class="blur-num-input" step="0.1" min="0" placeholder="0" title="시작 시간(초, 비우면 처음부터)" />s</label>
+                      <label class="blur-field-label">종료: <input type="number" id="blur-end-input" class="blur-num-input" step="0.1" min="0" placeholder="끝" title="종료 시간(초, 비우면 끝까지)" />s</label>
+                      <button type="button" class="btn-cut-mark" id="btn-set-blur-time-in" title="현재 비디오 재생 위치를 블러 시작점으로 설정합니다">In</button>
+                      <button type="button" class="btn-cut-mark" id="btn-set-blur-time-out" title="현재 비디오 재생 위치를 블러 종료점으로 설정합니다">Out</button>
+                      <input type="text" id="blur-label-input" class="blur-input blur-label-text" placeholder="라벨 (예: 🔒)" style="width: 75px;" />
+                      <button type="button" class="btn-sm btn-danger" id="btn-delete-blur-region" title="선택한 블러 영역을 삭제합니다">🗑️ 삭제</button>
+                    </div>
+                  </div>
+
+                  <!-- Blur Regions List Container -->
+                  <div class="blur-regions-list" id="blur-regions-list"></div>
                 </div>
                 <div style="display:none;">
                 </div>
@@ -806,6 +858,46 @@
         <a class="btn btn-sm btn-download render-dock-btn hidden" id="btn-download-render-dock" download title="완성된 최종 MP4 파일 다운로드">
           💾 다운로드
         </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sensitive Information Detection & Selective Masking Modal -->
+  <div class="login-modal-overlay hidden" id="modal-sensitive-detect-overlay">
+    <div class="login-modal-dialog sensitive-detect-modal-dialog">
+      <div class="login-modal-header">
+        <div class="login-modal-title">
+          <span class="login-modal-icon">🔒</span>
+          <span id="sensitive-detect-modal-title">민감 정보 자동 감지 및 선택 마스킹</span>
+        </div>
+        <button class="login-modal-close" id="btn-close-sensitive-detect-modal" title="모달 닫기">✕</button>
+      </div>
+      <div class="login-modal-body">
+        <p class="login-modal-desc">
+          녹화 영상 및 화면 DOM에서 비밀번호, 주민번호 등 민감한 개인정보 영역을 감지했습니다.<br>
+          영상에서 블러(마스킹) 처리를 적용할 항목을 선택해주세요.
+        </p>
+        <div class="sensitive-detect-summary-bar">
+          <label class="sensitive-select-all-label">
+            <input type="checkbox" id="chk-sensitive-select-all" checked />
+            <span style="font-weight: 600;">전체 선택</span>
+          </label>
+          <span class="sensitive-count-badge" id="sensitive-detect-count-badge">감지 항목: 0개</span>
+        </div>
+        <div class="sensitive-detect-list-wrap" id="sensitive-detect-list-wrap">
+          <!-- Populated dynamically: checkbox, name, reason badge, time range, coordinate preview -->
+        </div>
+      </div>
+      <div class="login-modal-footer">
+        <div class="sensitive-footer-left">
+          <span style="color:var(--text-muted); font-size:0.85em;">💡 항목에 마우스를 올리면 해당 영상 구간으로 이동합니다.</span>
+        </div>
+        <div class="sensitive-footer-right">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-sensitive-detect">취소</button>
+          <button type="button" class="btn btn-primary" id="btn-apply-sensitive-detect">
+            🛡️ 선택 항목 블러 등록
+          </button>
+        </div>
       </div>
     </div>
   </div>

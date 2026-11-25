@@ -7,6 +7,7 @@ import { CameraTransform } from "./components/CameraTransform";
 import { SoundEffects } from "./components/SoundEffects";
 import { NarrationTrack } from "./components/NarrationTrack";
 import { IntroTocOverlay } from "./components/IntroTocOverlay";
+import { BlurOverlay } from "./components/BlurOverlay";
 import { mergeContiguousTimeRegions } from "./components/FrameMapper";
 import type { EditPlan, MomentsFile } from "./types";
 
@@ -98,6 +99,14 @@ export const ScreenDemo: React.FC<ScreenDemoProps> = ({
               }}
             />
           )}
+          <BlurOverlay
+            blurRegions={editPlan.blurRegions}
+            editPlan={editPlan}
+            viewportWidth={moments.metadata.viewportWidth}
+            viewportHeight={moments.metadata.viewportHeight}
+            windowWidth={effectiveWindowWidth}
+            windowHeight={effectiveWindowHeight}
+          />
           {showCursor && (
             <SyntheticCursor
               moments={moments.moments}

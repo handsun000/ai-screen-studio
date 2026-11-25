@@ -1622,7 +1622,7 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
       return workingSel;
     };
 
-    if (action.type === "click" || action.type === "rightclick" || action.type === "hover" || action.type === "type" || action.type === "upload") {
+    if (action.type === "click" || action.type === "rightclick" || action.type === "hover" || action.type === "type" || action.type === "upload" || action.type === "scroll") {
       if (action.selector) {
         const refined = refineSelectorString(action.selector, action.targetHtml);
         if (refined !== action.selector) {

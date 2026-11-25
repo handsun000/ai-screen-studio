@@ -2471,6 +2471,254 @@ input[type="checkbox"] {
   gap: 6px;
 }
 
+/* ── Video Blur & Masking Editor ─────────────────────── */
+.btn-timeline-blur-toggle {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control-stroke);
+  border-bottom-color: var(--control-stroke-bottom);
+  background: var(--control);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all var(--t-fast);
+}
+
+.btn-timeline-blur-toggle:hover {
+  background: var(--subtle-2);
+}
+
+.btn-timeline-blur-toggle.active {
+  background: #2563EB;
+  color: #fff;
+  border-color: #1D4ED8;
+}
+
+.video-blur-editor-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s2);
+  padding: 8px 12px;
+  border-radius: var(--r-ctl);
+  background: var(--layer);
+  border: 1px solid var(--stroke);
+  animation: fadeIn 0.15s ease-out;
+}
+
+.blur-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.blur-editor-header-left,
+.blur-editor-header-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.blur-editor-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #3B82F6;
+  margin-right: 4px;
+}
+
+.btn-blur-tool {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-blur-tool:hover {
+  background: var(--subtle-2);
+}
+
+.btn-blur-tool.active {
+  background: #3B82F6;
+  color: #fff;
+  border-color: #2563EB;
+}
+
+.blur-region-form {
+  padding: 6px 10px;
+  background: var(--card);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-ctl);
+}
+
+.blur-form-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.blur-input {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  color: var(--text);
+}
+
+.blur-name {
+  flex: 1;
+  min-width: 140px;
+}
+
+.blur-select {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  color: var(--text);
+}
+
+.blur-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.blur-num-input {
+  width: 52px;
+  height: 24px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  text-align: center;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  color: var(--text);
+}
+
+.blur-regions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 28px;
+  align-items: center;
+}
+
+.blur-empty-hint {
+  font-size: 11px;
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.blur-region-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--r-ctl);
+  background: var(--card);
+  border: 1px solid var(--control-stroke);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all var(--t-fast);
+}
+
+.blur-region-card:hover {
+  border-color: #3B82F6;
+  background: var(--subtle-1);
+}
+
+.blur-region-card.selected {
+  border-color: #2563EB;
+  background: rgba(37, 99, 235, 0.12);
+  font-weight: 600;
+}
+
+.blur-region-card .badge-style {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #2563EB;
+}
+
+.blur-region-card .btn-card-del {
+  cursor: pointer;
+  opacity: 0.6;
+  font-size: 12px;
+  margin-left: 2px;
+}
+
+.blur-region-card .btn-card-del:hover {
+  opacity: 1;
+  color: var(--fail);
+}
+
+/* ── Live Blur Layer on Video Player ─────────────────── */
+.video-blur-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.video-blur-layer.drawing-active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.video-blur-preview-box {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 4px;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.video-blur-preview-box.selected {
+  outline: 2px dashed #2563EB;
+  outline-offset: 1px;
+}
+
+.video-blur-draw-box {
+  position: absolute;
+  border: 2px dashed #3B82F6;
+  background: rgba(59, 130, 246, 0.25);
+  border-radius: 4px;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 20;
+}
+
 /* ── Studio Workspace Sub-Tabs Deck ──────────────────── */
 .studio-deck {
   display: flex;
@@ -5458,6 +5706,153 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
 }
+
+/* Sensitive Detection Modal Styles */
+.sensitive-detect-modal-dialog {
+  max-width: 680px;
+}
+
+.sensitive-detect-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--subtle);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-ctl);
+  margin-bottom: 12px;
+}
+
+.sensitive-select-all-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+}
+
+.sensitive-count-badge {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--card);
+  padding: 2px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+}
+
+.sensitive-detect-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.sensitive-detect-item-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--card);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-ctl);
+  transition: all 0.15s ease;
+  cursor: pointer;
+}
+
+.sensitive-detect-item-card:hover {
+  background: var(--subtle);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.sensitive-detect-item-card.is-selected {
+  border-color: var(--accent);
+}
+
+.sensitive-detect-chk {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.sensitive-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sensitive-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sensitive-item-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sensitive-reason-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--subtle-2);
+  color: var(--warn);
+}
+
+.sensitive-reason-badge.badge-password {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.sensitive-reason-badge.badge-ssn {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.sensitive-item-bottom {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.sensitive-item-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.sensitive-item-pos {
+  color: var(--text-muted);
+}
+
+.sensitive-footer-left {
+  display: flex;
+  align-items: center;
+}
+
+.sensitive-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 
 
 
