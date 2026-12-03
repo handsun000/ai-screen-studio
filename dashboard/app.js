@@ -1,3 +1,21 @@
+import {
+  escapeHtmlAttr,
+  formatBytesToMbOrGb,
+  initTheme,
+  applyTheme,
+  showFluentDialog,
+  showAppAlert,
+  showAppConfirm,
+} from "./modules/dialogs.js";
+import { initAppUpdateWidget } from "./modules/app-update.js";
+import { createBlurEditorController } from "./modules/blur-editor.js";
+import {
+  loadStorageStats,
+  updateSelectedStorageReclaimUI,
+  toggleStorageDrawer,
+  handleExecuteStorageCleanup,
+} from "./modules/storage-optimizer.js";
+
 // State Management
 let currentPlan = null;
 let currentSlug = "";
@@ -12,11 +30,27 @@ let scenarioSearchQuery = "";
 let compactWaitsEnabled = true;
 let videoMergeQueue = [];
 
+const blurEditor = createBlurEditorController({
+  getSelectedScenario: () => selectedScenario,
+  getScenarioDetails: (slug) => scenarioDetailsCache[slug],
+  getVideoPlayer: () => videoPlayer,
+  formatTimecode: (sec) => formatTimecode(sec),
+  getCurrentRawTimeSec: () => getCurrentRawVideoTimeSec(),
+  getVideoMode: () => currentVideoMode,
+  getIsScenarioOutdated: (slug) => Boolean(allScenariosList.find((s) => s.slug === slug)?.isOutdatedRender),
+});
+const {
+  initBlurEditor,
+  loadBlurRegionsForScenario,
+  updateLiveVideoBlurOverlay,
+  renderBlurRegionsList,
+  handleAutoSuggestBlurs,
+} = blurEditor;
+
 // DOM Elements
 const tabBtns = document.querySelectorAll(".tab-btn");
 const tabPanes = document.querySelectorAll(".tab-pane");
 
-const promptInput = document.getElementById("prompt-input");
 const slugInput = document.getElementById("slug-input");
 const headedToggle = document.getElementById("headed-toggle");
 const loginToggle = document.getElementById("login-toggle");
@@ -29,24 +63,14 @@ if (headedToggle) {
     localStorage.setItem("screen_demo_headed", headedToggle.checked);
   });
 }
-const btnGenerate = document.getElementById("btn-generate");
-const generateBtnText = document.getElementById("generate-btn-text");
 const aiProgressBar = document.getElementById("ai-progress-bar");
 const aiProgressText = document.getElementById("ai-progress-text");
-const actionSpecContainer = document.getElementById("action-spec-container");
-const btnToggleActionSpec = document.getElementById("btn-toggle-action-spec");
-const actionSpecBody = document.getElementById("action-spec-body");
-const actionSpecContent = document.getElementById("action-spec-content");
-const specToggleLabel = document.getElementById("spec-toggle-label");
 
-const targetProjectPathInput = document.getElementById("target-project-path");
 const targetBaseUrlInput = document.getElementById("target-base-url");
 const btnValidateProject = document.getElementById("btn-validate-project");
 const pillProjectName = document.getElementById("pill-project-name");
 const projectStatusBadge = document.getElementById("project-status-badge");
 const projectStatusText = document.getElementById("project-status-text");
-const metaProjectType = document.getElementById("meta-project-type");
-const metaDocsTags = document.getElementById("meta-docs-tags");
 const pillGw = document.getElementById("pill-gw");
 
 const actionsList = document.getElementById("actions-list");
@@ -56,12 +80,8 @@ const editorScenarioSelect = document.getElementById("editor-scenario-select");
 const planStatsPills = document.getElementById("plan-stats-pills");
 const btnToggleCompactWaits = document.getElementById("btn-toggle-compact-waits");
 const btnAddAction = document.getElementById("btn-add-action");
-const btnAddActionTop = document.getElementById("btn-add-action-top");
-const btnBlockPresets = document.getElementById("btn-block-presets");
-const menuBlockPresets = document.getElementById("menu-block-presets");
 const btnSavePlan = document.getElementById("btn-save-plan");
 const btnRunPipeline = document.getElementById("btn-run-pipeline");
-const btnRenderVideo = document.getElementById("btn-render-video");
 
 const scenarioCardsContainer = document.getElementById("scenario-cards-container");
 const scenariosCount = document.getElementById("scenarios-count");
@@ -75,7 +95,6 @@ const videoPlayer = document.getElementById("demo-video-player");
 const videoEmpty = document.getElementById("video-empty");
 const videoTimecode = document.getElementById("video-timecode");
 const videoSpeedSelect = document.getElementById("video-speed-select");
-const btnSetActive = document.getElementById("btn-set-active");
 const btnReRecord = document.getElementById("btn-re-record");
 const btnDirectRerecord = document.getElementById("btn-direct-rerecord");
 const btnPlayerRender = document.getElementById("btn-player-render");
@@ -138,7 +157,6 @@ const terminalOutput = document.getElementById("terminal-output");
 const terminalStatusText = document.getElementById("terminal-status-text");
 const btnClearTerminal = document.getElementById("btn-clear-terminal");
 const btnStopTask = document.getElementById("btn-stop-task");
-const activeSlugLabel = document.getElementById("current-active-slug");
 
 const terminalLoginBanner = document.getElementById("terminal-login-banner");
 const btnBannerEnter = document.getElementById("btn-banner-enter");
@@ -149,7 +167,6 @@ const btnTerminalSend = document.getElementById("btn-terminal-send");
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   initTabs();
-  fetchTemplates();
   initSSE();
   fetchConfig();
   fetchStatus();
@@ -159,163 +176,6 @@ document.addEventListener("DOMContentLoaded", () => {
   initBlurEditor();
   bindEvents();
 });
-
-function initTheme() {
-  const savedTheme = localStorage.getItem("screen_demo_theme") || "light";
-  applyTheme(savedTheme);
-  const toggleBtn = document.getElementById("btn-theme-toggle");
-  if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") || "light";
-      const next = current === "dark" ? "light" : "dark";
-      localStorage.setItem("screen_demo_theme", next);
-      applyTheme(next);
-    });
-  }
-}
-
-function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme);
-  const labelEl = document.getElementById("theme-toggle-label");
-  if (labelEl) {
-    labelEl.textContent = theme === "dark" ? "🌙 다크" : "☀️ 라이트";
-  }
-  if (window.electronAPI && typeof window.electronAPI.setTheme === "function") {
-    window.electronAPI.setTheme(theme);
-  }
-}
-
-// ── Windows 11 Fluent In-App Dialog (Replaces native Electron alert/confirm) ──
-function showFluentDialog(message, options = {}) {
-  const mode = options.mode || "alert"; // "alert" | "confirm"
-  const rawText = String(message == null ? "" : message).trim();
-
-  let dialogType = "info";
-  let titleText = "Screen Demo Studio";
-  let badgeSymbol = "i";
-
-  if (mode === "confirm") {
-    dialogType = "warn";
-    titleText = "실행 확인";
-    badgeSymbol = "!";
-  } else if (/실패|오류|에러|Error|❌/i.test(rawText)) {
-    dialogType = "error";
-    titleText = "작업 오류 안내";
-    badgeSymbol = "✕";
-  } else if (/성공|저장되었습니다|지정되었습니다|완료되었습니다|🎉|✅/.test(rawText)) {
-    dialogType = "success";
-    titleText = "완료 안내";
-    badgeSymbol = "✓";
-  } else if (/⚠️|입력해주세요|선택해주세요|없습니다|비어/.test(rawText)) {
-    dialogType = "warn";
-    titleText = "확인이 필요합니다";
-    badgeSymbol = "!";
-  }
-
-  const cleanBody = rawText.replace(/^(?:⚠️|🎉|✅|❌)\s*/, "");
-
-  return new Promise((resolve) => {
-    const existing = document.querySelector(".fluent-dialog-overlay");
-    if (existing) existing.remove();
-
-    const overlay = document.createElement("div");
-    overlay.className = "fluent-dialog-overlay";
-
-    const card = document.createElement("div");
-    card.className = "fluent-dialog-card";
-    card.setAttribute("role", "dialog");
-    card.setAttribute("aria-modal", "true");
-
-    const header = document.createElement("div");
-    header.className = "fluent-dialog-header";
-
-    const iconEl = document.createElement("div");
-    iconEl.className = `fluent-dialog-icon type-${dialogType}`;
-    iconEl.textContent = badgeSymbol;
-
-    const titleEl = document.createElement("div");
-    titleEl.className = "fluent-dialog-title";
-    titleEl.textContent = options.title || titleText;
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "fluent-dialog-close";
-    closeBtn.title = "닫기 (Esc)";
-    closeBtn.textContent = "✕";
-
-    header.appendChild(iconEl);
-    header.appendChild(titleEl);
-    header.appendChild(closeBtn);
-
-    const body = document.createElement("div");
-    body.className = "fluent-dialog-body";
-    body.textContent = cleanBody;
-
-    const footer = document.createElement("div");
-    footer.className = "fluent-dialog-footer";
-
-    let cancelBtn = null;
-    if (mode === "confirm") {
-      cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn btn-secondary";
-      cancelBtn.textContent = options.cancelText || "취소";
-      footer.appendChild(cancelBtn);
-    }
-
-    const okBtn = document.createElement("button");
-    okBtn.type = "button";
-    okBtn.className = "btn btn-primary";
-    okBtn.textContent = options.okText || (mode === "confirm" ? "계속 진행" : "확인");
-    footer.appendChild(okBtn);
-
-    card.appendChild(header);
-    card.appendChild(body);
-    card.appendChild(footer);
-    overlay.appendChild(card);
-    document.body.appendChild(overlay);
-
-    const cleanup = (result) => {
-      document.removeEventListener("keydown", onKeyDown, true);
-      overlay.remove();
-      resolve(result);
-    };
-
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        cleanup(false);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        cleanup(true);
-      }
-    };
-
-    document.addEventListener("keydown", onKeyDown, true);
-    okBtn.addEventListener("click", () => cleanup(true));
-    closeBtn.addEventListener("click", () => cleanup(false));
-    if (cancelBtn) {
-      cancelBtn.addEventListener("click", () => cleanup(false));
-    }
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay && mode === "alert") {
-        cleanup(false);
-      }
-    });
-
-    setTimeout(() => okBtn.focus(), 10);
-  });
-}
-
-function showAppAlert(message, options = {}) {
-  return showFluentDialog(message, { ...options, mode: "alert" });
-}
-
-function showAppConfirm(message, options = {}) {
-  return showFluentDialog(message, { ...options, mode: "confirm" });
-}
 
 window.alert = (msg) => {
   void showAppAlert(msg);
@@ -336,15 +196,7 @@ function switchTab(tabId) {
   tabPanes.forEach((p) => p.classList.toggle("active", p.id === tabId));
 }
 
-const templateCardsGrid = document.getElementById("template-cards-grid");
-const phasesStepsList = document.getElementById("phases-steps-list");
-const btnClearPrompt = document.getElementById("btn-clear-prompt");
 const directingStyleSelect = document.getElementById("directing-style-select");
-
-// 2. Universal Scenario Templates
-async function fetchTemplates() {
-  // Removed per user request to simplify UI
-}
 
 // 3. Dynamic Target URL Config & Status
 async function fetchConfig() {
@@ -355,9 +207,6 @@ async function fetchConfig() {
     const analysis = data.analysis;
     currentProjectAnalysis = analysis;
 
-    if (targetProjectPathInput) {
-      targetProjectPathInput.value = "";
-    }
     targetBaseUrlInput.value = config.targetBaseUrl || "";
 
     updateProjectAnalysisUI(analysis, config.targetBaseUrl);
@@ -502,17 +351,19 @@ function syncAiModeUI(data) {
   if (!pillAi) return;
 
   if (mode === "cli") {
-    const provider = latestAiStatusData.aiCliProvider || "agy";
-    const cliModel = latestAiStatusData.aiCliModel || "gemini-3.8-flash-low";
+    const provider = escapeHtmlAttr(latestAiStatusData.aiCliProvider || "agy");
+    const cliModel = escapeHtmlAttr(latestAiStatusData.aiCliModel || "gemini-3.8-flash-low");
     pillAi.innerHTML = `<span class="status-dot" style="background:var(--ok)"></span><span>CLI · ${provider} (${cliModel})</span>`;
-    pillAi.title = `현재 💻 로컬 CLI 모드 활성 (${provider}/${cliModel} · API 요금 ₩0) — 클릭하여 모델 변경 및 사용량 보기`;
+    pillAi.title = `현재 💻 로컬 CLI 모드 활성 (${latestAiStatusData.aiCliProvider || "agy"}/${latestAiStatusData.aiCliModel || "gemini-3.8-flash-low"} · API 요금 ₩0) — 클릭하여 모델 변경 및 사용량 보기`;
   } else {
     const activeApi = getActiveApiProviderInfo(latestAiStatusData);
+    const safeLabel = escapeHtmlAttr(activeApi.label);
+    const safeModel = escapeHtmlAttr(activeApi.model);
     if (activeApi.hasKey) {
-      pillAi.innerHTML = `<span class="status-dot"></span><span>API · ${activeApi.label} (${activeApi.model})</span>`;
+      pillAi.innerHTML = `<span class="status-dot"></span><span>API · ${safeLabel} (${safeModel})</span>`;
       pillAi.title = `현재 🔌 API 모드 활성 (${activeApi.label} · Key: ${activeApi.keyPreview}) — 클릭하여 API Key 설정 및 사용량 보기`;
     } else {
-      pillAi.innerHTML = `<span class="status-dot" style="background:var(--fail)"></span><span>API · ${activeApi.label} Key 미설정 (클릭)</span>`;
+      pillAi.innerHTML = `<span class="status-dot" style="background:var(--fail)"></span><span>API · ${safeLabel} Key 미설정 (클릭)</span>`;
       pillAi.title = `${activeApi.label} API Key가 설정되지 않았습니다. 클릭하여 API Key를 직접 입력하거나 [💻 CLI] 모드로 전환하세요.`;
     }
   }
@@ -544,10 +395,6 @@ async function fetchStatus() {
   try {
     const res = await fetch("/api/status");
     const data = await res.json();
-
-    if (activeSlugLabel) {
-      activeSlugLabel.textContent = data.activeSlug || "none";
-    }
 
     syncAiModeUI(data);
 
@@ -1031,7 +878,7 @@ async function openAiUsageModal() {
           btnInstallCli.style.borderColor = "";
         }
         if (cliTestResultEl) {
-          cliTestResultEl.innerHTML = `<span style="color:var(--fail);">※ <strong>${cliItem.name}</strong>가 아직 설치되지 않았습니다. <strong>[📥 원클릭 설치하기]</strong>를 클릭하면 PC에 즉시 자동 설치됩니다.</span>`;
+          cliTestResultEl.innerHTML = `<span style="color:var(--fail);">※ <strong>${escapeHtmlAttr(cliItem.name)}</strong>가 아직 설치되지 않았습니다. <strong>[📥 원클릭 설치하기]</strong>를 클릭하면 PC에 즉시 자동 설치됩니다.</span>`;
         }
       }
     };
@@ -1515,6 +1362,7 @@ function renderScenarioList() {
     if (scenarioFilterMode === "rendered" && !s.hasRenderedVideo) return false;
     if (scenarioFilterMode === "recorded" && !s.hasVideo) return false;
     if (scenarioFilterMode === "eyedropper" && !s.recordedByEyedropper) return false;
+    if (scenarioFilterMode === "outdated" && !s.isOutdatedRender) return false;
     if (scenarioDomainFilter !== "all" && (s.domainKey || "other") !== scenarioDomainFilter) return false;
     if (query) {
       const slugMatch = (s.slug || "").toLowerCase().includes(query);
@@ -1525,6 +1373,13 @@ function renderScenarioList() {
     }
     return true;
   });
+
+  const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
+  if (btnRenderAllOutdated) {
+    const outdatedCount = allScenariosList.filter((s) => s.isOutdatedRender && s.hasVideo && s.hasEditPlan).length;
+    btnRenderAllOutdated.classList.toggle("hidden", outdatedCount === 0);
+    btnRenderAllOutdated.textContent = `🔄 구버전 일괄 재렌더 (${outdatedCount})`;
+  }
 
   if (scenariosCount) {
     scenariosCount.textContent =
@@ -1637,6 +1492,7 @@ function renderScenarioList() {
           </div>
           <div class="scenario-badges-right">
             ${mergedBadgeHtml}
+            ${s.isOutdatedRender ? '<span class="status-tag status-tag-warn" title="원본·대본·블러 수정 이후 아직 재렌더링되지 않았습니다" style="background:rgba(245,158,11,0.16);color:#b45309;border:1px solid rgba(245,158,11,0.35)">⚠️ 구버전</span>' : ""}
             ${s.recordedByEyedropper ? '<span class="status-tag status-tag-eye" title="스포이드 직접 시범 시나리오">💧</span>' : ""}
             ${s.hasNarration ? '<span class="status-tag status-tag-tts" title="AI 나레이션 음성 합성됨">🎙️</span>' : ""}
             ${statusBadgeHtml}
@@ -1751,171 +1607,6 @@ async function handleDeleteScenario(slug) {
     }
   } catch (err) {
     alert(`❌ 시나리오 삭제 실패: ${err.message}`);
-  }
-}
-
-let latestStorageStats = null;
-
-function formatBytesToMbOrGb(bytes) {
-  const num = Number(bytes || 0);
-  if (num <= 0) return "0 MB";
-  const mb = num / (1024 * 1024);
-  if (mb >= 1024) {
-    return `${(mb / 1024).toFixed(2)} GB (${mb.toFixed(0)} MB)`;
-  }
-  return `${mb.toFixed(1)} MB`;
-}
-
-function updateSelectedStorageReclaimUI() {
-  if (!latestStorageStats) return;
-  const r = latestStorageStats.reclaimable || {};
-  const chkHardlinks = document.getElementById("chk-storage-hardlinks");
-  const chkTemp = document.getElementById("chk-storage-temp");
-  const chkOrphan = document.getElementById("chk-storage-orphan");
-  const chkUndo = document.getElementById("chk-storage-undo");
-  const badgeEl = document.getElementById("storage-reclaim-badge");
-  const execBtn = document.getElementById("btn-execute-storage-cleanup");
-
-  let selectedBytes = 0;
-  if (!chkHardlinks || chkHardlinks.checked) {
-    selectedBytes += Number(r.deduplicateHardlinks?.bytes || 0);
-  }
-  if (!chkTemp || chkTemp.checked) {
-    selectedBytes += Number(r.tempCacheFiles?.bytes || 0);
-  }
-  if (!chkOrphan || chkOrphan.checked) {
-    selectedBytes += Number(r.orphanOutputs?.bytes || 0);
-  }
-  if (chkUndo && chkUndo.checked) {
-    selectedBytes += Number(r.undoBackups?.bytes || 0);
-  }
-
-  if (badgeEl) {
-    badgeEl.textContent =
-      selectedBytes > 100 * 1024
-        ? `약 ${formatBytesToMbOrGb(selectedBytes)} 절감 가능`
-        : "✨ 최적화 완료됨";
-  }
-  if (execBtn) {
-    execBtn.disabled = selectedBytes <= 0;
-  }
-}
-
-async function loadStorageStats() {
-  const summaryEl = document.getElementById("storage-stats-summary");
-  const badgeEl = document.getElementById("storage-reclaim-badge");
-  try {
-    if (badgeEl) badgeEl.textContent = "분석 중...";
-    const res = await fetch("/api/storage/stats");
-    if (!res.ok) throw new Error("용량 조회 실패");
-    const data = await res.json();
-    const stats = data.stats;
-    if (!stats) return;
-    latestStorageStats = stats;
-
-    const r = stats.reclaimable || {};
-    const hlSizeEl = document.getElementById("storage-size-hardlinks");
-    const tmpSizeEl = document.getElementById("storage-size-temp");
-    const orpSizeEl = document.getElementById("storage-size-orphan");
-    const undoSizeEl = document.getElementById("storage-size-undo");
-    const toggleBtn = document.getElementById("btn-toggle-storage-drawer");
-
-    if (hlSizeEl) {
-      hlSizeEl.textContent = `${formatBytesToMbOrGb(r.deduplicateHardlinks?.bytes || 0)} (${r.deduplicateHardlinks?.count || 0}개)`;
-    }
-    if (tmpSizeEl) {
-      tmpSizeEl.textContent = `${formatBytesToMbOrGb(r.tempCacheFiles?.bytes || 0)} (${r.tempCacheFiles?.count || 0}개)`;
-    }
-    if (orpSizeEl) {
-      orpSizeEl.textContent = `${formatBytesToMbOrGb(r.orphanOutputs?.bytes || 0)} (${r.orphanOutputs?.count || 0}개)`;
-    }
-    if (undoSizeEl) {
-      undoSizeEl.textContent = `${formatBytesToMbOrGb(r.undoBackups?.bytes || 0)} (${r.undoBackups?.count || 0}개)`;
-    }
-
-    if (summaryEl) {
-      const savedText =
-        stats.hardlinkSavedBytes > 1024 * 1024
-          ? ` · 🔗 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
-          : "";
-      summaryEl.innerHTML = `실제 디스크 점유: <strong>${formatBytesToMbOrGb(stats.physicalTotalBytes)}</strong> <span style="opacity:0.8">(논리 합계: ${formatBytesToMbOrGb(stats.logicalTotalBytes)})</span>${savedText}`;
-    }
-
-    if (toggleBtn) {
-      const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
-      toggleBtn.textContent =
-        Number(r.totalBytes || 0) > 10 * 1024 * 1024
-          ? `🧹 용량 (-${safeReclaimMb}MB)`
-          : "🧹 용량";
-    }
-
-    updateSelectedStorageReclaimUI();
-  } catch (err) {
-    if (summaryEl) {
-      summaryEl.textContent = `용량 분석 실패: ${err.message}`;
-    }
-  }
-}
-
-function toggleStorageDrawer(forceOpen = null) {
-  const drawer = document.getElementById("storage-optimizer-drawer");
-  const btn = document.getElementById("btn-toggle-storage-drawer");
-  if (!drawer) return;
-  const shouldOpen = forceOpen !== null ? Boolean(forceOpen) : drawer.classList.contains("hidden");
-  drawer.classList.toggle("hidden", !shouldOpen);
-  if (btn) btn.classList.toggle("active", shouldOpen);
-  if (shouldOpen) {
-    loadStorageStats();
-  }
-}
-
-async function handleExecuteStorageCleanup() {
-  const execBtn = document.getElementById("btn-execute-storage-cleanup");
-  const resultEl = document.getElementById("storage-cleanup-result");
-  const chkHardlinks = document.getElementById("chk-storage-hardlinks");
-  const chkTemp = document.getElementById("chk-storage-temp");
-  const chkOrphan = document.getElementById("chk-storage-orphan");
-  const chkUndo = document.getElementById("chk-storage-undo");
-
-  const origHtml = execBtn ? execBtn.innerHTML : "";
-  try {
-    if (execBtn) {
-      execBtn.disabled = true;
-      execBtn.innerHTML = `<span class="spinner" style="width:12px;height:12px;border-width:2px"></span> 최적화 진행 중...`;
-    }
-    if (resultEl) {
-      resultEl.classList.add("hidden");
-    }
-
-    const res = await fetch("/api/storage/cleanup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        deduplicateHardlinks: chkHardlinks ? chkHardlinks.checked : true,
-        cleanTempFiles: chkTemp ? chkTemp.checked : true,
-        cleanOrphanOutputs: chkOrphan ? chkOrphan.checked : true,
-        cleanUndoBackups: chkUndo ? chkUndo.checked : false,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "디스크 용량 최적화 실패");
-    }
-
-    if (resultEl) {
-      const reclaimedStr = formatBytesToMbOrGb(data.reclaimedBytes || 0);
-      resultEl.innerHTML = `✅ <strong>최적화 완료!</strong> 물리 디스크 용량 <strong>${reclaimedStr}</strong> 절감 (🔗 하드링크 통합 ${data.hardlinkedCount || 0}건 · 🗑️ 임시/불필요 파일 정리 ${data.deletedCount || 0}건)`;
-      resultEl.classList.remove("hidden");
-    }
-
-    await loadStorageStats();
-  } catch (err) {
-    alert(`❌ 디스크 용량 최적화 오류: ${err.message}`);
-  } finally {
-    if (execBtn) {
-      execBtn.innerHTML = origHtml || "⚡ 선택한 항목 즉시 최적화";
-      updateSelectedStorageReclaimUI();
-    }
   }
 }
 
@@ -2210,7 +1901,7 @@ async function selectScenario(slug, preferMode = null) {
     const targetMode = preferMode || (renderInfo.exists && currentVideoMode === "rendered" ? "rendered" : "raw");
     setVideoMode(targetMode, details, renderInfo);
 
-    handleClearCutRange();
+    handleClearCutRange(true);
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
@@ -2747,10 +2438,12 @@ function computeTimeRegionsAndSyncCuesJS(cues, rawTotalMs, fps, momentsList = []
     }
 
     const rawGapMs = Math.max(100, vEndMs - vStartMs);
-    const textLen = String(c.text || "").trim().length;
-    const audioDurMs = Number(c.audioDurationMs || Math.max(1800, textLen * 145));
+    const textTrim = String(c.text || "").trim();
+    const isSilentCue = textTrim.length === 0;
+    const textLen = textTrim.length;
+    const audioDurMs = isSilentCue ? 0 : Number(c.audioDurationMs || Math.max(1800, textLen * 145));
     const speechPadMs = i === n - 1 ? 260 : speechPadBaseMs;
-    const minSpeechWindowMs = audioDurMs > 0 ? audioDurMs + speechPadMs : 400;
+    const minSpeechWindowMs = isSilentCue ? 100 : (audioDurMs > 0 ? audioDurMs + speechPadMs : 400);
 
     // 이미 오프닝 슬라이드가 합성된 영상(bakedIntroDurationMs > 0)의 첫 번째 구간(i === 0 또는 앞단 통합 슬라이드)은
     // 슬라이드 길이가 이미 음성 길이에 맞춰 생성되었으므로 절대로 추가 홀드(⏸ 구간 늘리기)를 발생시키지 않습니다.
@@ -2780,7 +2473,7 @@ function computeTimeRegionsAndSyncCuesJS(cues, rawTotalMs, fps, momentsList = []
     c.effectiveDeltaMs = Math.round(effectiveDeltaMs);
     c.playbackRate = 1.0;
     c.startMs = Math.round((cStartF / fps) * 1000);
-    const cueDurForSub = audioDurMs > 0 ? audioDurMs : Math.min(compGapMs, 2500);
+    const cueDurForSub = isSilentCue ? Math.min(compGapMs, 400) : (audioDurMs > 0 ? audioDurMs : Math.min(compGapMs, 2500));
     c.endMs = c.startMs + cueDurForSub;
 
     const isIntro = Boolean(c.isIntro || (i === 0 && vStartMs <= 600));
@@ -2792,7 +2485,21 @@ function computeTimeRegionsAndSyncCuesJS(cues, rawTotalMs, fps, momentsList = []
         : Math.min(Math.max(2, Math.round(0.08 * fps)), Math.max(1, Math.floor(rawFrames / 4)));
       let holdVStart = vStartF;
       let holdVEnd = Math.min(vEndF, vStartF + holdRawF);
-      if (!isIntro) {
+      if (
+        !isIntro &&
+        typeof c.holdStartVideoMs === "number" &&
+        typeof c.holdEndVideoMs === "number" &&
+        c.holdEndVideoMs > c.holdStartVideoMs &&
+        c.holdStartVideoMs >= vStartMs &&
+        c.holdEndVideoMs <= vEndMs
+      ) {
+        holdVStart = Math.max(vStartF, Math.min(rawTotalFrames, Math.round((c.holdStartVideoMs / 1000) * fps)));
+        holdVEnd = Math.min(vEndF, Math.max(holdVStart + 1, Math.round((c.holdEndVideoMs / 1000) * fps)));
+      } else if (!isIntro && (isSilentCue || Boolean(c.holdAtStart))) {
+        const startHoldSpanF = Math.min(Math.max(2, Math.round(0.05 * fps)), Math.max(1, rawFrames));
+        holdVStart = vStartF;
+        holdVEnd = Math.min(vEndF, vStartF + startHoldSpanF);
+      } else if (!isIntro) {
         const tailGlideF = Math.min(Math.round(0.45 * fps), Math.max(0, rawFrames - holdRawF - 2));
         holdVEnd = vEndF - tailGlideF;
         holdVStart = Math.max(vStartF, holdVEnd - holdRawF);
@@ -3107,6 +2814,7 @@ function scheduleAutoSynthesizeAndFit(targetRowIdx = null, delayMs = 850) {
 let cutPreviewStopRawSec = null;
 let timelineDragCutState = null;
 let isCutEditorOpen = false;
+let cutQueueRanges = [];
 
 function toggleCutEditorBar(forceOpen = null) {
   const barEl = document.getElementById("video-cut-editor-bar");
@@ -3148,6 +2856,7 @@ function updateCutSelectionUI() {
   if (!Number.isFinite(inSec) || !Number.isFinite(outSec) || outSec <= inSec + 0.05) {
     cutSelEl.classList.add("hidden");
     if (cutDurationBadge) cutDurationBadge.classList.add("hidden");
+    renderCutQueueUI();
     return;
   }
 
@@ -3186,6 +2895,145 @@ function updateCutSelectionUI() {
   cutSelEl.style.left = `${leftPct}%`;
   cutSelEl.style.width = `${Math.max(0.5, rightPct - leftPct)}%`;
   cutSelEl.classList.remove("hidden");
+  renderCutQueueUI();
+}
+
+function getNormalizedCutQueueRanges(extraRanges = []) {
+  const combined = [...cutQueueRanges, ...extraRanges]
+    .map((r) => ({
+      startSec: Number(Number(r?.startSec || 0).toFixed(1)),
+      endSec: Number(Number(r?.endSec || 0).toFixed(1)),
+    }))
+    .filter((r) => Number.isFinite(r.startSec) && Number.isFinite(r.endSec) && r.endSec - r.startSec >= 0.2)
+    .sort((a, b) => a.startSec - b.startSec);
+
+  const merged = [];
+  for (const r of combined) {
+    const last = merged[merged.length - 1];
+    if (last && r.startSec <= last.endSec + 0.08) {
+      last.endSec = Number(Math.max(last.endSec, r.endSec).toFixed(1));
+    } else {
+      merged.push({ ...r });
+    }
+  }
+  return merged;
+}
+
+function renderCutQueueUI() {
+  const rowEl = document.getElementById("cut-queue-row");
+  const chipsEl = document.getElementById("cut-queue-chips");
+  const summaryEl = document.getElementById("cut-queue-summary");
+  const layerEl = document.getElementById("timeline-cut-queue-layer");
+  const btnApply = document.getElementById("btn-apply-video-cut");
+
+  const details = scenarioDetailsCache[selectedScenario];
+  const editPlan = details?.editPlan;
+  const fps = Number(editPlan?.fps || 60);
+  const totalCompMs =
+    editPlan?.totalDurationFrames > 0
+      ? (editPlan.totalDurationFrames / fps) * 1000
+      : (videoPlayer?.duration || 10) * 1000;
+
+  const totalCutSec = cutQueueRanges.reduce((acc, r) => acc + Math.max(0, r.endSec - r.startSec), 0);
+
+  if (rowEl && chipsEl) {
+    rowEl.classList.toggle("hidden", cutQueueRanges.length === 0);
+    if (summaryEl) {
+      summaryEl.textContent = `${cutQueueRanges.length}개 · -${totalCutSec.toFixed(1)}s`;
+    }
+    chipsEl.innerHTML = "";
+    cutQueueRanges.forEach((r, idx) => {
+      const dur = Math.max(0, r.endSec - r.startSec);
+      const chip = document.createElement("div");
+      chip.className = "cut-queue-chip";
+      chip.title = `클릭 시 ${r.startSec.toFixed(1)}s ~ ${r.endSec.toFixed(1)}s 구간 미리보기`;
+      chip.innerHTML = `<span>#${idx + 1} ${r.startSec.toFixed(1)}~${r.endSec.toFixed(1)}s (-${dur.toFixed(1)}s)</span><button type="button" class="cut-queue-chip-remove" title="목록에서 빼기">✕</button>`;
+      chip.addEventListener("click", (e) => {
+        if (e.target && e.target.closest(".cut-queue-chip-remove")) {
+          cutQueueRanges.splice(idx, 1);
+          renderCutQueueUI();
+          return;
+        }
+        const cutInInput = document.getElementById("cut-in-input");
+        const cutOutInput = document.getElementById("cut-out-input");
+        if (cutInInput) cutInInput.value = r.startSec.toFixed(1);
+        if (cutOutInput) cutOutInput.value = r.endSec.toFixed(1);
+        updateCutSelectionUI();
+        handlePreviewCutRange();
+      });
+      chipsEl.appendChild(chip);
+    });
+  }
+
+  if (layerEl) {
+    layerEl.innerHTML = "";
+    if (totalCompMs > 0) {
+      cutQueueRanges.forEach((r, idx) => {
+        const sMs = editPlan?.timeRegions?.length
+          ? videoTimeMsToCompTimeMs(r.startSec * 1000, editPlan)
+          : r.startSec * 1000;
+        const eMs = editPlan?.timeRegions?.length
+          ? videoTimeMsToCompTimeMs(r.endSec * 1000, editPlan)
+          : r.endSec * 1000;
+        const leftPct = Math.min(99.5, Math.max(0, (sMs / totalCompMs) * 100));
+        const rightPct = Math.min(100, Math.max(leftPct + 0.5, (eMs / totalCompMs) * 100));
+        const blk = document.createElement("div");
+        blk.className = "timeline-cut-queued-block";
+        blk.style.left = `${leftPct}%`;
+        blk.style.width = `${Math.max(0.5, rightPct - leftPct)}%`;
+        blk.title = `삭제 대기 #${idx + 1}: ${r.startSec.toFixed(1)}s ~ ${r.endSec.toFixed(1)}s (-${(r.endSec - r.startSec).toFixed(1)}s)`;
+        blk.addEventListener("click", () => {
+          const cutInInput = document.getElementById("cut-in-input");
+          const cutOutInput = document.getElementById("cut-out-input");
+          if (cutInInput) cutInInput.value = r.startSec.toFixed(1);
+          if (cutOutInput) cutOutInput.value = r.endSec.toFixed(1);
+          updateCutSelectionUI();
+        });
+        layerEl.appendChild(blk);
+      });
+    }
+  }
+
+  if (btnApply && !btnApply.disabled) {
+    btnApply.textContent =
+      cutQueueRanges.length > 0
+        ? `✂️ ${cutQueueRanges.length}개 구간 일괄 잘라내기 (-${totalCutSec.toFixed(1)}s)`
+        : "✂️ 선택 구간 잘라내기";
+  }
+}
+
+function handleAddCutRangeToQueue() {
+  if (!selectedScenario) return;
+  const cutInInput = document.getElementById("cut-in-input");
+  const cutOutInput = document.getElementById("cut-out-input");
+  const inSec = parseFloat(cutInInput?.value || "");
+  const outSec = parseFloat(cutOutInput?.value || "");
+
+  if (!Number.isFinite(inSec) || !Number.isFinite(outSec) || outSec <= inSec + 0.19) {
+    alert("목록에 담을 시작(초)과 끝(초) 구간을 최소 0.2초 이상으로 먼저 지정해주세요.");
+    return;
+  }
+
+  const curDetails = scenarioDetailsCache[selectedScenario];
+  const bakedIntroMs = curDetails?.narration?.introBakedIntoVideo
+    ? Number(curDetails?.narration?.bakedIntroDurationMs || 0)
+    : 0;
+  if (bakedIntroMs > 500 && inSec < bakedIntroMs / 1000 - 0.15) {
+    const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+    alert(`오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s)은 [오프닝 목차 표시] 설정 또는 오프닝 대본 수정으로 조절해주세요.`);
+    return;
+  }
+
+  cutQueueRanges = getNormalizedCutQueueRanges([{ startSec: inSec, endSec: outSec }]);
+  if (cutInInput) cutInInput.value = "";
+  if (cutOutInput) cutOutInput.value = "";
+  updateCutSelectionUI();
+  renderCutQueueUI();
+}
+
+function handleClearCutQueue() {
+  cutQueueRanges = [];
+  renderCutQueueUI();
 }
 
 function getCurrentRawVideoTimeSec() {
@@ -3197,6 +3045,173 @@ function getCurrentRawVideoTimeSec() {
     return Number((rawMs / 1000).toFixed(1));
   }
   return Number(curSec.toFixed(1));
+}
+
+function updateExtendMarkerUI() {
+  const atInput = document.getElementById("extend-at-input");
+  const durInput = document.getElementById("extend-duration-input");
+  const badgeEl = document.getElementById("extend-preview-badge");
+  const markerEl = document.getElementById("timeline-extend-marker");
+  const tagEl = document.getElementById("timeline-extend-marker-tag");
+
+  if (!atInput || !markerEl) return;
+  const atSec = parseFloat(atInput.value);
+  const extendSec = parseFloat(durInput?.value || "0");
+
+  if (!Number.isFinite(atSec) || atSec < 0 || !Number.isFinite(extendSec) || extendSec < 0.2) {
+    markerEl.classList.add("hidden");
+    if (badgeEl) badgeEl.classList.add("hidden");
+    return;
+  }
+
+  if (badgeEl) {
+    badgeEl.classList.remove("hidden");
+    badgeEl.textContent = `⏸ ${atSec.toFixed(1)}s에 +${extendSec.toFixed(1)}s 연장`;
+  }
+
+  const details = scenarioDetailsCache[selectedScenario];
+  const editPlan = details?.editPlan;
+  const fps = Number(editPlan?.fps || 60);
+  const totalCompMs =
+    editPlan?.totalDurationFrames > 0
+      ? (editPlan.totalDurationFrames / fps) * 1000
+      : (videoPlayer?.duration || Math.max(atSec, 10)) * 1000;
+
+  if (totalCompMs <= 0) {
+    markerEl.classList.add("hidden");
+    return;
+  }
+
+  const compMs = editPlan?.timeRegions?.length
+    ? videoTimeMsToCompTimeMs(atSec * 1000, editPlan)
+    : atSec * 1000;
+  const leftPct = Math.min(99.5, Math.max(0.2, (compMs / totalCompMs) * 100));
+  markerEl.style.left = `${leftPct}%`;
+  if (tagEl) tagEl.textContent = `⏸ +${extendSec.toFixed(1)}s`;
+  markerEl.classList.remove("hidden");
+}
+
+function handleSetExtendAtFromPlayhead() {
+  const atInput = document.getElementById("extend-at-input");
+  if (!atInput) return;
+  const curRawSec = getCurrentRawVideoTimeSec();
+  atInput.value = curRawSec.toFixed(1);
+  updateExtendMarkerUI();
+}
+
+function handleClearExtend() {
+  const atInput = document.getElementById("extend-at-input");
+  if (atInput) atInput.value = "";
+  updateExtendMarkerUI();
+}
+
+function applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, resumeRawSec) {
+  const details = scenarioDetailsCache[slug];
+  if (details) {
+    if (data.moments) details.moments = data.moments;
+    if (data.editPlan) details.editPlan = data.editPlan;
+    if (data.narration) details.narration = data.narration;
+    if (data.editStatus) details.videoEditStatus = data.editStatus;
+    if (typeof data.renderedVideoUpdated === "boolean") {
+      details.hasRenderedVideo = data.renderedVideoUpdated;
+    }
+    syncScenarioTimelineInMemory(details);
+  }
+
+  const zoomWarnEl = document.getElementById("video-edit-zoom-warn-badge");
+  if (zoomWarnEl) {
+    zoomWarnEl.classList.toggle("hidden", !Boolean(data.zoomJumpDetected));
+  }
+
+  const keepRenderedMode = Boolean(wasRenderedMode && data.renderedVideoUpdated && details?.hasRenderedVideo);
+  setVideoMode(keepRenderedMode ? "rendered" : "raw", details);
+
+  if (videoPlayer && Number.isFinite(resumeRawSec)) {
+    let targetSec = Math.max(0, resumeRawSec);
+    if (keepRenderedMode && details?.editPlan?.timeRegions?.length) {
+      targetSec = videoTimeMsToCompTimeMs(targetSec * 1000, details.editPlan) / 1000;
+    }
+    videoPlayer.addEventListener(
+      "loadedmetadata",
+      () => {
+        realtimeHoldState.isProgrammaticSeek = true;
+        videoPlayer.currentTime = Math.min(videoPlayer.duration || targetSec, targetSec);
+        updateVideoPlaybackSync();
+      },
+      { once: true }
+    );
+  }
+  return details;
+}
+
+async function handleApplyVideoExtend() {
+  if (!selectedScenario) return;
+  const atInput = document.getElementById("extend-at-input");
+  const durInput = document.getElementById("extend-duration-input");
+  const btnExtend = document.getElementById("btn-apply-video-extend");
+
+  let atSec = parseFloat(atInput?.value || "");
+  if (!Number.isFinite(atSec) || atSec < 0) {
+    atSec = getCurrentRawVideoTimeSec();
+    if (atInput) atInput.value = atSec.toFixed(1);
+  }
+  const extendSec = parseFloat(durInput?.value || "");
+  if (!Number.isFinite(extendSec) || extendSec < 0.2 || extendSec > 30) {
+    alert("늘릴 정지 시간(초)을 0.2초 이상 30.0초 이하로 입력해주세요.");
+    return;
+  }
+
+  const slug = selectedScenario;
+  const wasRenderedMode = currentVideoMode === "rendered";
+  const fastSyncRendered = Boolean(document.getElementById("video-edit-fast-sync-toggle")?.checked ?? true);
+  if (btnExtend) {
+    btnExtend.disabled = true;
+    btnExtend.textContent = "⏳ 구간 늘리는 중...";
+  }
+  startStudioInlineProgress("video-extend", `1/4 정지 프레임 +${extendSec.toFixed(1)}s 준비 중...`);
+  stopRealtimeHoldAndAudio();
+  let prevVideoSrc = "";
+  if (videoPlayer) {
+    if (!videoPlayer.paused) {
+      videoPlayer.pause();
+    }
+    prevVideoSrc = videoPlayer.getAttribute("src") || "";
+    videoPlayer.removeAttribute("src");
+    videoPlayer.load();
+  }
+
+  let extendSucceeded = false;
+  try {
+    const res = await fetch(`/api/video-edit/${slug}/extend`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ atSec, extendSec, fastSyncRendered }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "구간 늘리기 실패");
+
+    handleClearExtend();
+    const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, Math.max(0, atSec - 0.2));
+    extendSucceeded = true;
+    updateCutSelectionUI();
+    renderTimelineVisual(details);
+    renderMomentsStepList(details);
+    renderNarrationStudio(details);
+    updateJsonViewer("edit");
+    fetchScenarios();
+  } catch (err) {
+    if (videoPlayer && prevVideoSrc) {
+      videoPlayer.src = prevVideoSrc;
+      videoPlayer.load();
+    }
+    alert(`구간 늘리기 실패: ${err.message}`);
+  } finally {
+    stopStudioInlineProgress("video-extend", extendSucceeded);
+    if (btnExtend) {
+      btnExtend.disabled = false;
+      btnExtend.textContent = "⏸ 정지 구간 늘리기";
+    }
+  }
 }
 
 function handleSetCutInFromPlayhead() {
@@ -3230,12 +3245,15 @@ function handleSetCutOutFromPlayhead() {
   updateCutSelectionUI();
 }
 
-function handleClearCutRange() {
+function handleClearCutRange(clearQueue = false) {
   const cutInInput = document.getElementById("cut-in-input");
   const cutOutInput = document.getElementById("cut-out-input");
   if (cutInInput) cutInInput.value = "";
   if (cutOutInput) cutOutInput.value = "";
   cutPreviewStopRawSec = null;
+  if (clearQueue) {
+    cutQueueRanges = [];
+  }
   updateCutSelectionUI();
 }
 
@@ -3263,6 +3281,68 @@ function handlePreviewCutRange() {
   });
 }
 
+const studioInlineProgressTimers = {};
+
+function getStudioProgressEls(jobType) {
+  const prefix =
+    jobType === "video-cut" || jobType === "video-extend" ? "video-cut-progress" : "narration-save-progress";
+  return {
+    wrap: document.getElementById(`${prefix}-wrap`),
+    text: document.getElementById(`${prefix}-text`),
+    pct: document.getElementById(`${prefix}-pct`),
+    fill: document.getElementById(`${prefix}-fill`),
+  };
+}
+
+function startStudioInlineProgress(jobType, initialStage = "준비 중...") {
+  if (studioInlineProgressTimers[jobType]) {
+    clearTimeout(studioInlineProgressTimers[jobType]);
+    delete studioInlineProgressTimers[jobType];
+  }
+  const { wrap, text, pct, fill } = getStudioProgressEls(jobType);
+  if (!wrap) return;
+  wrap.classList.remove("hidden");
+  if (text) text.textContent = initialStage;
+  if (pct) pct.textContent = "5%";
+  if (fill) fill.style.width = "5%";
+}
+
+function updateStudioInlineProgress(jobType, percent, stage, done = false) {
+  if (!jobType) return;
+  if (studioInlineProgressTimers[jobType]) {
+    clearTimeout(studioInlineProgressTimers[jobType]);
+    delete studioInlineProgressTimers[jobType];
+  }
+  const { wrap, text, pct, fill } = getStudioProgressEls(jobType);
+  if (!wrap) return;
+  wrap.classList.remove("hidden");
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  if (stage && text) text.textContent = stage;
+  if (pct) pct.textContent = `${clamped}%`;
+  if (fill) fill.style.width = `${clamped}%`;
+  if (done) {
+    studioInlineProgressTimers[jobType] = setTimeout(() => {
+      wrap.classList.add("hidden");
+      delete studioInlineProgressTimers[jobType];
+    }, 1800);
+  }
+}
+
+function stopStudioInlineProgress(jobType, completed = false) {
+  if (!jobType) return;
+  const { wrap } = getStudioProgressEls(jobType);
+  if (!wrap) return;
+  if (completed) {
+    updateStudioInlineProgress(jobType, 100, null, true);
+    return;
+  }
+  if (studioInlineProgressTimers[jobType]) {
+    clearTimeout(studioInlineProgressTimers[jobType]);
+    delete studioInlineProgressTimers[jobType];
+  }
+  wrap.classList.add("hidden");
+}
+
 async function handleApplyVideoCut() {
   if (!selectedScenario) return;
   const cutInInput = document.getElementById("cut-in-input");
@@ -3270,17 +3350,39 @@ async function handleApplyVideoCut() {
   const btnApply = document.getElementById("btn-apply-video-cut");
   const inSec = parseFloat(cutInInput?.value || "");
   const outSec = parseFloat(cutOutInput?.value || "");
+  const extraInputRanges =
+    Number.isFinite(inSec) && Number.isFinite(outSec) && outSec > inSec + 0.19
+      ? [{ startSec: inSec, endSec: outSec }]
+      : [];
+  const batchRanges = getNormalizedCutQueueRanges(extraInputRanges);
 
-  if (!Number.isFinite(inSec) || !Number.isFinite(outSec) || outSec <= inSec + 0.19) {
-    alert("잘라낼 시작(초)과 끝(초) 구간을 최소 0.2초 이상으로 지정해주세요.\n(영상을 재생하며 [시작점 현위치] / [끝점 현위치] 버튼을 누르거나 값을 입력하세요)");
+  if (batchRanges.length === 0) {
+    alert("잘라낼 시작(초)과 끝(초) 구간을 최소 0.2초 이상으로 지정하거나 삭제 목록에 담아주세요.\n(영상을 재생하며 [시작점 현위치] / [끝점 현위치] 버튼 또는 Shift+드래그 후 [+ 목록 담기]로 여러 구간을 담을 수 있습니다)");
     return;
   }
 
   const slug = selectedScenario;
+  const curDetails = scenarioDetailsCache[slug];
+  const bakedIntroMs = curDetails?.narration?.introBakedIntoVideo
+    ? Number(curDetails?.narration?.bakedIntroDurationMs || 0)
+    : 0;
+  if (bakedIntroMs > 500 && batchRanges[0].startSec < bakedIntroMs / 1000 - 0.15) {
+    const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+    alert(`오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s)은 [오프닝 목차 표시] 설정 또는 오프닝 대본 수정으로 조절해주세요.\n(${introEndStr}s 이후 본문 구간만 자르기 가능)`);
+    return;
+  }
+
+  const wasRenderedMode = currentVideoMode === "rendered";
+  const fastSyncRendered = Boolean(document.getElementById("video-edit-fast-sync-toggle")?.checked ?? true);
   if (btnApply) {
     btnApply.disabled = true;
-    btnApply.textContent = "⏳ 구간 잘라내는 중...";
+    btnApply.textContent =
+      batchRanges.length > 1 ? `⏳ ${batchRanges.length}개 구간 일괄 삭제 중...` : "⏳ 구간 잘라내는 중...";
   }
+  startStudioInlineProgress(
+    "video-cut",
+    batchRanges.length > 1 ? `1/4 ${batchRanges.length}개 구간 일괄 잘라내기 준비 중...` : "1/4 구간 잘라내기 준비 중..."
+  );
   stopRealtimeHoldAndAudio();
   let prevVideoSrc = "";
   if (videoPlayer) {
@@ -3292,39 +3394,21 @@ async function handleApplyVideoCut() {
     videoPlayer.load();
   }
 
+  let cutSucceeded = false;
+  const firstStartSec = batchRanges[0].startSec;
   try {
     const res = await fetch(`/api/video-edit/${slug}/cut`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ startSec: inSec, endSec: outSec }),
+      body: JSON.stringify({ ranges: batchRanges, fastSyncRendered }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "컷 편집 실패");
 
-    const details = scenarioDetailsCache[slug];
-    if (details) {
-      if (data.moments) details.moments = data.moments;
-      if (data.editPlan) details.editPlan = data.editPlan;
-      if (data.narration) details.narration = data.narration;
-      if (data.editStatus) details.videoEditStatus = data.editStatus;
-      syncScenarioTimelineInMemory(details);
-    }
-
-    handleClearCutRange();
-    setVideoMode("raw", details);
-    if (videoPlayer) {
-      const resumeSec = Math.max(0, inSec - 0.3);
-      videoPlayer.addEventListener(
-        "loadedmetadata",
-        () => {
-          realtimeHoldState.isProgrammaticSeek = true;
-          videoPlayer.currentTime = Math.min(videoPlayer.duration || resumeSec, resumeSec);
-          updateVideoPlaybackSync();
-        },
-        { once: true }
-      );
-    }
-    handleClearCutRange();
+    handleClearCutRange(true);
+    const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, Math.max(0, firstStartSec - 0.3));
+    cutSucceeded = true;
+    handleClearCutRange(true);
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
@@ -3337,9 +3421,10 @@ async function handleApplyVideoCut() {
     }
     alert(`구간 잘라내기 실패: ${err.message}`);
   } finally {
+    stopStudioInlineProgress("video-cut", cutSucceeded);
     if (btnApply) {
       btnApply.disabled = false;
-      btnApply.textContent = "✂️ 선택 구간 잘라내기";
+      renderCutQueueUI();
     }
   }
 }
@@ -3347,6 +3432,7 @@ async function handleApplyVideoCut() {
 async function handleRestoreVideoCut(mode = "undo") {
   if (!selectedScenario) return;
   const slug = selectedScenario;
+  const wasRenderedMode = currentVideoMode === "rendered";
   const btn = document.getElementById(mode === "orig" ? "btn-restore-orig-video" : "btn-undo-video-cut");
   const origLabel = btn ? btn.textContent : "";
   if (btn) {
@@ -3373,18 +3459,11 @@ async function handleRestoreVideoCut(mode = "undo") {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "복원 실패");
 
-    const details = scenarioDetailsCache[slug];
-    if (details) {
-      if (data.moments) details.moments = data.moments;
-      if (data.editPlan) details.editPlan = data.editPlan;
-      if (data.narration) details.narration = data.narration;
-      if (data.editStatus) details.videoEditStatus = data.editStatus;
-      syncScenarioTimelineInMemory(details);
-    }
-
-    handleClearCutRange();
-    setVideoMode("raw", details);
-    handleClearCutRange();
+    handleClearCutRange(true);
+    handleClearExtend();
+    const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, null);
+    handleClearCutRange(true);
+    handleClearExtend();
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
@@ -3847,7 +3926,11 @@ function updateVideoPlaybackSync() {
   let compCurMs = rawCurSec * 1000;
   let compTotalMs = rawDurSec * 1000;
 
-  updateLiveVideoBlurOverlay(rawCurSec, compCurMs);
+  const rawSecForBlur =
+    currentVideoMode === "rendered" && editPlan?.timeRegions?.length
+      ? compTimeMsToVideoTimeMs(rawCurSec * 1000, editPlan) / 1000
+      : rawCurSec;
+  updateLiveVideoBlurOverlay(rawSecForBlur, compCurMs);
 
   const badgeEl = document.getElementById("live-timewarp-badge");
   const subEl = document.getElementById("live-subtitle-overlay");
@@ -3910,8 +3993,12 @@ function updateVideoPlaybackSync() {
         const cSpan = Math.max(0, (r.compEndFrame || 0) - (r.compStartFrame || 0));
         const extraHoldFrames = cSpan - vSpan;
         if (r.speed < 0.25 && extraHoldFrames >= 4 && !realtimeHoldState.completedRegions.has(rIdx)) {
-          if (rawCurFrame >= r.videoStartFrame && rawCurFrame <= r.videoEndFrame + 6) {
-            const alreadyPlayedRawF = Math.max(0, Math.min(vSpan, rawCurFrame - r.videoStartFrame));
+          const triggerWindowTail = vSpan <= 10 ? Math.max(12, Math.round(0.25 * fps)) : 6;
+          if (rawCurFrame >= r.videoStartFrame && rawCurFrame <= r.videoEndFrame + triggerWindowTail) {
+            const snapToPinpointHold = vSpan <= 10 && (rawCurFrame > r.videoEndFrame || rawCurFrame < r.videoStartFrame + 1);
+            const alreadyPlayedRawF = snapToPinpointHold
+              ? Math.floor(vSpan / 2)
+              : Math.max(0, Math.min(vSpan, rawCurFrame - r.videoStartFrame));
             realtimeHoldState.completedRegions.add(rIdx);
             realtimeHoldState.active = true;
             realtimeHoldState.isProgrammaticPause = true;
@@ -3920,6 +4007,15 @@ function updateVideoPlaybackSync() {
             realtimeHoldState.holdDurationMs = (extraHoldFrames / fps) * 1000;
             realtimeHoldState.videoEndFrame = r.videoEndFrame;
             realtimeHoldState.startWallMs = performance.now();
+            if (snapToPinpointHold) {
+              const targetPinSec = (r.videoStartFrame + vSpan * 0.5) / fps;
+              realtimeHoldState.isProgrammaticSeek = true;
+              try {
+                videoPlayer.currentTime = targetPinSec;
+              } catch {
+                realtimeHoldState.isProgrammaticSeek = false;
+              }
+            }
             videoPlayer.pause();
             compCurMs = realtimeHoldState.compStartMs;
             triggeredHold = true;
@@ -4161,7 +4257,13 @@ function buildCueSyncBadgeHtml(cue) {
   const autoHold = Number(cue.autoHoldMs || 0);
   const extraHold = Number(cue.extraHoldMs || 0);
   const effDelta = Number(cue.effectiveDeltaMs || 0);
+  const isSilent = !String(cue.text || "").trim();
 
+  if (isSilent && extraHold > 0) {
+    return `<span class="cue-sync-badge badge-manual-hold" title="대사 없이 지정 시점(start)에 화면을 +${(
+      extraHold / 1000
+    ).toFixed(1)}s 정지(무음 홀드)하여 보여줍니다">⏸️ 무음 +${(extraHold / 1000).toFixed(1)}s</span>`;
+  }
   if (extraHold > 0) {
     return `<span class="cue-sync-badge badge-manual-hold" title="대본 자동 홀드 ${(autoHold / 1000).toFixed(1)}s + 수동 늘리기 +${(
       extraHold / 1000
@@ -4405,14 +4507,6 @@ function getEffectiveIntroToc(narration) {
     summary: cleanSummary || fallback.summary,
     items,
   };
-}
-
-function escapeHtmlAttr(str) {
-  return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 function renderLiveIntroTocOverlay(overlayEl, narration) {
@@ -5373,8 +5467,10 @@ function renderNarrationStudio(details, focusIndex = null) {
     const row = document.createElement("div");
     row.className = "narration-cue-row";
     row.dataset.origIdx = String(idx);
+    row.dataset.cueId = String(cue.id || idx + 1);
     row.dataset.isIntro = isOpeningCue ? "true" : "false";
     row.dataset.isAutoBridgeCue = isBridgeCue ? "true" : "false";
+    row.dataset.holdAtStart = cue.holdAtStart ? "true" : "false";
     row.dataset.extraHoldMs = String(cue.extraHoldMs || 0);
     row.dataset.compStartMs = String(cue.startMs || 0);
     row.dataset.compEndMs = String(cue.endMs || 0);
@@ -5385,6 +5481,7 @@ function renderNarrationStudio(details, focusIndex = null) {
     const compEndSec = ((cue.endMs || 0) / 1000).toFixed(1);
     const audioFileName = cue.audioFile ? cue.audioFile.split("/").pop() : null;
     const extraHoldMs = Number(cue.extraHoldMs || 0);
+    const isSilentCueRow = !String(cue.text || "").trim();
 
     row.innerHTML = `
       <span style="font-size: 0.78em; font-weight: 700; color: var(--accent); min-width: 24px; font-family: var(--font-mono);">#${idx + 1}</span>
@@ -5393,12 +5490,14 @@ function renderNarrationStudio(details, focusIndex = null) {
           ? `<span class="status-tag status-tag-rendered" title="다음 챕터 세부 목차 슬라이드로 전환하는 브릿지 안내 멘트" style="font-size: 0.7em; padding: 2px 6px;">🔗 전환</span>`
           : isOpeningCue
           ? `<span class="status-tag status-tag-eye" title="영상 시작 시 어떤 매뉴얼인지 안내하는 오프닝 소개 구간" style="font-size: 0.7em; padding: 2px 6px;">🎬 오프닝</span>`
+          : isSilentCueRow
+          ? `<span class="status-tag status-tag-eye" title="음성·자막 없이 지정 시간(초)에서 화면만 정지 연장하는 무음 홀드 구간" style="font-size: 0.7em; padding: 2px 6px;">⏸️ 무음 홀드</span>`
           : ""
       }
       <input type="number" step="0.1" min="0" class="cue-start-input" value="${anchorSec}" title="원본 녹화 영상 기준 동작 시점(초) — 변경 시 시간순으로 자동 정렬 및 전체 싱크가 재계산됩니다"
         style="width: 54px; padding: 5px 4px; border-radius: 4px; font-size: 0.8em; text-align: center; font-family: var(--font-mono); flex-shrink: 0;" />
       <span style="font-size: 0.75em; color: var(--accent); min-width: 72px; cursor: pointer; font-family: var(--font-mono); font-weight: 600; white-space: nowrap; flex-shrink: 0;" class="cue-jump-time" title="클릭하여 비디오 해당 구간으로 이동 (실제 동기화 재생 구간: ${compStartSec}s ~ ${compEndSec}s)">➔ ${compStartSec}~${compEndSec}s</span>
-      <input type="text" class="cue-text-input" value="${(cue.text || "").replace(/"/g, "&quot;")}" placeholder="나레이션 대본 문장을 입력하세요 (길어져도 음성 속도가 빨라지지 않고 화면 구간이 자동 연장됩니다)"
+      <input type="text" class="cue-text-input" value="${(cue.text || "").replace(/"/g, "&quot;")}" placeholder="대본 문장을 입력하세요 (모두 지우고 시간 늘리기를 누르면 무음 정지 홀드로 유지됩니다)"
         style="flex: 1 1 0%; min-width: 0; width: 100%; padding: 6px 10px; border-radius: 4px; font-size: 0.88em;" />
       <span class="cue-sync-badge-wrap" style="flex-shrink: 0;">${buildCueSyncBadgeHtml(cue)}</span>
       <div class="cue-row-primary-actions">
@@ -5608,16 +5707,28 @@ function collectNarrationFromUI(options = {}) {
   const rows = document.querySelectorAll("#narration-cues-container .narration-cue-row");
 
   const rawCues = [];
+  const existingCues = Array.isArray(existing.cues) ? existing.cues : [];
   rows.forEach((row, idx) => {
     const startSec = parseFloat(row.querySelector(".cue-start-input")?.value || "0");
     const text = (row.querySelector(".cue-text-input")?.value || "").trim();
-    if (!text) return;
     const origIdx = Number(row.dataset.origIdx ?? idx);
-    const prevCue = existing.cues?.[origIdx] || {};
-    const videoStartMs = Math.max(0, Math.round(startSec * 1000));
-    const textUnchanged = prevCue.text === text;
-    const estDurMs = textUnchanged && prevCue.audioDurationMs ? prevCue.audioDurationMs : Math.max(1800, text.length * 145);
+    const cueIdAttr = Number(row.dataset.cueId || 0);
+    const prevCue =
+      existingCues[origIdx] ||
+      (cueIdAttr > 0 ? existingCues.find((c) => Number(c.id) === cueIdAttr) : null) ||
+      {};
     const extraHoldMs = Number(row.dataset.extraHoldMs ?? prevCue.extraHoldMs ?? 0);
+    const holdAtStart = row.dataset.holdAtStart === "true" || Boolean(prevCue.holdAtStart);
+    const hasCustomHoldRange =
+      typeof prevCue.holdStartVideoMs === "number" && typeof prevCue.holdEndVideoMs === "number";
+    if (!text && options.pruneEmptyZeroHold && extraHoldMs === 0 && !holdAtStart && !hasCustomHoldRange) return;
+    const videoStartMs = Math.max(0, Math.round(startSec * 1000));
+    const textUnchanged = Boolean(text) && prevCue.text === text;
+    const estDurMs = !text
+      ? 100
+      : textUnchanged && prevCue.audioDurationMs
+      ? prevCue.audioDurationMs
+      : Math.max(1800, text.length * 145);
     const isAutoBridgeCue = row.dataset.isAutoBridgeCue === "true" || Boolean(prevCue._isAutoBridgeCue);
     rawCues.push({
       videoStartMs,
@@ -5626,6 +5737,10 @@ function collectNarrationFromUI(options = {}) {
       text,
       isIntro: row.dataset.isIntro === "true" || prevCue.isIntro || false,
       ...(isAutoBridgeCue ? { _isAutoBridgeCue: true } : {}),
+      ...(holdAtStart ? { holdAtStart: true } : {}),
+      ...(hasCustomHoldRange
+        ? { holdStartVideoMs: prevCue.holdStartVideoMs, holdEndVideoMs: prevCue.holdEndVideoMs }
+        : {}),
       extraHoldMs,
       audioFile: textUnchanged ? prevCue.audioFile : undefined,
       audioDurationMs: textUnchanged ? prevCue.audioDurationMs : undefined,
@@ -5790,6 +5905,7 @@ function insertNarrationCueRelative(targetIdx, position) {
     endMs: newStartMs + 2400,
     text: "새 나레이션 대본을 입력하세요.",
     isIntro: insertIndex === 0 && newStartMs <= 600,
+    holdAtStart: true,
     extraHoldMs: 0,
   });
 
@@ -5868,6 +5984,7 @@ function handleAddNarrationCue() {
     endMs: nextStartMs + 2500,
     text: "새 나레이션 대본을 입력하세요.",
     isIntro: insertIndex === 0 && nextStartMs <= 600,
+    holdAtStart: true,
     extraHoldMs: 0,
   });
   current.cues = current.cues.map((c, idx) => ({ ...c, id: idx + 1 }));
@@ -5891,10 +6008,12 @@ async function handleSaveNarration() {
     btn.disabled = true;
     btn.textContent = "⏳ 정속 음성 재합성 & 싱크 계산 중...";
   }
+  startStudioInlineProgress("narration-save", "1/4 대본 저장 준비 중...");
   stopRealtimeHoldAndAudio();
   if (typeof releaseVideoFileLock === "function") {
     await releaseVideoFileLock();
   }
+  let saveSucceeded = false;
   try {
     const res = await fetch(`/api/narration/${selectedScenario}/save`, {
       method: "POST",
@@ -5939,6 +6058,7 @@ async function handleSaveNarration() {
         }
       }
     }
+    saveSucceeded = true;
     renderNarrationStudio(scenarioDetailsCache[selectedScenario]);
     renderTimelineVisual(scenarioDetailsCache[selectedScenario]);
     renderMomentsStepList(scenarioDetailsCache[selectedScenario]);
@@ -5947,198 +6067,10 @@ async function handleSaveNarration() {
   } catch (err) {
     alert(`대본 저장 오류: ${err.message}`);
   } finally {
+    stopStudioInlineProgress("narration-save", saveSucceeded);
     if (btn) {
       btn.disabled = false;
       btn.textContent = "💾 대본 저장 & 재합성";
-    }
-  }
-}
-
-// 9. Generate Browse Plan via Gemini (with 2-Stage Code Explorer Agent & Video Directing)
-async function handleGeneratePlan() {
-  const prompt = promptInput.value.trim();
-  if (!prompt) {
-    alert("시나리오 상세 설명을 입력해주세요.");
-    promptInput.focus();
-    return;
-  }
-
-  const targetProjectPath = "";
-  const targetUrl = targetBaseUrlInput.value.trim();
-
-  btnGenerate.disabled = true;
-  generateBtnText.textContent = "AI 시나리오 연출 중...";
-
-  if (aiProgressBar) {
-    aiProgressBar.classList.remove("hidden");
-    if (aiProgressText) {
-      aiProgressText.textContent = "🌐 [Live Web 모드] 실시간 대상 웹 서비스 URL 기반 시나리오 연출 중...";
-    }
-  }
-
-  // Connect SSE for real-time progress updates
-  let progressEventSource = null;
-  try {
-    progressEventSource = new EventSource("/api/gemini/stream-progress");
-    progressEventSource.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload.progress && aiProgressText) {
-          aiProgressText.textContent = payload.progress;
-        }
-      } catch { }
-    };
-  } catch (sseErr) {
-    console.warn("Progress SSE connection failed:", sseErr);
-  }
-
-  try {
-    const slug = slugInput.value.trim();
-    const directingStyleSelect = document.getElementById("directing-style-select");
-    const directingStyle = directingStyleSelect ? directingStyleSelect.value : "standard";
-    const depthSelect = document.getElementById("scenario-depth-select");
-    const depth = depthSelect ? depthSelect.value : "standard";
-    const cacheToggle = document.getElementById("cache-toggle");
-    const bypassCache = cacheToggle ? !cacheToggle.checked : false;
-
-    const res = await fetch("/api/scenarios/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt,
-        slug,
-        targetProjectPath,
-        targetUrl,
-        directingStyle,
-        depth,
-        bypassCache,
-      }),
-    });
-
-    if (!res.ok) {
-      const errData = await res.json();
-      throw new Error(errData.error || "플랜 생성 실패");
-    }
-
-    const data = await res.json();
-    currentPlan = data.plan;
-    currentSlug = data.suggestedSlug;
-    currentExplanation = data.explanation;
-
-    slugInput.value = currentSlug;
-
-    // Show automatic prompt normalization feedback if the backend refined the prompt
-    const polishFeedbackEl = document.getElementById("prompt-polish-feedback");
-    if (data.normalizedPrompt && data.normalizedPrompt !== prompt && polishFeedbackEl) {
-      polishFeedbackEl.style.display = "block";
-      polishFeedbackEl.innerHTML = `✨ <b>자동 정석 포맷 보정 적용됨:</b> ${data.normalizedPrompt}`;
-    }
-
-    if (data.isFromCache) {
-      planSlugBadge.textContent = `시나리오: ${currentSlug} ⚡ (캐시 적중 - 토큰 소모 0)`;
-      explanationText.textContent = `⚡ [캐시 적중] 동일한 시나리오 분석 결과가 캐시에 보관되어 있어 AI API 호출 없이 0.05초 만에 즉시 불러왔습니다.\n\n${currentExplanation}`;
-    } else {
-      planSlugBadge.textContent = `시나리오: ${currentSlug}`;
-      explanationText.textContent = currentExplanation;
-    }
-
-    // Display Action Spec if available
-    if (data.actionSpecMarkdown && actionSpecContainer && actionSpecContent) {
-      actionSpecContainer.classList.remove("hidden");
-      actionSpecContent.textContent = data.actionSpecMarkdown;
-      if (actionSpecBody) actionSpecBody.classList.remove("hidden");
-      if (specToggleLabel) specToggleLabel.textContent = "▲ 접기";
-    }
-
-    renderActionCards();
-  } catch (err) {
-    alert("Gemini 플랜 생성 중 오류: " + err.message);
-  } finally {
-    if (progressEventSource) {
-      progressEventSource.close();
-    }
-    if (aiProgressBar) {
-      aiProgressBar.classList.add("hidden");
-    }
-    btnGenerate.disabled = false;
-    generateBtnText.textContent = "Gemini로 시나리오 생성";
-  }
-}
-
-const PROMPT_CHAIN_PRESETS = {
-  "eap-full": {
-    slug: "eap-minutes-draft-submit",
-    prompt:
-      "전자결재 -> 결재 작성 -> 검색으로 '회의록' 검색 -> '회의록' 결재업무 카드 선택 후 작성 클릭 -> 제목에 '테스트 회의록 결재 부탁드립니다.' 입력 -> 결재분류 폴더 버튼 선택 -> 결재분류 팝업에서 '테스트' 선택 -> 결재분류 팝업에서 확인 클릭 -> 기안의견에 '승인 부탁드립니다.' 입력 -> 문서 내용에 '금일 회의 완료' 입력 -> 결재선 탭 선택 -> 결재선 선택 버튼 클릭 -> 결재선 선택 팝업에서 '테스트' 부서 선택 -> 결재선 선택 팝업에서 'test001' 체크박스 선택 -> 결재선 선택 팝업에서 첫번째 '합의' 버튼 선택 -> 결재선 선택 팝업에서 'test002'를 두번째 결재칸으로 드래그 앤 드롭 -> 결재선 선택 팝업에서 확인 클릭 -> 결재상신 버튼 클릭 -> 결재현황 클릭 -> 제일 최근 결재 문서 제목 클릭",
-  },
-  "eap-approve": {
-    slug: "eap-pending-doc-approve",
-    prompt:
-      "전자결재 -> 결재대기함 클릭 -> 목록에서 첫 번째 결재 대기 문서 제목 클릭 -> 문서 본문 및 결재선 확인 -> 상단 '결재' 버튼 클릭 -> 결재 팝업에서 '승인' 선택 -> 결재 의견에 '검토 완료하여 승인합니다.' 입력 -> 결재 팝업에서 확인 클릭 -> 결재종결함 클릭 -> 제일 최근 결재 문서 제목 클릭",
-  },
-  "scd-reg": {
-    slug: "scd-weekly-meeting-reg",
-    prompt:
-      "일정관리 -> 좌측 상단 '일정 등록' 버튼 클릭 -> 일정 등록 팝업에서 일정 제목에 '주간 프로젝트 점검 회의' 입력 -> 장소에 '대회의실' 입력 -> 내용에 '스프린트 진행 현황 및 이슈 공유' 입력 -> 일정 등록 팝업 하단 '저장' 버튼 클릭 -> 캘린더 화면에서 등록된 '주간 프로젝트 점검 회의' 일정 클릭하여 상세 확인",
-  },
-  "rmg-res": {
-    slug: "rmg-room-reservation",
-    prompt:
-      "자원예약 -> 좌측 상단 '예약 신청' 버튼 클릭 -> 자원 선택 버튼 클릭 -> 자원 선택 팝업에서 '대회의실' 선택 후 확인 클릭 -> 제목에 '신규 서비스 아키텍처 리뷰' 입력 -> 사용시간 확인 -> 신청사유에 '부서간 기술 검토 회의' 입력 -> 하단 '저장' 버튼 클릭 -> 내 예약 목록에서 등록된 예약 내역 클릭하여 확인",
-  },
-  "doc-reg": {
-    slug: "doc-security-guide-reg",
-    prompt:
-      "문서관리 -> 좌측 상단 '문서 등록' 버튼 클릭 -> 문서함 선택 팝업에서 첫 번째 문서함 선택 후 확인 클릭 -> 문서 제목에 '2026년 정보보안 운영 지침' 입력 -> 본문 에디터에 '전사 정보보안 규정 개정안 안내입니다.' 입력 -> 상단 '저장' 버튼 클릭 -> 목록에서 방금 등록된 문서 제목 클릭하여 상세 조회",
-  },
-  "search-view": {
-    slug: "bod-notice-search-view",
-    prompt:
-      "게시판 -> 좌측 트리에서 '공지사항' 클릭 -> 목록의 첫 번째 게시글 제목으로 검색창에 검색어 입력 후 검색 버튼 클릭 -> 검색된 결과 목록에서 첫 번째 게시글 제목 클릭 -> 게시글 본문 상세 내용 스크롤 확인 -> '목록' 버튼 클릭하여 복귀",
-  },
-};
-
-async function handlePolishPrompt(useLLM = false) {
-  const raw = promptInput ? promptInput.value.trim() : "";
-  if (!raw) {
-    alert("먼저 시나리오 흐름이나 설명을 입력하거나 상단 예시/조립 칩을 클릭해주세요.");
-    if (promptInput) promptInput.focus();
-    return;
-  }
-
-  const btnPolish = document.getElementById("btn-polish-prompt");
-  const feedbackEl = document.getElementById("prompt-polish-feedback");
-  if (btnPolish) {
-    btnPolish.disabled = true;
-    btnPolish.textContent = "⏳ 정석 포맷 변환 중...";
-  }
-
-  try {
-    const res = await fetch("/api/ai/polish-prompt", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: raw, useLLM }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "프롬프트 정제 실패");
-
-    if (data.normalizedPrompt && promptInput) {
-      promptInput.value = data.normalizedPrompt;
-    }
-
-    if (feedbackEl) {
-      feedbackEl.style.display = "block";
-      const hints = Array.isArray(data.addedHints) && data.addedHints.length > 0
-        ? data.addedHints.join(" | ")
-        : "작은따옴표(' ') 타겟/입력값 구분 및 화살표(->) 단계 체인 정규화 완료";
-      feedbackEl.innerHTML = `✨ <b>정석 포맷 다듬기 완료 (${data.steps ? data.steps.length : 0}단계):</b> ${hints}`;
-    }
-  } catch (err) {
-    alert("프롬프트 다듬기 오류: " + err.message);
-  } finally {
-    if (btnPolish) {
-      btnPolish.disabled = false;
-      btnPolish.textContent = "🪄 정석 포맷 다듬기";
     }
   }
 }
@@ -6160,6 +6092,11 @@ function renderRecorderLiveEvents(status) {
     badgeEl.textContent = `${events.length}개 감지됨`;
   }
   if (!listEl) return;
+
+  const undoBtn = document.getElementById("btn-undo-recorder-last");
+  if (undoBtn) {
+    undoBtn.disabled = events.length === 0;
+  }
 
   if (events.length === 0) {
     listEl.innerHTML = `
@@ -6199,6 +6136,8 @@ function renderRecorderLiveEvents(status) {
           ? "✊ 드래그"
           : ev.kind === "scroll"
           ? "📜 스크롤"
+          : ev.kind === "closePopup"
+          ? "🪟 팝업 닫기"
           : "🖱️ 동작";
       const safeLabel = escapeHtmlAttr(ev.label || "");
       const safeText = ev.text ? ` <strong style="color:var(--accent);">'${escapeHtmlAttr(ev.text)}'</strong>` : "";
@@ -6208,11 +6147,28 @@ function renderRecorderLiveEvents(status) {
         <div style="display:flex; align-items:center; gap:8px; padding:6px 10px; background:var(--card); border:1px solid var(--stroke); border-left:3px solid ${badgeColor}; border-radius:4px;">
           <span style="color:${badgeColor}; font-weight:700; min-width:68px; white-space:nowrap;">#${ev.seq} ${kindLabel}</span>
           <span style="color:var(--text-main); font-weight:500;">${safeLabel}${safeText}</span>
-          <span style="margin-left:auto; color:var(--text-muted); font-size:0.85em; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeSel}">${safeSel}${safeIframe}</span>
+          <span style="margin-left:auto; color:var(--text-muted); font-size:0.85em; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeSel}">${safeSel}${safeIframe}</span>
+          <button type="button" class="btn-recorder-del-ev" data-seq="${ev.seq}" title="잘못 클릭/입력한 #${ev.seq} 동작을 즉시 삭제합니다">🗑️</button>
         </div>
       `;
     })
     .join("");
+
+  listEl.querySelectorAll(".btn-recorder-del-ev").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const seq = Number(btn.getAttribute("data-seq"));
+      if (!seq) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/recorder/events/${seq}`, { method: "DELETE" });
+        const data = await res.json();
+        if (res.ok && data.status) renderRecorderLiveEvents(data.status);
+      } catch (err) {
+        console.warn("Delete recorder event error:", err);
+      }
+    });
+  });
+
   listEl.scrollTop = listEl.scrollHeight;
 }
 
@@ -6277,7 +6233,6 @@ async function finishLiveDemoRecorder() {
 
   try {
     const slug = slugInput ? slugInput.value.trim() : "";
-    const customTitleHint = promptInput ? promptInput.value.trim() : "";
     const dirSelect = document.getElementById("directing-style-select");
     const directingStyle = dirSelect ? dirSelect.value : "standard";
     const res = await fetch("/api/recorder/stop", {
@@ -6285,7 +6240,6 @@ async function finishLiveDemoRecorder() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         slug: slug || undefined,
-        customTitleHint: customTitleHint || undefined,
         directingStyle,
       }),
     });
@@ -6308,9 +6262,6 @@ async function finishLiveDemoRecorder() {
     currentExplanation = data.explanation;
 
     if (slugInput) slugInput.value = currentSlug;
-    if (promptInput && data.canonicalPrompt) {
-      promptInput.value = data.canonicalPrompt;
-    }
 
     const polishFeedbackEl = document.getElementById("prompt-polish-feedback");
     if (polishFeedbackEl) {
@@ -6350,102 +6301,6 @@ async function cancelLiveDemoRecorder() {
 
 // 10. Action Manipulation & Rendering
 let draggedActionIndex = null;
-
-const SMART_PRESET_BLOCKS = {
-  title: [
-    { type: "wait", ms: 1200, description: "제목 입력창 포커스 대기" },
-    {
-      type: "type",
-      selector: "input#docTitle:visible, input[name*='title']:visible, input[placeholder*='제목']:visible, [title*='문서제목'] input",
-      text: "2026학년도 대학 업무 개선 계획서",
-      description: "문서 제목 입력 ('2026학년도 대학 업무 개선 계획서')",
-      iframe: "iframe[name*='docBox'], iframe[src*='frmFormletUiFrame']",
-    },
-    { type: "wait", ms: 1000, description: "제목 입력 확인 대기" },
-  ],
-  apprLine: [
-    {
-      type: "click",
-      selector: "button:has(.ico_org), a:has(.ico_org), button:has-text('조직도'), button:has-text('결재선')",
-      description: "결재선 / 조직도 팝업 열기",
-    },
-    { type: "wait", ms: 2500, description: "조직도 팝업 로딩 대기" },
-    {
-      type: "click",
-      selector: ".ui-dialog:visible .dynatree-expander, .ui-dialog:visible .folder, .ui-dialog:visible .dynatree-node:first-child .dynatree-expander",
-      description: "조직도 부서 트리 확장 클릭",
-    },
-    { type: "wait", ms: 1500, description: "하위 조직 구성원 로딩 대기" },
-    {
-      type: "click",
-      selector: ".ui-dialog:visible input[type='checkbox'], .ui-dialog:visible .dynatree-checkbox",
-      description: "조직도에서 결재자 선택 체크",
-    },
-    {
-      type: "click",
-      selector: ".ui-dialog:visible button:has-text('확인'), .ui-dialog:visible button:has-text('적용')",
-      description: "결재선 지정 [확인] 버튼 클릭",
-    },
-    { type: "wait", ms: 1500, description: "결재선 반영 대기" },
-  ],
-  editorBody: [
-    {
-      type: "click",
-      selector: "div[contenteditable='true'], textarea#content, iframe[name*='editor']",
-      description: "본문 에디터 영역 포커스 클릭",
-    },
-    {
-      type: "type",
-      selector: "div[contenteditable='true'], textarea#content",
-      text: "본 계획서에 따른 세부 추진 일정을 검토 후 재가하여 주시기 바랍니다.",
-      description: "본문 내용 작성 ('본 계획서에 따른 세부 추진 일정을...')",
-    },
-    { type: "wait", ms: 1200, description: "본문 입력 완료 대기" },
-  ],
-  submitConfirm: [
-    {
-      type: "click",
-      selector: "button:has-text('상신'):visible, button:has-text('저장'):visible, button:has-text('등록'):visible",
-      description: "기안문 [상신] 버튼 클릭",
-    },
-    { type: "wait", ms: 2000, description: "상신 처리 및 결과 다이얼로그 대기" },
-    {
-      type: "wait",
-      ms: 3000,
-      description: "상신 완료 화면 3초간 와이드 뷰 (아웃트로)",
-    },
-  ],
-};
-
-function insertBlockPreset(presetKey) {
-  const actionsToAdd = SMART_PRESET_BLOCKS[presetKey];
-  if (!actionsToAdd) return;
-  const targetUrl = targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "";
-  if (!currentPlan) {
-    currentPlan = {
-      url: targetUrl,
-      viewport: { width: 1920, height: 1080 },
-      requiresLogin: true,
-      actions: [],
-    };
-  }
-  const startIndex = currentPlan.actions.length;
-  currentPlan.actions.push(...JSON.parse(JSON.stringify(actionsToAdd)));
-  renderActionCards();
-
-  setTimeout(() => {
-    const cards = actionsList.querySelectorAll(".action-item-card");
-    if (cards[startIndex]) {
-      cards[startIndex].scrollIntoView({ behavior: "smooth", block: "nearest" });
-      cards[startIndex].style.borderColor = "var(--accent)";
-      cards[startIndex].style.background = "var(--accent-soft)";
-      setTimeout(() => {
-        cards[startIndex].style.borderColor = "";
-        cards[startIndex].style.background = "";
-      }, 1500);
-    }
-  }, 50);
-}
 
 function createDefaultAction(type = "click", description = "새 액션") {
   return {
@@ -6533,16 +6388,6 @@ function createInsertDivider(insertIndex) {
     insertActionAt(insertIndex);
   });
   return divider;
-}
-
-function escapeHtmlAttr(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 function extractHumanTargetLabel(act) {
@@ -6710,7 +6555,7 @@ function renderActionCards() {
       act.type === "dragAndDrop"
         ? (!act.sourceSelector || act.sourceSelector.trim() === "") ||
           (!act.targetSelector || act.targetSelector.trim() === "")
-        : act.type !== "wait" && act.type !== "navigate" && (!act.selector || act.selector.trim() === "");
+        : act.type !== "wait" && act.type !== "navigate" && act.type !== "closePopup" && (!act.selector || act.selector.trim() === "");
     if (isMissingSelector) {
       card.classList.add("needs-selector");
     }
@@ -6764,6 +6609,13 @@ function renderActionCards() {
       `;
     }
 
+    const healInfo = act.healedInfo;
+    const healBadgeHtml = healInfo
+      ? healInfo.type === "ASYNC_WAIT" || healInfo.type === "WAIT_AND_RETRY"
+        ? `<span class="action-heal-badge heal-wait" title="${escapeHtmlAttr(healInfo.reason || "비동기 작업 완료 자동 대기 적용")}">⏳ +${((healInfo.addedWaitMs || 0) / 1000).toFixed(1)}s 자동대기</span>`
+        : `<span class="action-heal-badge" title="AI 자가 복구 (${escapeHtmlAttr(healInfo.type || "")}): ${escapeHtmlAttr(healInfo.reason || "")}">✨ 자가 복구</span>`
+      : "";
+
     card.innerHTML = `
       <div class="action-top-row storyboard-main-row">
         <div class="action-drag-handle" title="드래그하여 순서 변경">
@@ -6784,15 +6636,17 @@ function renderActionCards() {
           <option value="dragAndDrop" ${act.type === "dragAndDrop" ? "selected" : ""}>✊ 드래그 이동</option>
           <option value="rightclick" ${act.type === "rightclick" ? "selected" : ""}>🖱️ 우클릭</option>
           <option value="dblclick" ${act.type === "dblclick" ? "selected" : ""}>🖱️ 더블클릭</option>
+          <option value="closePopup" ${act.type === "closePopup" ? "selected" : ""}>🪟 팝업 닫기</option>
           <option value="navigate" ${act.type === "navigate" ? "selected" : ""}>🌐 페이지 이동</option>
         </select>
 
         <input type="text" class="storyboard-desc-input" placeholder="단계 설명 (예: '결재' 메뉴 클릭)" value="${escapeHtmlAttr(act.description || "")}" data-field="description">
 
         ${inlineValueHtml}
+        ${healBadgeHtml}
 
         <div class="action-card-controls">
-          ${act.type !== "wait" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">🔧</button>` : ""}
+          ${act.type !== "wait" && act.type !== "closePopup" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">🔧</button>` : ""}
           <button type="button" class="action-delete-btn" title="이 단계 삭제">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
@@ -6807,7 +6661,7 @@ function renderActionCards() {
         <button type="button" class="btn-action-float action-insert-btn" title="바로 아래에 새 단계 추가">+ 아래 추가</button>
       </div>
 
-      ${act.type !== "wait" ? `
+      ${act.type !== "wait" && act.type !== "closePopup" ? `
       <div class="storyboard-raw-drawer hidden">
         ${act.type === "dragAndDrop" ? `
           <div class="raw-drawer-row">
@@ -7317,6 +7171,12 @@ function initSSE() {
       sseSource.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          if (data.type === "studio-job-progress") {
+            if (!selectedScenario || !data.slug || data.slug === selectedScenario) {
+              updateStudioInlineProgress(data.jobType, data.percent, data.stage, Boolean(data.done));
+            }
+            return;
+          }
           if (data.type === "render-snapshot") {
             activeRenderTask = data.task || null;
             renderQueueList = Array.isArray(data.queue) ? data.queue : [];
@@ -7470,12 +7330,8 @@ function appendTerminalLog(text, className = "") {
 // 14. Event Bindings
 function bindEvents() {
       if (btnValidateProject) btnValidateProject.addEventListener("click", handleSaveConfig);
-      if (btnGenerate) btnGenerate.addEventListener("click", handleGeneratePlan);
       if (btnSavePlan) btnSavePlan.addEventListener("click", () => handleSavePlan(false));
       if (btnRunPipeline) btnRunPipeline.addEventListener("click", handleRunPipeline);
-      if (btnRenderVideo) {
-        btnRenderVideo.addEventListener("click", () => handleRenderVideo());
-      }
       if (btnPlayerRender) {
         btnPlayerRender.addEventListener("click", () => handleRenderVideo(selectedScenario));
       }
@@ -7506,83 +7362,32 @@ function bindEvents() {
         btnModeRendered.addEventListener("click", () => setVideoMode("rendered"));
       }
 
-      if (btnToggleActionSpec) {
-        btnToggleActionSpec.addEventListener("click", () => {
-          if (actionSpecBody) {
-            actionSpecBody.classList.toggle("hidden");
-            if (specToggleLabel) {
-              specToggleLabel.textContent = actionSpecBody.classList.contains("hidden") ? "▼ 펼쳐보기" : "▲ 접기";
-            }
-          }
-        });
-      }
-
-      if (btnClearPrompt) {
-        btnClearPrompt.addEventListener("click", () => {
-          if (promptInput) promptInput.value = "";
-          if (slugInput) slugInput.value = "";
-          const polishFeedbackEl = document.getElementById("prompt-polish-feedback");
-          if (polishFeedbackEl) polishFeedbackEl.style.display = "none";
-          if (promptInput) promptInput.focus();
-        });
-      }
-
-      // Method 1-A: Canonical Arrow-Chain Preset Chips
-      document.querySelectorAll(".prompt-preset-chip").forEach((chip) => {
-        chip.addEventListener("click", () => {
-          const key = chip.getAttribute("data-preset-key") || chip.getAttribute("data-chain-preset");
-          const preset = PROMPT_CHAIN_PRESETS[key];
-          if (!preset || !promptInput) return;
-          promptInput.value = preset.prompt;
-          if (slugInput && !slugInput.value.trim()) {
-            slugInput.value = preset.slug;
-          }
-          const polishFeedbackEl = document.getElementById("prompt-polish-feedback");
-          if (polishFeedbackEl) {
-            polishFeedbackEl.classList.remove("hidden");
-            polishFeedbackEl.style.display = "block";
-            polishFeedbackEl.innerHTML = `📋 <b>[${chip.textContent.trim()}] 정석 화살표 체인 템플릿 적용됨</b> — 작은따옴표(' ') 안의 양식명·제목·결재자만 원하시는 값으로 바꿔 바로 생성하세요.`;
-          }
-          promptInput.focus();
-        });
-      });
-
-      // Method 1-B: Interactive Step-Chain Builder Chips (appends " -> <step>")
-      document.querySelectorAll(".prompt-step-chip").forEach((chip) => {
-        chip.addEventListener("click", () => {
-          const stepText = chip.getAttribute("data-step");
-          if (!stepText || !promptInput) return;
-          const current = promptInput.value.trim();
-          if (!current) {
-            promptInput.value = stepText;
-          } else if (current.endsWith("->")) {
-            promptInput.value = `${current} ${stepText}`;
-          } else {
-            promptInput.value = `${current} -> ${stepText}`;
-          }
-          promptInput.focus();
-          promptInput.scrollTop = promptInput.scrollHeight;
-        });
-      });
-
-      // Method 2: One-Click Prompt Polisher Button ("🪄 정석 포맷 다듬기")
-      const btnPolishPrompt = document.getElementById("btn-polish-prompt");
-      if (btnPolishPrompt) {
-        btnPolishPrompt.addEventListener("click", (e) => {
-          // Shift+Click uses LLM deep refinement; regular click uses instant deterministic + smart refinement
-          handlePolishPrompt(Boolean(e.shiftKey));
-        });
-      }
-
       // Way A: Live Eyedropper & Action Demonstration Recorder Bindings
       const btnLiveDemoRecorder = document.getElementById("btn-live-demo-recorder");
       const btnConfirmRecorderDone = document.getElementById("btn-confirm-recorder-done");
+      const btnUndoRecorderLast = document.getElementById("btn-undo-recorder-last");
       const btnCancelRecorderModal = document.getElementById("btn-cancel-recorder-modal");
       const btnCloseRecorderModal = document.getElementById("btn-close-recorder-modal");
 
       if (btnLiveDemoRecorder) {
         btnLiveDemoRecorder.addEventListener("click", () => {
           startLiveDemoRecorder();
+        });
+      }
+      if (btnUndoRecorderLast) {
+        btnUndoRecorderLast.addEventListener("click", async () => {
+          btnUndoRecorderLast.disabled = true;
+          try {
+            const res = await fetch("/api/recorder/undo", { method: "POST" });
+            const data = await res.json();
+            if (res.ok && data.status) {
+              renderRecorderLiveEvents(data.status);
+            }
+          } catch (err) {
+            console.warn("Undo recorder event failed:", err);
+          } finally {
+            btnUndoRecorderLast.disabled = false;
+          }
         });
       }
       if (btnConfirmRecorderDone) {
@@ -7713,34 +7518,6 @@ function bindEvents() {
         });
       }
 
-      if (btnAddActionTop) {
-        btnAddActionTop.addEventListener("click", () => {
-          insertActionAt(0);
-        });
-      }
-
-      if (btnBlockPresets && menuBlockPresets) {
-        menuBlockPresets.classList.add("hidden");
-        btnBlockPresets.addEventListener("click", (e) => {
-          e.stopPropagation();
-          menuBlockPresets.classList.toggle("hidden");
-        });
-
-        menuBlockPresets.querySelectorAll("[data-preset]").forEach((item) => {
-          item.addEventListener("click", () => {
-            const preset = item.getAttribute("data-preset");
-            insertBlockPreset(preset);
-            menuBlockPresets.classList.add("hidden");
-          });
-        });
-
-        document.addEventListener("click", (e) => {
-          if (!btnBlockPresets.contains(e.target) && !menuBlockPresets.contains(e.target)) {
-            menuBlockPresets.classList.add("hidden");
-          }
-        });
-      }
-
       if (btnAddAction) {
         btnAddAction.addEventListener("click", () => {
           const targetIdx = currentPlan && currentPlan.actions ? currentPlan.actions.length : 0;
@@ -7787,27 +7564,6 @@ function bindEvents() {
               btnStopTask.disabled = false;
               btnStopTask.textContent = "⏹️ 작업 중단";
             }, 1000);
-          }
-        });
-      }
-
-      if (btnSetActive) {
-        btnSetActive.addEventListener("click", async () => {
-          if (!selectedScenario) return;
-          try {
-            const res = await fetch("/api/scenarios/activate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ slug: selectedScenario }),
-            });
-            const data = await res.json();
-            if (data.success) {
-              alert(`'${selectedScenario}'가 Remotion의 활성 컴포지션으로 설정되었습니다!`);
-              fetchStatus();
-              fetchScenarios();
-            }
-          } catch (err) {
-            alert("활성화 실패: " + err.message);
           }
         });
       }
@@ -7883,6 +7639,38 @@ function bindEvents() {
           renderScenarioList();
         });
       });
+
+      const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
+      if (btnRenderAllOutdated) {
+        btnRenderAllOutdated.addEventListener("click", async () => {
+          const fps = renderFpsSelect && renderFpsSelect.value === "60" ? 60 : 30;
+          btnRenderAllOutdated.disabled = true;
+          try {
+            const res = await fetch("/api/render/start-outdated", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ fps }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+              throw new Error(data.error || "구버전 일괄 렌더링 요청 실패");
+            }
+            const queuedCount = Array.isArray(data.queued) ? data.queued.length : 0;
+            if (queuedCount === 0) {
+              void showAppAlert("현재 재렌더링이 필요한 구버전 시나리오가 없습니다.");
+            } else {
+              void showAppAlert(
+                `🔄 구버전 시나리오 ${queuedCount}건 (${data.queued.join(", ")})을 백그라운드 렌더링 대기열에 등록했습니다.`
+              );
+              await fetchScenarios();
+            }
+          } catch (err) {
+            void showAppAlert(`❌ 구버전 일괄 재렌더링 오류: ${err.message}`);
+          } finally {
+            btnRenderAllOutdated.disabled = false;
+          }
+        });
+      }
 
       // Studio Workspace Sub-Tabs (Moments / Narration / JSON)
       studioSubtabBtns.forEach((btn) => {
@@ -8001,12 +7789,17 @@ function bindEvents() {
           const isMergedScenario =
             (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
             (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
-          if (currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
+          if (!isMergedScenario && editPlan?.totalDurationFrames) {
             const fps = Number(editPlan.fps || 60);
             const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
-            const targetCompMs = ratio * compTotalMs;
+            const targetCompMs =
+              currentVideoMode === "rendered" && videoPlayer.duration
+                ? ratio * (videoPlayer.duration * 1000)
+                : ratio * compTotalMs;
             const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
-            return Math.min(videoPlayer.duration || 0, Math.max(0, targetRawMs / 1000));
+            const rawTotalCap =
+              editPlan.rawDurationFrames > 0 ? editPlan.rawDurationFrames / fps : videoPlayer.duration || 0;
+            return Math.min(rawTotalCap || Math.max(0, targetRawMs / 1000), Math.max(0, targetRawMs / 1000));
           }
           return ratio * (videoPlayer.duration || 0);
         };
@@ -8099,19 +7892,46 @@ function bindEvents() {
       const cutOutInput = document.getElementById("cut-out-input");
       const btnPreviewCutRange = document.getElementById("btn-preview-cut-range");
       const btnClearCutRange = document.getElementById("btn-clear-cut-range");
+      const btnAddCutRange = document.getElementById("btn-add-cut-range");
+      const btnClearCutQueue = document.getElementById("btn-clear-cut-queue");
       const btnApplyVideoCut = document.getElementById("btn-apply-video-cut");
       const btnUndoVideoCut = document.getElementById("btn-undo-video-cut");
       const btnRestoreOrigVideo = document.getElementById("btn-restore-orig-video");
+      const btnSetExtendAt = document.getElementById("btn-set-extend-at");
+      const extendAtInput = document.getElementById("extend-at-input");
+      const extendDurationInput = document.getElementById("extend-duration-input");
+      const btnClearExtend = document.getElementById("btn-clear-extend");
+      const btnApplyVideoExtend = document.getElementById("btn-apply-video-extend");
 
       if (btnSetCutIn) btnSetCutIn.addEventListener("click", handleSetCutInFromPlayhead);
       if (btnSetCutOut) btnSetCutOut.addEventListener("click", handleSetCutOutFromPlayhead);
       if (cutInInput) cutInInput.addEventListener("input", updateCutSelectionUI);
       if (cutOutInput) cutOutInput.addEventListener("input", updateCutSelectionUI);
       if (btnPreviewCutRange) btnPreviewCutRange.addEventListener("click", handlePreviewCutRange);
-      if (btnClearCutRange) btnClearCutRange.addEventListener("click", handleClearCutRange);
+      if (btnClearCutRange) btnClearCutRange.addEventListener("click", () => handleClearCutRange(false));
+      if (btnAddCutRange) btnAddCutRange.addEventListener("click", handleAddCutRangeToQueue);
+      if (btnClearCutQueue) btnClearCutQueue.addEventListener("click", handleClearCutQueue);
       if (btnApplyVideoCut) btnApplyVideoCut.addEventListener("click", handleApplyVideoCut);
       if (btnUndoVideoCut) btnUndoVideoCut.addEventListener("click", () => handleRestoreVideoCut("undo"));
       if (btnRestoreOrigVideo) btnRestoreOrigVideo.addEventListener("click", () => handleRestoreVideoCut("orig"));
+      if (btnSetExtendAt) btnSetExtendAt.addEventListener("click", handleSetExtendAtFromPlayhead);
+      if (extendAtInput) extendAtInput.addEventListener("input", updateExtendMarkerUI);
+      if (extendDurationInput) extendDurationInput.addEventListener("input", updateExtendMarkerUI);
+      if (btnClearExtend) btnClearExtend.addEventListener("click", handleClearExtend);
+      if (btnApplyVideoExtend) btnApplyVideoExtend.addEventListener("click", handleApplyVideoExtend);
+      document.querySelectorAll(".btn-extend-preset").forEach((presetBtn) => {
+        presetBtn.addEventListener("click", () => {
+          const val = presetBtn.getAttribute("data-extend");
+          if (extendDurationInput && val) {
+            extendDurationInput.value = Number(val).toFixed(1);
+            if (!extendAtInput?.value) {
+              handleSetExtendAtFromPlayhead();
+            } else {
+              updateExtendMarkerUI();
+            }
+          }
+        });
+      });
 
       if (btnCopyJson && jsonViewerContent) {
         btnCopyJson.addEventListener("click", () => {
@@ -8493,1103 +8313,3 @@ function bindEvents() {
         fetchScenarios();
       });
     }
-
-/* ==========================================================================
-   Antigravity Style In-App Auto-Update Widget & Modal Logic
-   ========================================================================== */
-let appUpdateState = {
-  status: "idle", // "idle" | "checking" | "available" | "downloading" | "downloaded" | "error"
-  currentVersion: "0.2.0",
-  latestVersion: null,
-  updateAvailable: false,
-  releaseName: "",
-  releaseNotes: "",
-  publishedAt: "",
-  downloadUrl: "",
-  htmlUrl: "",
-  downloadProgress: null,
-  isSimulation: false,
-};
-
-let appUpdatePollTimer = null;
-
-function initAppUpdateWidget() {
-  const widget = document.getElementById("app-update-widget");
-  const btnUpdate = document.getElementById("btn-app-update");
-  const modalOverlay = document.getElementById("app-update-modal-overlay");
-  const btnCloseModal = document.getElementById("btn-close-app-update-modal");
-  const btnDismiss = document.getElementById("btn-dismiss-app-update");
-  const btnAction = document.getElementById("btn-action-app-update");
-  const btnSimulate = document.getElementById("btn-simulate-update-test");
-
-  if (!widget || !btnUpdate) return;
-
-  // 1. Electron Native Desktop IPC Registration
-  const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
-
-  if (isDesktop) {
-    try {
-      window.electronAPI.appUpdate.onUpdateEvent((eventName, payload) => {
-        handleAppUpdateEvent(eventName, payload);
-      });
-      // Initial check from Desktop runner
-      setTimeout(() => {
-        window.electronAPI.appUpdate.checkForUpdates();
-      }, 3000);
-    } catch (err) {
-      console.warn("[AppUpdate] Electron IPC listener registration failed:", err);
-    }
-  }
-
-  // 2. Fetch Initial State from Server API (Web + Desktop fallback)
-  fetchAppUpdateStatus();
-
-  // 3. Event Listeners
-  btnUpdate.addEventListener("click", () => {
-    openAppUpdateModal();
-  });
-
-  // Right-click shortcut on widget for instant simulation test
-  btnUpdate.addEventListener("contextmenu", (e) => {
-    e.preventDefault();
-    triggerSimulationTest("0.2.0");
-  });
-
-  if (btnCloseModal) {
-    btnCloseModal.addEventListener("click", () => {
-      closeAppUpdateModal();
-    });
-  }
-
-  if (btnDismiss) {
-    btnDismiss.addEventListener("click", () => {
-      closeAppUpdateModal();
-    });
-  }
-
-  if (modalOverlay) {
-    modalOverlay.addEventListener("click", (e) => {
-      if (e.target === modalOverlay) {
-        closeAppUpdateModal();
-      }
-    });
-  }
-
-  if (btnAction) {
-    btnAction.addEventListener("click", () => {
-      handleAppUpdateAction();
-    });
-  }
-
-  if (btnSimulate) {
-    btnSimulate.addEventListener("click", () => {
-      triggerSimulationTest("0.2.0");
-    });
-  }
-}
-
-async function fetchAppUpdateStatus() {
-  try {
-    const res = await fetch("/api/app-update/status");
-    if (res.ok) {
-      const data = await res.json();
-      updateAppUpdateState(data);
-    }
-  } catch (err) {
-    // silently fail offline
-  }
-}
-
-function handleAppUpdateEvent(eventName, payload) {
-  console.log(`[AppUpdate Event] ${eventName}:`, payload);
-  switch (eventName) {
-    case "checking":
-      updateAppUpdateState({ status: "checking" });
-      break;
-    case "available":
-      updateAppUpdateState({
-        status: "available",
-        updateAvailable: true,
-        latestVersion: payload.version,
-        releaseName: payload.releaseName || `v${payload.version}`,
-        releaseNotes: payload.releaseNotes || "",
-        publishedAt: payload.releaseDate || "",
-        isSimulation: Boolean(payload.isSimulation),
-      });
-      break;
-    case "not-available":
-      updateAppUpdateState({
-        status: "not-available",
-        updateAvailable: false,
-        currentVersion: payload.version || appUpdateState.currentVersion,
-      });
-      break;
-    case "download-progress":
-      updateAppUpdateState({
-        status: "downloading",
-        updateAvailable: true,
-        downloadProgress: payload,
-      });
-      break;
-    case "downloaded":
-      updateAppUpdateState({
-        status: "downloaded",
-        updateAvailable: true,
-        latestVersion: payload.version,
-        downloadProgress: { percent: 100 },
-      });
-      break;
-    case "error":
-      console.warn("[AppUpdate] Error:", payload.message);
-      break;
-  }
-}
-
-function updateAppUpdateState(patch) {
-  appUpdateState = { ...appUpdateState, ...patch };
-  renderAppUpdateUI();
-}
-
-function renderAppUpdateUI() {
-  const widget = document.getElementById("app-update-widget");
-  const btnUpdate = document.getElementById("btn-app-update");
-  const updateLabel = document.getElementById("app-update-label");
-  const updateIcon = document.getElementById("app-update-icon");
-
-  if (!widget || !btnUpdate || !updateLabel || !updateIcon) return;
-
-  const { status, updateAvailable, latestVersion, currentVersion, downloadProgress } = appUpdateState;
-
-  if (updateAvailable || status === "available" || status === "downloading" || status === "downloaded") {
-    widget.style.display = "inline-flex";
-
-    btnUpdate.classList.remove("downloading", "ready-to-restart");
-
-    if (status === "downloading") {
-      btnUpdate.classList.add("downloading");
-      const pct = downloadProgress?.percent ?? 0;
-      updateLabel.textContent = `다운로드 ${pct}%`;
-      updateIcon.textContent = "⏳";
-    } else if (status === "downloaded") {
-      btnUpdate.classList.add("ready-to-restart");
-      updateLabel.textContent = "🔄 재시작하여 적용";
-      updateIcon.textContent = "🔄";
-    } else {
-      updateLabel.textContent = latestVersion ? `Update v${latestVersion}` : "Update";
-      updateIcon.textContent = "✨";
-    }
-  } else {
-    widget.style.display = "none";
-  }
-
-  // Render Modal UI elements if open
-  renderAppUpdateModalContent();
-}
-
-function openAppUpdateModal() {
-  const modalOverlay = document.getElementById("app-update-modal-overlay");
-  if (!modalOverlay) return;
-  modalOverlay.classList.remove("hidden");
-  renderAppUpdateModalContent();
-}
-
-function closeAppUpdateModal() {
-  const modalOverlay = document.getElementById("app-update-modal-overlay");
-  if (modalOverlay) modalOverlay.classList.add("hidden");
-}
-
-function renderAppUpdateModalContent() {
-  const modalOverlay = document.getElementById("app-update-modal-overlay");
-  if (!modalOverlay || modalOverlay.classList.contains("hidden")) return;
-
-  const tagEl = document.getElementById("app-update-version-tag");
-  const curVerEl = document.getElementById("app-update-current-ver");
-  const dateEl = document.getElementById("app-update-release-date");
-  const notesBody = document.getElementById("app-update-notes-body");
-  const progressWrap = document.getElementById("app-update-progress-wrap");
-  const progressStatus = document.getElementById("app-update-progress-status");
-  const progressPercent = document.getElementById("app-update-progress-percent");
-  const progressFill = document.getElementById("app-update-progress-fill");
-  const progressSpeed = document.getElementById("app-update-progress-speed");
-  const btnAction = document.getElementById("btn-action-app-update");
-
-  const { status, latestVersion, currentVersion, publishedAt, releaseNotes, downloadProgress, isSimulation } = appUpdateState;
-
-  if (tagEl) tagEl.textContent = latestVersion ? `v${latestVersion}` : "v0.2.0";
-  if (curVerEl) curVerEl.textContent = `현재 버전: v${currentVersion || "0.2.0"}${isSimulation ? " (🧪 시뮬레이션 모드)" : ""}`;
-  if (dateEl) {
-    dateEl.textContent = publishedAt ? new Date(publishedAt).toLocaleDateString() : "";
-  }
-
-  if (notesBody) {
-    if (releaseNotes) {
-      notesBody.innerHTML = formatReleaseNotesMarkdown(releaseNotes);
-    } else {
-      notesBody.innerHTML = `
-        <p><strong>Screen Demo Studio</strong>의 최신 개선 사항 및 새로운 기능이 포함되어 있습니다.</p>
-        <ul>
-          <li>신규 기능 및 UI 최적화</li>
-          <li>안정성 향상 및 버그 수정</li>
-        </ul>
-      `;
-    }
-  }
-
-  if (status === "downloading") {
-    if (progressWrap) progressWrap.classList.remove("hidden");
-    const pct = downloadProgress?.percent ?? 0;
-    if (progressStatus) progressStatus.textContent = "최신 앱 패키지 다운로드 중...";
-    if (progressPercent) progressPercent.textContent = `${pct}%`;
-    if (progressFill) progressFill.style.width = `${pct}%`;
-
-    if (progressSpeed && downloadProgress?.bytesPerSecond) {
-      const mbps = (downloadProgress.bytesPerSecond / (1024 * 1024)).toFixed(1);
-      progressSpeed.textContent = `다운로드 속도: ${mbps} MB/s`;
-    }
-
-    if (btnAction) {
-      btnAction.disabled = true;
-      btnAction.textContent = `⏳ 다운로드 중 (${pct}%)`;
-      btnAction.className = "btn btn-secondary";
-    }
-  } else if (status === "downloaded") {
-    if (progressWrap) progressWrap.classList.remove("hidden");
-    if (progressStatus) progressStatus.textContent = "✅ 새 버전 다운로드 완료!";
-    if (progressPercent) progressPercent.textContent = "100%";
-    if (progressFill) {
-      progressFill.style.width = "100%";
-      progressFill.style.background = "linear-gradient(90deg, #10b981, #059669)";
-    }
-    if (progressSpeed) progressSpeed.textContent = "앱을 재시작하면 새 버전이 자동으로 교체 설치됩니다.";
-
-    if (btnAction) {
-      btnAction.disabled = false;
-      btnAction.textContent = "🔄 재시작하여 업데이트 적용";
-      btnAction.className = "btn btn-primary btn-glow";
-      btnAction.style.background = "#10b981";
-      btnAction.style.borderColor = "#10b981";
-    }
-  } else {
-    if (progressWrap) progressWrap.classList.add("hidden");
-    if (btnAction) {
-      btnAction.disabled = false;
-      btnAction.textContent = "📥 지금 다운로드";
-      btnAction.className = "btn btn-primary btn-glow";
-      btnAction.style.background = "";
-      btnAction.style.borderColor = "";
-    }
-  }
-}
-
-function formatReleaseNotesMarkdown(md) {
-  if (!md) return "";
-  return md
-    .replace(/^### (.*$)/gim, "<h3>$1</h3>")
-    .replace(/^## (.*$)/gim, "<h2>$1</h2>")
-    .replace(/^# (.*$)/gim, "<h1>$1</h1>")
-    .replace(/^\s*\-\s+(.*$)/gim, "<li>$1</li>")
-    .replace(/\*\*(.*?)\*\*/gim, "<strong>$1</strong>")
-    .replace(/\*(.*?)\*/gim, "<em>$1</em>")
-    .replace(/\n\n/gim, "<br><br>")
-    .replace(/<\/li><br><br><li>/gim, "</li><li>");
-}
-
-async function handleAppUpdateAction() {
-  const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
-  const { status, downloadUrl, isSimulation } = appUpdateState;
-
-  if (status === "downloaded") {
-    if (isDesktop && !isSimulation) {
-      // Electron Native Quit and Install
-      window.electronAPI.appUpdate.quitAndInstall();
-    } else {
-      // Simulation or Browser notice
-      alert("🎉 [시뮬레이션 완료] 실제 패키징된 데스크톱 앱에서는 지금 즉시 재시작되며 최신 버전으로 자동 설치가 완료됩니다!");
-      closeAppUpdateModal();
-      // Reset state after test
-      try {
-        await fetch("/api/app-update/reset", { method: "POST" });
-        fetchAppUpdateStatus();
-      } catch {}
-    }
-    return;
-  }
-
-  // Downloading Action
-  if (isDesktop && !isSimulation) {
-    window.electronAPI.appUpdate.downloadUpdate();
-    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
-  } else {
-    // Simulation / Web Download Progress Flow
-    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
-    try {
-      await fetch("/api/app-update/simulate-download", { method: "POST" });
-      pollSimulationDownloadProgress();
-    } catch (e) {
-      console.warn("Failed to trigger simulation download:", e);
-    }
-  }
-}
-
-function pollSimulationDownloadProgress() {
-  if (appUpdatePollTimer) clearInterval(appUpdatePollTimer);
-  appUpdatePollTimer = setInterval(async () => {
-    try {
-      const res = await fetch("/api/app-update/status");
-      if (res.ok) {
-        const data = await res.json();
-        updateAppUpdateState(data);
-        if (data.status === "downloaded") {
-          clearInterval(appUpdatePollTimer);
-          appUpdatePollTimer = null;
-        }
-      }
-    } catch {
-      clearInterval(appUpdatePollTimer);
-      appUpdatePollTimer = null;
-    }
-  }, 400);
-}
-
-async function triggerSimulationTest(targetVer = "0.2.0") {
-  try {
-    const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
-    if (isDesktop) {
-      window.electronAPI.appUpdate.simulateTest({ version: targetVer });
-    }
-    const res = await fetch("/api/app-update/simulate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetVersion: targetVer }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      updateAppUpdateState(data);
-      openAppUpdateModal();
-    }
-  } catch (err) {
-    console.error("Simulation test failed:", err);
-  }
-}
-
-/* ==========================================================================
-   Video Partial Blur & Masking Regions UI Logic
-   ========================================================================== */
-let currentBlurRegions = [];
-let selectedBlurId = null;
-let isBlurDrawMode = false;
-let isBlurMouseDown = false;
-let blurDrawStart = null;
-
-function initBlurEditor() {
-  const btnToggle = document.getElementById("btn-toggle-blur-editor");
-  const bar = document.getElementById("video-blur-editor-bar");
-  const btnClose = document.getElementById("btn-close-blur-editor");
-  const btnDraw = document.getElementById("btn-blur-draw-toggle");
-  const btnSuggest = document.getElementById("btn-blur-auto-suggest");
-  const btnSave = document.getElementById("btn-save-blurs");
-  const btnDelete = document.getElementById("btn-delete-blur-region");
-  const btnSetIn = document.getElementById("btn-set-blur-time-in");
-  const btnSetOut = document.getElementById("btn-set-blur-time-out");
-  const blurLayer = document.getElementById("video-blur-layer");
-
-  if (btnToggle && bar) {
-    btnToggle.addEventListener("click", () => {
-      const isHidden = bar.classList.contains("hidden");
-      bar.classList.toggle("hidden", !isHidden);
-      btnToggle.classList.toggle("active", isHidden);
-      if (isHidden) {
-        renderBlurRegionsList();
-      } else {
-        setBlurDrawMode(false);
-      }
-    });
-  }
-
-  if (btnClose && bar) {
-    btnClose.addEventListener("click", () => {
-      bar.classList.add("hidden");
-      if (btnToggle) btnToggle.classList.remove("active");
-      setBlurDrawMode(false);
-    });
-  }
-
-  if (btnDraw) {
-    btnDraw.addEventListener("click", () => {
-      setBlurDrawMode(!isBlurDrawMode);
-    });
-  }
-
-  if (btnSuggest) {
-    btnSuggest.addEventListener("click", handleAutoSuggestBlurs);
-  }
-
-  if (btnSave) {
-    btnSave.addEventListener("click", handleSaveBlurRegions);
-  }
-
-  if (btnDelete) {
-    btnDelete.addEventListener("click", handleDeleteSelectedBlur);
-  }
-
-  if (btnSetIn) {
-    btnSetIn.addEventListener("click", () => {
-      const curSec = (videoPlayer?.currentTime || 0).toFixed(1);
-      const inInput = document.getElementById("blur-start-input");
-      if (inInput) {
-        inInput.value = curSec;
-        updateSelectedBlurFromForm();
-      }
-    });
-  }
-
-  if (btnSetOut) {
-    btnSetOut.addEventListener("click", () => {
-      const curSec = (videoPlayer?.currentTime || 0).toFixed(1);
-      const outInput = document.getElementById("blur-end-input");
-      if (outInput) {
-        outInput.value = curSec;
-        updateSelectedBlurFromForm();
-      }
-    });
-  }
-
-  ["blur-name-input", "blur-style-select", "blur-radius-input", "blur-start-input", "blur-end-input", "blur-label-input"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener("input", updateSelectedBlurFromForm);
-      el.addEventListener("change", updateSelectedBlurFromForm);
-    }
-  });
-
-  if (blurLayer) {
-    blurLayer.addEventListener("mousedown", handleBlurMouseDown);
-    window.addEventListener("mousemove", handleBlurMouseMove);
-    window.addEventListener("mouseup", handleBlurMouseUp);
-  }
-
-  // Sensitive Detect Modal wiring
-  const btnCloseModal = document.getElementById("btn-close-sensitive-detect-modal");
-  const btnCancelModal = document.getElementById("btn-cancel-sensitive-detect");
-  const btnApplyModal = document.getElementById("btn-apply-sensitive-detect");
-  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
-  const modalOverlay = document.getElementById("modal-sensitive-detect-overlay");
-
-  if (btnCloseModal && modalOverlay) {
-    btnCloseModal.addEventListener("click", () => modalOverlay.classList.add("hidden"));
-  }
-  if (btnCancelModal && modalOverlay) {
-    btnCancelModal.addEventListener("click", () => modalOverlay.classList.add("hidden"));
-  }
-  if (btnApplyModal) {
-    btnApplyModal.addEventListener("click", handleApplySensitiveBlurs);
-  }
-  if (chkSelectAll) {
-    chkSelectAll.addEventListener("change", () => {
-      const isChecked = chkSelectAll.checked;
-      document.querySelectorAll(".sensitive-detect-chk").forEach((c) => {
-        c.checked = isChecked;
-        const card = c.closest(".sensitive-detect-item-card");
-        if (card) card.classList.toggle("is-selected", isChecked);
-      });
-      updateSelectAllState();
-    });
-  }
-}
-
-function setBlurDrawMode(active) {
-  isBlurDrawMode = active;
-  const btn = document.getElementById("btn-blur-draw-toggle");
-  const layer = document.getElementById("video-blur-layer");
-  if (btn) btn.classList.toggle("active", active);
-  if (layer) layer.classList.toggle("drawing-active", active);
-}
-
-function getVideoRenderBox() {
-  if (!videoPlayer) return null;
-  const rect = videoPlayer.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-
-  const vw = videoPlayer.videoWidth || 1920;
-  const vh = videoPlayer.videoHeight || 1080;
-  const videoAspect = vw / vh;
-  const containerAspect = rect.width / rect.height;
-
-  let renderW = rect.width;
-  let renderH = rect.height;
-  let offsetX = 0;
-  let offsetY = 0;
-
-  if (containerAspect > videoAspect) {
-    renderW = rect.height * videoAspect;
-    offsetX = (rect.width - renderW) / 2;
-  } else {
-    renderH = rect.width / videoAspect;
-    offsetY = (rect.height - renderH) / 2;
-  }
-
-  return { rect, renderW, renderH, offsetX, offsetY, vw, vh };
-}
-
-function handleBlurMouseDown(e) {
-  if (!isBlurDrawMode || !videoPlayer) return;
-  e.preventDefault();
-  const box = getVideoRenderBox();
-  if (!box) return;
-
-  const mouseX = e.clientX - box.rect.left;
-  const mouseY = e.clientY - box.rect.top;
-
-  if (
-    mouseX < box.offsetX ||
-    mouseX > box.offsetX + box.renderW ||
-    mouseY < box.offsetY ||
-    mouseY > box.offsetY + box.renderH
-  ) {
-    return;
-  }
-
-  isBlurMouseDown = true;
-  blurDrawStart = { x: mouseX, y: mouseY };
-
-  const drawBox = document.getElementById("video-blur-draw-box");
-  if (drawBox) {
-    drawBox.style.left = `${mouseX}px`;
-    drawBox.style.top = `${mouseY}px`;
-    drawBox.style.width = "0px";
-    drawBox.style.height = "0px";
-    drawBox.classList.remove("hidden");
-  }
-}
-
-function handleBlurMouseMove(e) {
-  if (!isBlurMouseDown || !blurDrawStart || !videoPlayer) return;
-  const box = getVideoRenderBox();
-  if (!box) return;
-
-  const mouseX = Math.max(box.offsetX, Math.min(box.offsetX + box.renderW, e.clientX - box.rect.left));
-  const mouseY = Math.max(box.offsetY, Math.min(box.offsetY + box.renderH, e.clientY - box.rect.top));
-
-  const left = Math.min(blurDrawStart.x, mouseX);
-  const top = Math.min(blurDrawStart.y, mouseY);
-  const width = Math.abs(mouseX - blurDrawStart.x);
-  const height = Math.abs(mouseY - blurDrawStart.y);
-
-  const drawBox = document.getElementById("video-blur-draw-box");
-  if (drawBox) {
-    drawBox.style.left = `${left}px`;
-    drawBox.style.top = `${top}px`;
-    drawBox.style.width = `${width}px`;
-    drawBox.style.height = `${height}px`;
-  }
-}
-
-function handleBlurMouseUp(e) {
-  if (!isBlurMouseDown || !blurDrawStart) return;
-  isBlurMouseDown = false;
-  const drawBox = document.getElementById("video-blur-draw-box");
-  if (drawBox) drawBox.classList.add("hidden");
-
-  const box = getVideoRenderBox();
-  if (!box) return;
-
-  const mouseX = Math.max(box.offsetX, Math.min(box.offsetX + box.renderW, e.clientX - box.rect.left));
-  const mouseY = Math.max(box.offsetY, Math.min(box.offsetY + box.renderH, e.clientY - box.rect.top));
-
-  const domLeft = Math.min(blurDrawStart.x, mouseX) - box.offsetX;
-  const domTop = Math.min(blurDrawStart.y, mouseY) - box.offsetY;
-  const domW = Math.abs(mouseX - blurDrawStart.x);
-  const domH = Math.abs(mouseY - blurDrawStart.y);
-
-  if (domW < 8 || domH < 8) {
-    blurDrawStart = null;
-    return;
-  }
-
-  const details = scenarioDetailsCache[selectedScenario];
-  const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
-  const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
-
-  const scaleX = nativeVw / box.renderW;
-  const scaleY = nativeVh / box.renderH;
-
-  const actualX = Math.round(domLeft * scaleX);
-  const actualY = Math.round(domTop * scaleY);
-  const actualW = Math.round(domW * scaleX);
-  const actualH = Math.round(domH * scaleY);
-
-  const curSec = videoPlayer.currentTime || 0;
-  const newRegion = {
-    id: `blur-${Date.now().toString(36)}`,
-    name: `블러 영역 ${currentBlurRegions.length + 1}`,
-    x: actualX,
-    y: actualY,
-    width: actualW,
-    height: actualH,
-    startMs: Math.round(Math.max(0, curSec - 0.5) * 1000),
-    endMs: Math.round((curSec + 4.0) * 1000),
-    blurRadius: 16,
-    style: "blur",
-    label: "",
-  };
-
-  currentBlurRegions.push(newRegion);
-  selectedBlurId = newRegion.id;
-  setBlurDrawMode(false);
-  renderBlurRegionsList();
-  populateBlurForm(newRegion);
-  updateLiveVideoBlurOverlay();
-  blurDrawStart = null;
-}
-
-function loadBlurRegionsForScenario(slug, existingBlurs = null) {
-  if (Array.isArray(existingBlurs)) {
-    currentBlurRegions = existingBlurs.slice();
-    selectedBlurId = currentBlurRegions[0]?.id || null;
-    renderBlurRegionsList();
-    if (selectedBlurId) {
-      populateBlurForm(currentBlurRegions[0]);
-    } else {
-      const form = document.getElementById("blur-region-form");
-      if (form) form.classList.add("hidden");
-    }
-    updateLiveVideoBlurOverlay();
-  } else {
-    fetch(`/api/scenarios/${slug}/blurs`)
-      .then((r) => r.json())
-      .then((data) => {
-        currentBlurRegions = data.blurRegions || [];
-        selectedBlurId = currentBlurRegions[0]?.id || null;
-        renderBlurRegionsList();
-        if (selectedBlurId) {
-          populateBlurForm(currentBlurRegions[0]);
-        } else {
-          const form = document.getElementById("blur-region-form");
-          if (form) form.classList.add("hidden");
-        }
-        updateLiveVideoBlurOverlay();
-      })
-      .catch(() => {
-        currentBlurRegions = [];
-        renderBlurRegionsList();
-      });
-  }
-}
-
-function renderBlurRegionsList() {
-  const listEl = document.getElementById("blur-regions-list");
-  if (!listEl) return;
-  listEl.innerHTML = "";
-
-  if (currentBlurRegions.length === 0) {
-    listEl.innerHTML = `<span class="blur-empty-hint">등록된 블러 영역이 없습니다. [✏️ 화면 드래그로 영역 추가]를 누르거나 [💡 민감필드 자동감지]를 클릭하세요.</span>`;
-    const form = document.getElementById("blur-region-form");
-    if (form) form.classList.add("hidden");
-    return;
-  }
-
-  currentBlurRegions.forEach((r, idx) => {
-    const card = document.createElement("div");
-    card.className = `blur-region-card ${r.id === selectedBlurId ? "selected" : ""}`;
-    const startSec = r.startMs != null && r.startMs > 0 ? (r.startMs / 1000).toFixed(1) + "s" : "처음";
-    const endSec = r.endMs != null && r.endMs > 0 ? (r.endMs / 1000).toFixed(1) + "s" : "끝";
-    const styleLabel =
-      r.style === "blackout"
-        ? "암전"
-        : r.style === "frosted"
-        ? "유리"
-        : r.style === "pixelate"
-        ? "모자이크"
-        : "블러";
-
-    card.innerHTML = `
-      <span>🛡️ ${r.name || `영역 ${idx + 1}`}</span>
-      <span class="badge-style">${styleLabel}</span>
-      <span style="font-family: var(--font-mono); color: var(--text-3); font-size: 10px;">${startSec}~${endSec}</span>
-      <span class="btn-card-del" title="삭제">&times;</span>
-    `;
-
-    card.querySelector(".btn-card-del").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      currentBlurRegions = currentBlurRegions.filter((item) => item.id !== r.id);
-      if (selectedBlurId === r.id) {
-        selectedBlurId = currentBlurRegions[0]?.id || null;
-      }
-      renderBlurRegionsList();
-      if (selectedBlurId) {
-        const next = currentBlurRegions.find((item) => item.id === selectedBlurId);
-        if (next) populateBlurForm(next);
-      } else {
-        const form = document.getElementById("blur-region-form");
-        if (form) form.classList.add("hidden");
-      }
-      updateLiveVideoBlurOverlay();
-    });
-
-    card.addEventListener("click", () => {
-      selectBlurRegion(r.id);
-    });
-
-    listEl.appendChild(card);
-  });
-}
-
-function selectBlurRegion(id) {
-  selectedBlurId = id;
-  const region = currentBlurRegions.find((r) => r.id === id);
-  if (!region) return;
-
-  renderBlurRegionsList();
-  populateBlurForm(region);
-
-  if (region.startMs != null && region.startMs > 0 && videoPlayer) {
-    videoPlayer.currentTime = region.startMs / 1000;
-  }
-  updateLiveVideoBlurOverlay();
-}
-
-function populateBlurForm(region) {
-  const form = document.getElementById("blur-region-form");
-  if (!form) return;
-  form.classList.remove("hidden");
-
-  const nameInput = document.getElementById("blur-name-input");
-  const styleSelect = document.getElementById("blur-style-select");
-  const radiusInput = document.getElementById("blur-radius-input");
-  const startInput = document.getElementById("blur-start-input");
-  const endInput = document.getElementById("blur-end-input");
-  const labelInput = document.getElementById("blur-label-input");
-
-  if (nameInput) nameInput.value = region.name || "";
-  if (styleSelect) styleSelect.value = region.style || "blur";
-  if (radiusInput) radiusInput.value = region.blurRadius || 16;
-  if (startInput) startInput.value = region.startMs != null && region.startMs > 0 ? (region.startMs / 1000).toFixed(1) : "";
-  if (endInput) endInput.value = region.endMs != null && region.endMs > 0 ? (region.endMs / 1000).toFixed(1) : "";
-  if (labelInput) labelInput.value = region.label || "";
-}
-
-function updateSelectedBlurFromForm() {
-  if (!selectedBlurId) return;
-  const region = currentBlurRegions.find((r) => r.id === selectedBlurId);
-  if (!region) return;
-
-  const nameInput = document.getElementById("blur-name-input");
-  const styleSelect = document.getElementById("blur-style-select");
-  const radiusInput = document.getElementById("blur-radius-input");
-  const startInput = document.getElementById("blur-start-input");
-  const endInput = document.getElementById("blur-end-input");
-  const labelInput = document.getElementById("blur-label-input");
-
-  if (nameInput) region.name = nameInput.value.trim() || "블러 영역";
-  if (styleSelect) region.style = styleSelect.value;
-  if (radiusInput) region.blurRadius = Math.max(4, parseInt(radiusInput.value, 10) || 16);
-  if (startInput) {
-    const val = parseFloat(startInput.value);
-    region.startMs = isNaN(val) ? undefined : Math.round(val * 1000);
-  }
-  if (endInput) {
-    const val = parseFloat(endInput.value);
-    region.endMs = isNaN(val) ? undefined : Math.round(val * 1000);
-  }
-  if (labelInput) region.label = labelInput.value.trim();
-
-  renderBlurRegionsList();
-  updateLiveVideoBlurOverlay();
-}
-
-function handleDeleteSelectedBlur() {
-  if (!selectedBlurId) return;
-  currentBlurRegions = currentBlurRegions.filter((r) => r.id !== selectedBlurId);
-  selectedBlurId = currentBlurRegions[0]?.id || null;
-  renderBlurRegionsList();
-  if (selectedBlurId) {
-    const next = currentBlurRegions.find((r) => r.id === selectedBlurId);
-    if (next) populateBlurForm(next);
-  } else {
-    const form = document.getElementById("blur-region-form");
-    if (form) form.classList.add("hidden");
-  }
-  updateLiveVideoBlurOverlay();
-}
-
-let pendingSensitiveSuggestions = [];
-
-function openSensitiveDetectModal(suggestions) {
-  pendingSensitiveSuggestions = suggestions;
-  const overlay = document.getElementById("modal-sensitive-detect-overlay");
-  const listWrap = document.getElementById("sensitive-detect-list-wrap");
-  const countBadge = document.getElementById("sensitive-detect-count-badge");
-  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
-
-  if (!overlay || !listWrap) return;
-
-  if (chkSelectAll) chkSelectAll.checked = true;
-  if (countBadge) countBadge.textContent = `감지 항목: ${suggestions.length}개`;
-
-  listWrap.innerHTML = suggestions
-    .map((s, idx) => {
-      const startSec = s.startMs / 1000;
-      const endSec = s.endMs / 1000;
-      const durSec = ((s.endMs - s.startMs) / 1000).toFixed(1);
-      const isPwd = /비밀번호|pwd|pass/i.test(s.reason || s.name);
-      const badgeCls = isPwd ? "badge-password" : "badge-ssn";
-      const badgeText = s.reason || (isPwd ? "비밀번호" : "민감정보");
-      const modalTag = s.inModal ? '<span style="color:var(--text-muted); font-size:11px;">[팝업/모달]</span>' : "";
-
-      return `
-        <div class="sensitive-detect-item-card is-selected" data-index="${idx}">
-          <input type="checkbox" class="sensitive-detect-chk" data-index="${idx}" checked />
-          <div class="sensitive-item-info">
-            <div class="sensitive-item-top">
-              <span class="sensitive-item-name" title="${escapeHtmlAttr(s.name)}">${escapeHtmlAttr(s.name)}</span>
-              <span class="sensitive-reason-badge ${badgeCls}">${badgeText}</span>
-              ${modalTag}
-            </div>
-            <div class="sensitive-item-bottom">
-              <span class="sensitive-item-time" title="감지된 영상 노출 구간">⏱️ ${formatTimecode(startSec)} ~ ${formatTimecode(endSec)} (${durSec}초간)</span>
-              <span class="sensitive-item-pos" title="화면 상 좌표">📍 (${s.x}, ${s.y}) · ${s.width}×${s.height}px</span>
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  listWrap.querySelectorAll(".sensitive-detect-item-card").forEach((card) => {
-    const idx = parseInt(card.getAttribute("data-index"), 10);
-    const chk = card.querySelector(".sensitive-detect-chk");
-    const item = suggestions[idx];
-
-    card.addEventListener("click", (e) => {
-      if (e.target !== chk) {
-        chk.checked = !chk.checked;
-      }
-      card.classList.toggle("is-selected", chk.checked);
-      updateSelectAllState();
-    });
-
-    chk.addEventListener("change", () => {
-      card.classList.toggle("is-selected", chk.checked);
-      updateSelectAllState();
-    });
-
-    card.addEventListener("mouseenter", () => {
-      if (videoPlayer && item && Number.isFinite(item.startMs)) {
-        videoPlayer.currentTime = Math.max(0, item.startMs / 1000);
-      }
-    });
-  });
-
-  overlay.classList.remove("hidden");
-}
-
-function updateSelectAllState() {
-  const chkSelectAll = document.getElementById("chk-sensitive-select-all");
-  const chks = Array.from(document.querySelectorAll(".sensitive-detect-chk"));
-  if (chkSelectAll && chks.length > 0) {
-    const checkedCount = chks.filter((c) => c.checked).length;
-    chkSelectAll.checked = checkedCount === chks.length;
-    chkSelectAll.indeterminate = checkedCount > 0 && checkedCount < chks.length;
-    const countBadge = document.getElementById("sensitive-detect-count-badge");
-    if (countBadge) {
-      countBadge.textContent = `선택: ${checkedCount} / ${chks.length}개`;
-    }
-  }
-}
-
-function handleApplySensitiveBlurs() {
-  const chks = Array.from(document.querySelectorAll(".sensitive-detect-chk"));
-  const selectedIndices = chks.filter((c) => c.checked).map((c) => parseInt(c.getAttribute("data-index"), 10));
-
-  if (selectedIndices.length === 0) {
-    showFluentDialog("블러를 적용할 항목을 하나 이상 선택해주세요.", { title: "선택 필요" });
-    return;
-  }
-
-  let appliedCount = 0;
-  selectedIndices.forEach((idx) => {
-    const s = pendingSensitiveSuggestions[idx];
-    if (!s) return;
-    const exists = currentBlurRegions.some(
-      (r) => Math.hypot(r.x - s.x, r.y - s.y) < 30 && Math.abs(r.startMs - s.startMs) < 1500
-    );
-    if (!exists) {
-      currentBlurRegions.push({
-        id: `blur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: s.name || "민감 정보 마스킹",
-        x: s.x,
-        y: s.y,
-        width: s.width,
-        height: s.height,
-        startMs: s.startMs,
-        endMs: s.endMs,
-        blurRadius: 16,
-        style: "blur",
-        label: s.reason ? `PROTECTED (${s.reason})` : "PROTECTED",
-      });
-      appliedCount++;
-    }
-  });
-
-  const overlay = document.getElementById("modal-sensitive-detect-overlay");
-  if (overlay) overlay.classList.add("hidden");
-
-  renderBlurRegionsList();
-  if (currentBlurRegions.length > 0) {
-    selectedBlurId = currentBlurRegions[currentBlurRegions.length - 1].id;
-    populateBlurForm(currentBlurRegions[currentBlurRegions.length - 1]);
-  }
-  updateLiveVideoBlurOverlay();
-
-  showFluentDialog(
-    `${appliedCount}개의 민감 정보 영역이 블러로 등록되었습니다.\n확인 후 [💾 블러 저장]을 누르면 영상에 영구 반영됩니다.`,
-    { title: "블러 영역 등록 완료" }
-  );
-}
-
-async function handleAutoSuggestBlurs() {
-  if (!selectedScenario) return;
-  const btn = document.getElementById("btn-blur-auto-suggest");
-  const origText = btn ? btn.textContent : "";
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "탐색 중...";
-  }
-  try {
-    const res = await fetch(`/api/scenarios/${selectedScenario}/blurs/suggest`);
-    const data = await res.json();
-    const suggestions = data.suggestions || [];
-    if (suggestions.length === 0) {
-      showFluentDialog(
-        "시나리오 내에서 비밀번호나 개인정보 등 민감 입력 필드가 감지되지 않았습니다.\n[✏️ 화면 드래그로 영역 추가]를 사용하여 원하는 영역을 직접 지정하세요.",
-        { title: "민감 필드 자동 감지" }
-      );
-      return;
-    }
-
-    openSensitiveDetectModal(suggestions);
-  } catch (err) {
-    showFluentDialog(`민감 필드 탐색 중 오류: ${err.message}`, { title: "오류" });
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
-  }
-}
-
-async function handleSaveBlurRegions() {
-  if (!selectedScenario) return;
-  const btn = document.getElementById("btn-save-blurs");
-  const origText = btn ? btn.textContent : "";
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "저장 중...";
-  }
-  try {
-    const res = await fetch(`/api/scenarios/${selectedScenario}/blurs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blurRegions: currentBlurRegions }),
-    });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || "블러 저장 실패");
-    }
-    if (scenarioDetailsCache[selectedScenario]?.editPlan) {
-      scenarioDetailsCache[selectedScenario].editPlan.blurRegions = currentBlurRegions;
-    }
-    showFluentDialog(
-      "블러 마스킹 설정이 성공적으로 저장되었습니다.\n영상 렌더링 시 자동으로 반영됩니다.",
-      { title: "블러 저장 완료" }
-    );
-  } catch (err) {
-    showFluentDialog(`블러 저장 중 오류가 발생했습니다: ${err.message}`, { title: "오류" });
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
-  }
-}
-
-function updateLiveVideoBlurOverlay(rawCurSec = null, compCurMs = null) {
-  const layer = document.getElementById("video-blur-layer");
-  if (!layer || !videoPlayer) return;
-
-  const box = getVideoRenderBox();
-  if (!box || currentBlurRegions.length === 0) {
-    Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
-    return;
-  }
-
-  const details = scenarioDetailsCache[selectedScenario];
-  const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
-  const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
-  const curTimeMs = (rawCurSec !== null ? rawCurSec : videoPlayer.currentTime || 0) * 1000;
-
-  const scaleX = box.renderW / nativeVw;
-  const scaleY = box.renderH / nativeVh;
-
-  Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
-
-  currentBlurRegions.forEach((r) => {
-    const hasStart = r.startMs != null && r.startMs > 0;
-    const hasEnd = r.endMs != null && r.endMs > 0;
-
-    if (hasStart && curTimeMs < r.startMs) return;
-    if (hasEnd && curTimeMs > r.endMs) return;
-
-    const domLeft = box.offsetX + r.x * scaleX;
-    const domTop = box.offsetY + r.y * scaleY;
-    const domW = r.width * scaleX;
-    const domH = r.height * scaleY;
-
-    const boxEl = document.createElement("div");
-    boxEl.className = `video-blur-preview-box ${selectedBlurId === r.id ? "selected" : ""}`;
-    boxEl.style.left = `${Math.round(domLeft)}px`;
-    boxEl.style.top = `${Math.round(domTop)}px`;
-    boxEl.style.width = `${Math.round(domW)}px`;
-    boxEl.style.height = `${Math.round(domH)}px`;
-
-    const radius = r.blurRadius || 16;
-    if (r.style === "blackout") {
-      boxEl.style.background = "rgba(18, 20, 24, 0.94)";
-      boxEl.style.backdropFilter = `blur(${Math.min(8, radius)}px)`;
-      boxEl.style.webkitBackdropFilter = `blur(${Math.min(8, radius)}px)`;
-      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.2)";
-    } else if (r.style === "frosted") {
-      boxEl.style.backdropFilter = `blur(${radius + 4}px) saturate(180%)`;
-      boxEl.style.webkitBackdropFilter = `blur(${radius + 4}px) saturate(180%)`;
-      boxEl.style.background = "rgba(255, 255, 255, 0.38)";
-      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.5)";
-    } else if (r.style === "pixelate") {
-      boxEl.style.backdropFilter = `blur(${radius * 1.5}px) contrast(140%)`;
-      boxEl.style.webkitBackdropFilter = `blur(${radius * 1.5}px) contrast(140%)`;
-      boxEl.style.background = "rgba(240, 240, 248, 0.45)";
-      boxEl.style.backgroundImage = "radial-gradient(rgba(0, 0, 0, 0.22) 1.5px, transparent 0)";
-      boxEl.style.backgroundSize = "6px 6px";
-      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.35)";
-    } else {
-      boxEl.style.backdropFilter = `blur(${radius}px)`;
-      boxEl.style.webkitBackdropFilter = `blur(${radius}px)`;
-      boxEl.style.background = "rgba(255, 255, 255, 0.22)";
-      boxEl.style.border = "1px solid rgba(255, 255, 255, 0.3)";
-    }
-
-    if (r.label) {
-      const lbl = document.createElement("span");
-      lbl.textContent = r.label;
-      lbl.style.cssText =
-        "font-size: 10px; font-weight: bold; color: #222; background: rgba(255,255,255,0.7); padding: 1px 4px; border-radius: 3px; position: absolute; top: 2px; left: 2px;";
-      boxEl.appendChild(lbl);
-    }
-
-    boxEl.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      selectBlurRegion(r.id);
-    });
-
-    layer.appendChild(boxEl);
-  });
-}

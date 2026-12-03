@@ -34,6 +34,7 @@ export const NarrationTrack: React.FC<NarrationTrackProps> = ({ editPlan }) => {
   if (showSubtitles) {
     for (let idx = 0; idx < narration.cues.length; idx++) {
       const cue = narration.cues[idx];
+      if (!cue.text || !cue.text.trim()) continue;
       if (compTimeMs >= cue.startMs && compTimeMs <= cue.endMs) {
         activeCue = cue;
         const intoMs = compTimeMs - cue.startMs;
@@ -65,7 +66,7 @@ export const NarrationTrack: React.FC<NarrationTrackProps> = ({ editPlan }) => {
           );
         })}
 
-      {showSubtitles && activeCue && subtitleOpacity > 0.02 && (
+      {showSubtitles && activeCue && activeCue.text && activeCue.text.trim().length > 0 && subtitleOpacity > 0.02 && (
         <div
           style={{
             position: "absolute",

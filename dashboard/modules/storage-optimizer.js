@@ -1,0 +1,148 @@
+// Disk Storage Optimizer Drawer Controller
+import { formatBytesToMbOrGb } from "./dialogs.js";
+
+let latestStorageStats = null;
+
+export function updateSelectedStorageReclaimUI() {
+  if (!latestStorageStats) return;
+  const r = latestStorageStats.reclaimable || {};
+  const chkHardlinks = document.getElementById("chk-storage-hardlinks");
+  const chkTemp = document.getElementById("chk-storage-temp");
+  const chkOrphan = document.getElementById("chk-storage-orphan");
+  const chkUndo = document.getElementById("chk-storage-undo");
+  const badgeEl = document.getElementById("storage-reclaim-badge");
+  const execBtn = document.getElementById("btn-execute-storage-cleanup");
+
+  let selectedBytes = 0;
+  if (!chkHardlinks || chkHardlinks.checked) {
+    selectedBytes += Number(r.deduplicateHardlinks?.bytes || 0);
+  }
+  if (!chkTemp || chkTemp.checked) {
+    selectedBytes += Number(r.tempCacheFiles?.bytes || 0);
+  }
+  if (!chkOrphan || chkOrphan.checked) {
+    selectedBytes += Number(r.orphanOutputs?.bytes || 0);
+  }
+  if (chkUndo && chkUndo.checked) {
+    selectedBytes += Number(r.undoBackups?.bytes || 0);
+  }
+
+  if (badgeEl) {
+    badgeEl.textContent =
+      selectedBytes > 100 * 1024 ? `약 ${formatBytesToMbOrGb(selectedBytes)} 절감 가능` : "✨ 최적화 완료됨";
+  }
+  if (execBtn) {
+    execBtn.disabled = selectedBytes <= 0;
+  }
+}
+
+export async function loadStorageStats() {
+  const summaryEl = document.getElementById("storage-stats-summary");
+  const badgeEl = document.getElementById("storage-reclaim-badge");
+  try {
+    if (badgeEl) badgeEl.textContent = "분석 중...";
+    const res = await fetch("/api/storage/stats");
+    if (!res.ok) throw new Error("용량 조회 실패");
+    const data = await res.json();
+    const stats = data.stats;
+    if (!stats) return;
+    latestStorageStats = stats;
+
+    const r = stats.reclaimable || {};
+    const hlSizeEl = document.getElementById("storage-size-hardlinks");
+    const tmpSizeEl = document.getElementById("storage-size-temp");
+    const orpSizeEl = document.getElementById("storage-size-orphan");
+    const undoSizeEl = document.getElementById("storage-size-undo");
+    const toggleBtn = document.getElementById("btn-toggle-storage-drawer");
+
+    if (hlSizeEl) {
+      hlSizeEl.textContent = `${formatBytesToMbOrGb(r.deduplicateHardlinks?.bytes || 0)} (${r.deduplicateHardlinks?.count || 0}개)`;
+    }
+    if (tmpSizeEl) {
+      tmpSizeEl.textContent = `${formatBytesToMbOrGb(r.tempCacheFiles?.bytes || 0)} (${r.tempCacheFiles?.count || 0}개)`;
+    }
+    if (orpSizeEl) {
+      orpSizeEl.textContent = `${formatBytesToMbOrGb(r.orphanOutputs?.bytes || 0)} (${r.orphanOutputs?.count || 0}개)`;
+    }
+    if (undoSizeEl) {
+      undoSizeEl.textContent = `${formatBytesToMbOrGb(r.undoBackups?.bytes || 0)} (${r.undoBackups?.count || 0}개)`;
+    }
+
+    if (summaryEl) {
+      const savedText =
+        stats.hardlinkSavedBytes > 1024 * 1024
+          ? ` · 🔗 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
+          : "";
+      summaryEl.innerHTML = `실제 디스크 점유: <strong>${formatBytesToMbOrGb(stats.physicalTotalBytes)}</strong> <span style="opacity:0.8">(논리 합계: ${formatBytesToMbOrGb(stats.logicalTotalBytes)})</span>${savedText}`;
+    }
+
+    if (toggleBtn) {
+      const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
+      toggleBtn.textContent = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `🧹 용량 (-${safeReclaimMb}MB)` : "🧹 용량";
+    }
+
+    updateSelectedStorageReclaimUI();
+  } catch (err) {
+    if (summaryEl) {
+      summaryEl.textContent = `용량 분석 실패: ${err.message}`;
+    }
+  }
+}
+
+export function toggleStorageDrawer(forceOpen = null) {
+  const drawer = document.getElementById("storage-optimizer-drawer");
+  const btn = document.getElementById("btn-toggle-storage-drawer");
+  if (!drawer) return;
+  const shouldOpen = forceOpen !== null ? Boolean(forceOpen) : drawer.classList.contains("hidden");
+  drawer.classList.toggle("hidden", !shouldOpen);
+  if (btn) btn.classList.toggle("active", shouldOpen);
+  if (shouldOpen) {
+    loadStorageStats();
+  }
+}
+
+export async function handleExecuteStorageCleanup() {
+  const execBtn = document.getElementById("btn-execute-storage-cleanup");
+  const resultEl = document.getElementById("storage-cleanup-result");
+  const chkHardlinks = document.getElementById("chk-storage-hardlinks");
+  const chkTemp = document.getElementById("chk-storage-temp");
+  const chkOrphan = document.getElementById("chk-storage-orphan");
+  const chkUndo = document.getElementById("chk-storage-undo");
+
+  const origHtml = execBtn ? execBtn.innerHTML : "";
+  try {
+    if (execBtn) {
+      execBtn.disabled = true;
+      execBtn.innerHTML = `<span class="spinner" style="width:12px;height:12px;border-width:2px"></span> 최적화 진행 중...`;
+    }
+    if (resultEl) resultEl.classList.add("hidden");
+
+    const res = await fetch("/api/storage/cleanup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deduplicateHardlinks: chkHardlinks ? chkHardlinks.checked : true,
+        cleanTempFiles: chkTemp ? chkTemp.checked : true,
+        cleanOrphanOutputs: chkOrphan ? chkOrphan.checked : true,
+        cleanUndoBackups: chkUndo ? chkUndo.checked : false,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "디스크 용량 최적화 실패");
+
+    if (resultEl) {
+      const reclaimedStr = formatBytesToMbOrGb(data.reclaimedBytes || 0);
+      resultEl.innerHTML = `✅ <strong>최적화 완료!</strong> 물리 디스크 용량 <strong>${reclaimedStr}</strong> 절감 (🔗 하드링크 통합 ${data.hardlinkedCount || 0}건 · 🗑️ 임시/불필요 파일 정리 ${data.deletedCount || 0}건)`;
+      resultEl.classList.remove("hidden");
+    }
+
+    await loadStorageStats();
+  } catch (err) {
+    alert(`❌ 디스크 용량 최적화 오류: ${err.message}`);
+  } finally {
+    if (execBtn) {
+      execBtn.innerHTML = origHtml || "⚡ 선택한 항목 즉시 최적화";
+      updateSelectedStorageReclaimUI();
+    }
+  }
+}

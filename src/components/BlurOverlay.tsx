@@ -1,7 +1,13 @@
 import React from "react";
 import { useCurrentFrame } from "remotion";
 import type { BlurRegion, EditPlan } from "../types";
-import { videoTimeMsToCompTimeMs } from "./FrameMapper";
+import {
+  evaluateBlurRegionsAtFrame,
+  frameToVideoTime,
+  resolveBlurRectAtMs,
+} from "./FrameMapper";
+
+export { resolveBlurRectAtMs };
 
 interface BlurOverlayProps {
   blurRegions?: BlurRegion[];
@@ -23,6 +29,7 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
   const frame = useCurrentFrame();
   const fps = Math.max(1, editPlan.fps || 30);
   const compTimeMs = (frame / fps) * 1000;
+  const rawVideoTimeMs = frameToVideoTime(frame, editPlan) * 1000;
 
   // 1. 빠른 탈출: 블러 영역이 없으면 렌더링 생략 (오버헤드 0)
   if (!blurRegions || blurRegions.length === 0) {
@@ -41,7 +48,18 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
   const effectiveVw = viewportWidth && viewportWidth > 0 ? viewportWidth : 1920;
   const effectiveVh = viewportHeight && viewportHeight > 0 ? viewportHeight : 1080;
   const scaleX = windowWidth / effectiveVw;
-  const scaleY = windowHeight / effectiveVh;
+
+  // FrameMapper.evaluateBlurRegionsAtFrame 내부에서 videoTimeMsToCompTimeMs 로 영상-합성 타임라인을 동기화합니다.
+  const visibleBoxes = evaluateBlurRegionsAtFrame({
+    blurRegions,
+    editPlan,
+    compTimeMs,
+    rawVideoTimeMs,
+    viewportWidth: effectiveVw,
+    viewportHeight: effectiveVh,
+    windowWidth,
+    windowHeight,
+  });
 
   return (
     <div
@@ -55,42 +73,8 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
         zIndex: 5, // 비디오 위, 가상 마우스 커서(zIndex 10) 아래 배치
       }}
     >
-      {blurRegions.map((region, idx) => {
-        // 활성 시간 구간 체크 (비디오 시간 ms -> 합성 타임라인 compTimeMs 매핑)
-        const hasStart = region.startMs != null && region.startMs > 0;
-        const hasEnd = region.endMs != null && region.endMs > 0;
-
-        let compStartMs = 0;
-        let compEndMs = Infinity;
-
-        if (hasStart) {
-          compStartMs = videoTimeMsToCompTimeMs(region.startMs!, editPlan);
-        }
-        if (hasEnd) {
-          compEndMs = videoTimeMsToCompTimeMs(region.endMs!, editPlan);
-        }
-
-        // 시간 구간 외이면 미노출
-        if (compTimeMs < compStartMs || compTimeMs > compEndMs) {
-          return null;
-        }
-
-        // 페이드인/페이드아웃 부드러운 전환 (120ms 트랜지션)
-        let opacity = region.opacity != null ? Math.max(0, Math.min(1, region.opacity)) : 1.0;
-        const FADE_WINDOW_MS = 120;
-        if (hasStart && compTimeMs - compStartMs < FADE_WINDOW_MS) {
-          opacity *= (compTimeMs - compStartMs) / FADE_WINDOW_MS;
-        } else if (hasEnd && compEndMs - compTimeMs < FADE_WINDOW_MS) {
-          opacity *= (compEndMs - compTimeMs) / FADE_WINDOW_MS;
-        }
-
-        const left = Math.round(region.x * scaleX);
-        const top = Math.round(region.y * scaleY);
-        const width = Math.max(4, Math.round(region.width * scaleX));
-        const height = Math.max(4, Math.round(region.height * scaleY));
-        const radius = region.borderRadius != null ? region.borderRadius : 6;
-        const blurRadius = region.blurRadius != null ? Math.max(2, region.blurRadius) : 16;
-        const styleMode = region.style || "blur";
+      {visibleBoxes.map((box) => {
+        const { key, left, top, width, height, opacity, borderRadius: radius, blurRadius, styleMode, label } = box;
 
         // 스타일별 비주얼 속성 분기
         let filterStyle: React.CSSProperties = {
@@ -131,7 +115,7 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
 
         return (
           <div
-            key={region.id || `blur-${idx}`}
+            key={key}
             style={{
               position: "absolute",
               left,
@@ -148,7 +132,7 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
               ...filterStyle,
             }}
           >
-            {region.label && width >= 50 && height >= 20 && (
+            {label && width >= 50 && height >= 20 && (
               <span
                 style={{
                   fontSize: Math.max(9, Math.min(12, Math.round(11 * scaleX))),
@@ -165,7 +149,7 @@ export const BlurOverlay: React.FC<BlurOverlayProps> = ({
                   userSelect: "none",
                 }}
               >
-                {region.label}
+                {label}
               </span>
             )}
           </div>

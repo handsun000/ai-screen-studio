@@ -336,10 +336,19 @@ if narration_path.exists():
                 with open(narration_path, "w", encoding="utf-8") as nfw:
                     json.dump(narration_data, nfw, indent=2, ensure_ascii=False)
         edit_plan["narration"] = narration_data
+    except Exception as exc:
+        print(f"  [Warning] narration sync skipped for '{slug}': {exc}", file=sys.stderr)
+
+out_path = data_dir / "edit-plan.json"
+if out_path.exists():
+    try:
+        with open(out_path, encoding="utf-8") as ef:
+            prev_plan = json.load(ef)
+        if isinstance(prev_plan.get("blurRegions"), list) and prev_plan["blurRegions"]:
+            edit_plan["blurRegions"] = prev_plan["blurRegions"]
     except Exception:
         pass
 
-out_path = data_dir / "edit-plan.json"
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(edit_plan, f, indent=2, ensure_ascii=False)
 

@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { spawn, spawnSync, execSync } from "child_process";
+import { spawn, spawnSync, execSync, type ChildProcess } from "child_process";
 import { GoogleGenAI } from "@google/genai";
 import { getConfig, AiExecutionMode, AiCliProvider, AiApiProvider } from "./configManager";
 import { recordAiUsage } from "./aiUsageTracker";
@@ -471,11 +471,63 @@ export function cleanJsonResponse(raw: string): string {
   return trimmed;
 }
 
+function killProcessTree(child: ChildProcess): void {
+  const pid = child?.pid;
+  if (!pid) {
+    try {
+      child.kill();
+    } catch {}
+    return;
+  }
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      return;
+    } catch {}
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {}
+}
+
+/**
+ * Resolves a Windows npm .cmd/.bat shim to its underlying Node .js entry point so it can be
+ * spawned directly with shell: false (avoiding cmd.exe 8KB length limit & quoting corruption).
+ */
+function resolveCliLaunchSpec(
+  binaryPath: string,
+  args: string[]
+): { cmd: string; args: string[]; useShell: boolean; extraEnv?: Record<string, string> } {
+  const lower = binaryPath.toLowerCase();
+  if (process.platform === "win32" && (lower.endsWith(".cmd") || lower.endsWith(".bat"))) {
+    try {
+      const shimContent = fs.readFileSync(binaryPath, "utf-8");
+      const m = shimContent.match(/["']?(?:%~dp0|%dp0%)\\([^"'\r\n]+\.(?:m?js|cjs))["']?/i);
+      if (m && m[1]) {
+        const resolvedJs = path.resolve(path.dirname(binaryPath), m[1].replace(/\\/g, path.sep));
+        if (fs.existsSync(resolvedJs)) {
+          return {
+            cmd: process.execPath,
+            args: [resolvedJs, ...args],
+            useShell: false,
+            extraEnv: { ELECTRON_RUN_AS_NODE: "1" },
+          };
+        }
+      }
+    } catch {}
+    return { cmd: binaryPath, args, useShell: true };
+  }
+  return { cmd: binaryPath, args, useShell: false };
+}
+
 function buildCliPromptString(options: GenerateAiOptions): string {
   const parts: string[] = [];
+  const hasImages = Array.isArray(options.imagesBase64) && options.imagesBase64.length > 0;
 
   parts.push(
-    "[중요 실행 규칙: 파일 읽기/쓰기, 디렉터리 탐색, 터미널 명령 실행 등 어떠한 도구(Tool)도 절대 호출하지 마십시오. 오직 아래 주어진 텍스트 정보만 분석하여 즉시 텍스트로 답변하십시오.]"
+    hasImages
+      ? "[중요 실행 규칙: 파일 쓰기, 수정, 터미널 명령 실행 도구는 절대 호출하지 마십시오. 오직 아래 첨부된 임시 이미지 파일 경로만 read_file 또는 이미지 읽기 도구로 직접 확인하여 분석한 뒤 응답하십시오.]"
+      : "[중요 실행 규칙: 파일 읽기/쓰기, 디렉터리 탐색, 터미널 명령 실행 등 어떠한 도구(Tool)도 절대 호출하지 마십시오. 오직 아래 주어진 텍스트 정보만 분석하여 즉시 텍스트로 답변하십시오.]"
   );
 
   if (options.jsonMode) {
@@ -497,7 +549,8 @@ async function spawnAgyCli(
   binaryPath: string,
   model: string,
   fullPrompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  extraDirs: string[] = []
 ): Promise<{ text: string; usage?: any }> {
   const effectiveModel = model && model !== "default" ? model : "gemini-3.8-flash-low";
   const args = [
@@ -508,6 +561,7 @@ async function spawnAgyCli(
     "--output-format",
     "stream-json",
     "--disable-slash-commands",
+    ...extraDirs.flatMap((d) => ["--add-dir", d]),
     "-p=",
   ];
 
@@ -525,9 +579,7 @@ async function spawnAgyCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Antigravity CLI (agy) 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -623,21 +675,26 @@ async function spawnClaudeCli(
   binaryPath: string,
   model: string,
   fullPrompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  extraDirs: string[] = []
 ): Promise<{ text: string; usage?: any }> {
   const args: string[] = [];
   if (model && model !== "default" && !model.startsWith("gemini-")) {
     args.push("--model", model);
   }
+  for (const d of extraDirs) {
+    args.push("--add-dir", d);
+  }
   args.push("-p", "--output-format", "json");
 
-  const isCmd = binaryPath.toLowerCase().endsWith(".cmd") || binaryPath.toLowerCase().endsWith(".bat");
+  const launch = resolveCliLaunchSpec(binaryPath, args);
 
   return new Promise((resolve, reject) => {
-    const child = spawn(binaryPath, args, {
+    const child = spawn(launch.cmd, launch.args, {
       cwd: os.tmpdir(),
       windowsHide: true,
-      shell: isCmd,
+      shell: launch.useShell,
+      env: launch.extraEnv ? { ...process.env, ...launch.extraEnv } : process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -648,9 +705,7 @@ async function spawnClaudeCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Claude CLI 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -716,21 +771,26 @@ async function spawnGeminiCli(
   binaryPath: string,
   model: string,
   fullPrompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  extraDirs: string[] = []
 ): Promise<{ text: string; usage?: any }> {
   const args: string[] = [];
   if (model && model !== "default" && model.startsWith("gemini-")) {
     args.push("-m", model);
   }
+  if (extraDirs.length > 0) {
+    args.push("--include-directories", extraDirs.join(","));
+  }
   args.push("-p", " ", "-o", "json");
 
-  const isCmd = binaryPath.toLowerCase().endsWith(".cmd") || binaryPath.toLowerCase().endsWith(".bat");
+  const launch = resolveCliLaunchSpec(binaryPath, args);
 
   return new Promise((resolve, reject) => {
-    const child = spawn(binaryPath, args, {
+    const child = spawn(launch.cmd, launch.args, {
       cwd: os.tmpdir(),
       windowsHide: true,
-      shell: isCmd,
+      shell: launch.useShell,
+      env: launch.extraEnv ? { ...process.env, ...launch.extraEnv } : process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -741,9 +801,7 @@ async function spawnGeminiCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Gemini CLI 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -813,13 +871,14 @@ async function spawnCodexCli(
   }
   args.push("-");
 
-  const isCmd = binaryPath.toLowerCase().endsWith(".cmd") || binaryPath.toLowerCase().endsWith(".bat");
+  const launch = resolveCliLaunchSpec(binaryPath, args);
 
   return new Promise((resolve, reject) => {
-    const child = spawn(binaryPath, args, {
+    const child = spawn(launch.cmd, launch.args, {
       cwd: os.tmpdir(),
       windowsHide: true,
-      shell: isCmd,
+      shell: launch.useShell,
+      env: launch.extraEnv ? { ...process.env, ...launch.extraEnv } : process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -830,9 +889,7 @@ async function spawnCodexCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Codex CLI 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -905,9 +962,7 @@ async function spawnOllamaCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Ollama CLI 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -970,13 +1025,14 @@ async function spawnCopilotCli(
   }
   args.push("-p", fullPrompt);
 
-  const isCmd = binaryPath.toLowerCase().endsWith(".cmd") || binaryPath.toLowerCase().endsWith(".bat");
+  const launch = resolveCliLaunchSpec(binaryPath, args);
 
   return new Promise((resolve, reject) => {
-    const child = spawn(binaryPath, args, {
+    const child = spawn(launch.cmd, launch.args, {
       cwd: os.tmpdir(),
       windowsHide: true,
-      shell: isCmd,
+      shell: launch.useShell,
+      env: launch.extraEnv ? { ...process.env, ...launch.extraEnv } : process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -987,9 +1043,7 @@ async function spawnCopilotCli(
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`Copilot CLI 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -1121,9 +1175,7 @@ async function spawnNaoncodeCli(
       if (finished) return;
       if (finishWithSuccess()) return;
       finished = true;
-      try {
-        child.kill();
-      } catch {}
+      killProcessTree(child);
       reject(new Error(`NAON CODE CLI (naoncode) 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
     }, timeoutMs);
 
@@ -1262,6 +1314,35 @@ async function spawnNaoncodeCli(
   });
 }
 
+function stageImagesForCli(imagesBase64?: Array<{ mimeType: string; data: string }>): {
+  tempDir: string | null;
+  imagePaths: string[];
+  cleanup: () => void;
+} {
+  if (!Array.isArray(imagesBase64) || imagesBase64.length === 0) {
+    return { tempDir: null, imagePaths: [], cleanup: () => {} };
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-cli-vision-"));
+  const imagePaths: string[] = [];
+  imagesBase64.forEach((img, idx) => {
+    const ext = String(img.mimeType || "").includes("jpeg") || String(img.mimeType || "").includes("jpg") ? "jpg" : "png";
+    const filePath = path.join(tempDir, `frame_${idx + 1}.${ext}`);
+    try {
+      fs.writeFileSync(filePath, Buffer.from(img.data, "base64"));
+      imagePaths.push(filePath);
+    } catch {}
+  });
+  return {
+    tempDir,
+    imagePaths,
+    cleanup: () => {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    },
+  };
+}
+
 export async function runCliPrompt(options: GenerateAiOptions): Promise<GenerateAiResult> {
   const config = getConfig();
   const available = detectAvailableClis();
@@ -1296,73 +1377,87 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
     );
   }
 
-  const fullPrompt = buildCliPromptString(options);
+  const staged = stageImagesForCli(options.imagesBase64);
+  const extraDirs = staged.tempDir ? [staged.tempDir] : [];
+  const imageInstruction =
+    staged.imagePaths.length > 0
+      ? `\n\n[Attached Visual Frame File(s) — MUST inspect visually using file/image tools]\n${staged.imagePaths
+          .map((p, idx) => `- Image #${idx + 1}: ${p}`)
+          .join("\n")}\n`
+      : "";
+  const fullPrompt = buildCliPromptString(options) + imageInstruction;
   let lastError: any = null;
 
-  for (const cliInfo of providerOrder) {
-    const rawModelForCli =
-      cliInfo.id === preferredProvider
-        ? preferredModel
-        : cliInfo.models[0]?.id || "default";
-    const modelForCli =
-      cliInfo.id === "naoncode"
-        ? !rawModelForCli ||
-          rawModelForCli === "default" ||
-          rawModelForCli.startsWith("gemini-3.8-") ||
-          rawModelForCli.startsWith("gemini-4-")
-          ? NAON_DEFAULT_MODEL_ID
-          : rawModelForCli
-        : rawModelForCli;
+  try {
+    for (const cliInfo of providerOrder) {
+      const rawModelForCli =
+        cliInfo.id === preferredProvider
+          ? preferredModel
+          : cliInfo.models[0]?.id || "default";
+      const modelForCli =
+        cliInfo.id === "naoncode"
+          ? !rawModelForCli ||
+            rawModelForCli === "default" ||
+            rawModelForCli.startsWith("gemini-3.8-") ||
+            rawModelForCli.startsWith("gemini-4-")
+            ? NAON_DEFAULT_MODEL_ID
+            : rawModelForCli
+          : rawModelForCli;
 
-    try {
-      console.log(
-        `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli})`
-      );
-      let res: { text: string; usage?: any };
-      if (cliInfo.id === "agy") {
-        res = await spawnAgyCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else if (cliInfo.id === "naoncode") {
-        res = await spawnNaoncodeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else if (cliInfo.id === "claude") {
-        res = await spawnClaudeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else if (cliInfo.id === "codex") {
-        res = await spawnCodexCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else if (cliInfo.id === "ollama") {
-        res = await spawnOllamaCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else if (cliInfo.id === "copilot") {
-        res = await spawnCopilotCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
-      } else {
-        res = await spawnGeminiCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+      try {
+        console.log(
+          `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli})${
+            staged.imagePaths.length > 0 ? ` · 이미지 ${staged.imagePaths.length}장 첨부` : ""
+          }`
+        );
+        let res: { text: string; usage?: any };
+        if (cliInfo.id === "agy") {
+          res = await spawnAgyCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+        } else if (cliInfo.id === "naoncode") {
+          res = await spawnNaoncodeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+        } else if (cliInfo.id === "claude") {
+          res = await spawnClaudeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+        } else if (cliInfo.id === "codex") {
+          res = await spawnCodexCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+        } else if (cliInfo.id === "ollama") {
+          res = await spawnOllamaCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+        } else if (cliInfo.id === "copilot") {
+          res = await spawnCopilotCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+        } else {
+          res = await spawnGeminiCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+        }
+
+        const finalText = options.jsonMode ? cleanJsonResponse(res.text) : res.text.trim();
+        if (!finalText) {
+          throw new Error(`${cliInfo.name} 응답이 비어있습니다.`);
+        }
+
+        const modelLabel = `[CLI] ${cliInfo.id}/${modelForCli}`;
+        recordAiUsage({
+          feature: options.feature,
+          model: modelLabel,
+          mode: "cli",
+          usageMetadata: res.usage,
+          slug: options.slug,
+          fallbackPromptChars: fullPrompt.length,
+          fallbackOutputChars: finalText.length,
+        });
+
+        return {
+          text: finalText,
+          modelUsed: modelLabel,
+          mode: "cli",
+          usageMetadata: res.usage,
+        };
+      } catch (err: any) {
+        lastError = err;
+        console.warn(
+          `  ⚠️ [AI CLI 폴백] ${cliInfo.name} 호출 실패: ${err.message || err}`
+        );
       }
-
-      const finalText = options.jsonMode ? cleanJsonResponse(res.text) : res.text.trim();
-      if (!finalText) {
-        throw new Error(`${cliInfo.name} 응답이 비어있습니다.`);
-      }
-
-      const modelLabel = `[CLI] ${cliInfo.id}/${modelForCli}`;
-      recordAiUsage({
-        feature: options.feature,
-        model: modelLabel,
-        mode: "cli",
-        usageMetadata: res.usage,
-        slug: options.slug,
-        fallbackPromptChars: fullPrompt.length,
-        fallbackOutputChars: finalText.length,
-      });
-
-      return {
-        text: finalText,
-        modelUsed: modelLabel,
-        mode: "cli",
-        usageMetadata: res.usage,
-      };
-    } catch (err: any) {
-      lastError = err;
-      console.warn(
-        `  ⚠️ [AI CLI 폴백] ${cliInfo.name} 호출 실패: ${err.message || err}`
-      );
     }
+  } finally {
+    staged.cleanup();
   }
 
   throw lastError || new Error("모든 AI CLI 호출이 실패했습니다.");

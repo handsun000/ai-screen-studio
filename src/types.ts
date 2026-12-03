@@ -1,7 +1,14 @@
 // -- Browse Plan (input to record script) --
 
+export interface ActionHealInfo {
+  type: "PATCH_SELECTOR" | "INSERT_BEFORE" | "REPLACE_STEPS" | "ASYNC_WAIT" | "WAIT_AND_RETRY";
+  reason?: string;
+  addedWaitMs?: number;
+  healedAt?: string;
+}
+
 export interface BrowsePlanAction {
-  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "type" | "upload" | "scrape" | "dragAndDrop";
+  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "type" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
   filePath?: string;
   force?: boolean;
   url?: string;
@@ -30,9 +37,11 @@ export interface BrowsePlanAction {
   // Eyedropper Direct DOM Capture Metadata
   recordedByEyedropper?: boolean;
   targetHtml?: string;
+  inputMode?: "type" | "paste";
   pressEnter?: boolean;
   editorParaIndex?: number;
   editorInsertNewline?: boolean;
+  healedInfo?: ActionHealInfo;
 }
 
 export interface CursorSettings {
@@ -83,7 +92,7 @@ export interface BoundingBox {
 
 export interface Moment {
   id: number;
-  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "drag" | "type" | "key" | "upload" | "scrape" | "dragAndDrop";
+  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "drag" | "type" | "key" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
   timestamp: number;
   url?: string;
   cursor?: CursorPosition;
@@ -97,6 +106,17 @@ export interface Moment {
   description: string;
 }
 
+export type BlurCategory = "credential" | "contact" | "person" | "avatar" | "content" | "custom";
+
+export interface BlurKeyframe {
+  ms: number;                  // Raw video timestamp in ms
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible?: boolean;           // false when scrolled outside viewport or temporarily hidden
+}
+
 export interface SensitiveElementCandidate {
   id: string;
   name: string;
@@ -107,8 +127,10 @@ export interface SensitiveElementCandidate {
   height: number;
   startMs: number;
   endMs: number;
+  category?: BlurCategory;
   reason?: string;
   inModal?: boolean;
+  keyframes?: BlurKeyframe[];
 }
 
 export interface MomentsFile {
@@ -176,12 +198,14 @@ export type BlurStyle = "blur" | "frosted" | "blackout" | "pixelate";
 export interface BlurRegion {
   id: string;
   name?: string;               // e.g. "비밀번호 입력란", "개인정보"
+  category?: BlurCategory;
   x: number;                   // X position in pixels (relative to viewportWidth)
   y: number;                   // Y position in pixels (relative to viewportHeight)
   width: number;               // Width in pixels (relative to viewportWidth)
   height: number;              // Height in pixels (relative to viewportHeight)
   startMs?: number;            // Start timestamp in ms (video time; <=0 or undefined = from start)
   endMs?: number;              // End timestamp in ms (video time; <=0 or undefined = until end)
+  keyframes?: BlurKeyframe[];  // Optional scroll/motion keyframes in raw video ms
   blurRadius?: number;         // Blur radius in px (default: 16)
   style?: BlurStyle;           // "blur" | "frosted" | "blackout" | "pixelate"
   opacity?: number;            // 0.0 ~ 1.0 (default: 1.0)
@@ -204,6 +228,9 @@ export interface NarrationCue {
   compEndMs?: number;
   autoHoldMs?: number;
   extraHoldMs?: number;
+  holdAtStart?: boolean;
+  holdStartVideoMs?: number;
+  holdEndVideoMs?: number;
   effectiveDeltaMs?: number;
 }
 

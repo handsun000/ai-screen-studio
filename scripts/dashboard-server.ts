@@ -2,6 +2,9 @@ import express, { type Request, type Response } from "express";
 import cors from "cors";
 import * as path from "path";
 import * as fs from "fs";
+import * as os from "os";
+import { spawnSync } from "child_process";
+import { EventEmitter } from "events";
 import * as dotenv from "dotenv";
 import {
   generateBrowsePlanWithGemini,
@@ -35,6 +38,8 @@ import { actionRecorderService } from "../src/services/actionRecorderService";
 import {
   getVideoEditStatus,
   cutVideoSegment,
+  cutVideoSegments,
+  extendVideoSegment,
   restoreVideoBackup,
   mergeRenderedVideos,
 } from "../src/services/videoEditorService";
@@ -43,7 +48,7 @@ import {
   generateNarrationScript,
   getNarration,
   saveNarrationFile,
-  synthesizeNarrationAudio,
+  synthesizeNarrationAudioAsync,
 } from "../src/services/narrationService";
 import {
   bakeOpeningSlideIntoRecording,
@@ -73,9 +78,45 @@ try {
 const app = express();
 const PORT = process.env.DASHBOARD_PORT || 3333;
 const DATA_DIR = path.join(ROOT_DIR, "data");
+const studioJobBus = new EventEmitter();
 
-app.use(cors());
+function emitStudioJobProgress(
+  jobType: "video-cut" | "video-extend" | "narration-save",
+  slug: string,
+  percent: number,
+  stage: string,
+  done: boolean = false
+) {
+  studioJobBus.emit("progress", { jobType, slug, percent, stage, done });
+}
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || origin === "null" || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error(`허용되지 않은 CORS 출처입니다: ${origin}`));
+      }
+    },
+  })
+);
 app.use(express.json({ limit: "10mb" }));
+
+const SAFE_SLUG_REGEX = /^[a-zA-Z0-9가-힣][a-zA-Z0-9가-힣_-]*$/;
+function isValidSlug(raw: unknown): raw is string {
+  return typeof raw === "string" && SAFE_SLUG_REGEX.test(raw.trim());
+}
+
+app.param("slug", (req: Request, res: Response, next, value: string) => {
+  const trimmed = String(value || "").trim();
+  if (!isValidSlug(trimmed)) {
+    res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${trimmed}'` });
+    return;
+  }
+  req.params.slug = trimmed;
+  next();
+});
 app.use("/api", (_req: Request, res: Response, next) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Pragma", "no-cache");
@@ -307,7 +348,12 @@ app.post("/api/auth/login", async (req: Request, res: Response) => {
   try {
     const rawUrl = (req.body.url || "").trim();
     const config = getConfig();
-    const url = normalizeTargetUrl(rawUrl || config.targetBaseUrl || "http://gwdev.apple21.co.kr/");
+    const effectiveRawUrl = rawUrl || config.targetBaseUrl || "";
+    if (!effectiveRawUrl) {
+      res.status(400).json({ error: "접속 대상 서비스 URL을 먼저 입력하거나 설정해 주세요." });
+      return;
+    }
+    const url = normalizeTargetUrl(effectiveRawUrl);
 
     // Automatically persist the new targetBaseUrl if changed
     if (rawUrl && url !== config.targetBaseUrl) {
@@ -315,7 +361,12 @@ app.post("/api/auth/login", async (req: Request, res: Response) => {
       console.log(`[Dashboard Config] 타겟 접속 URL 동기화 및 갱신: ${url}`);
     }
 
-    const slug = req.body.slug;
+    const rawSlug = req.body.slug;
+    if (rawSlug !== undefined && rawSlug !== "" && !isValidSlug(rawSlug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${rawSlug}'` });
+      return;
+    }
+    const slug = rawSlug ? String(rawSlug).trim() : undefined;
     const targetAuth = getAuthFilePath(slug);
 
     console.log(`\n======================================================`);
@@ -475,7 +526,14 @@ app.post("/api/ai/polish-prompt", async (req: Request, res: Response) => {
 app.post("/api/recorder/start", async (req: Request, res: Response) => {
   try {
     const { url, slug } = req.body || {};
-    const status = await actionRecorderService.startRecordingSession({ url, slug });
+    if (slug !== undefined && String(slug).trim() !== "" && !isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
+    const status = await actionRecorderService.startRecordingSession({
+      url,
+      slug: slug ? String(slug).trim() : undefined,
+    });
     res.json({ success: true, status });
   } catch (err: any) {
     console.error("[Recorder Start Error]", err);
@@ -527,6 +585,29 @@ app.post("/api/recorder/cancel", async (_req: Request, res: Response) => {
   try {
     await actionRecorderService.stopRecordingSession(false);
     res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/recorder/undo", (_req: Request, res: Response) => {
+  try {
+    const result = actionRecorderService.undoLastEvent();
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/api/recorder/events/:seq", (req: Request, res: Response) => {
+  const seq = Number(req.params.seq);
+  if (!Number.isInteger(seq) || seq <= 0) {
+    res.status(400).json({ error: "유효하지 않은 동작 번호(seq)입니다." });
+    return;
+  }
+  try {
+    const result = actionRecorderService.removeEventBySeq(seq);
+    res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -593,10 +674,15 @@ app.post("/api/scenarios/save", (req: Request, res: Response) => {
       res.status(400).json({ error: "slug와 plan이 모두 필요합니다." });
       return;
     }
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
+    const cleanSlug = slug.trim();
 
-    const saved = saveBrowsePlan(slug, plan);
+    const saved = saveBrowsePlan(cleanSlug, plan);
     try {
-      ensureSessionForSlug(slug);
+      ensureSessionForSlug(cleanSlug);
     } catch {}
     res.json(saved);
   } catch (err: any) {
@@ -612,13 +698,18 @@ app.post("/api/scenarios/record", (req: Request, res: Response) => {
       res.status(400).json({ error: "slug가 필요합니다." });
       return;
     }
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
+    const cleanSlug = slug.trim();
 
     // Ensure session is propagated to the scenario folder before recording starts
     try {
-      ensureSessionForSlug(slug);
+      ensureSessionForSlug(cleanSlug);
     } catch {}
 
-    const task = recordRunner.startRecord(slug, { headed, login });
+    const task = recordRunner.startRecord(cleanSlug, { headed, login });
     res.json({ success: true, task });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -639,12 +730,48 @@ app.post("/api/render/start", (req: Request, res: Response) => {
       res.status(400).json({ error: "slug가 필요합니다." });
       return;
     }
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
 
     const targetFps: 30 | 60 = Number(fps) === 60 ? 60 : 30;
-    const task = renderRunner.startRender(slug, { fps: targetFps });
+    const task = renderRunner.startRender(slug.trim(), { fps: targetFps });
     res.json({ success: true, task, queue: renderRunner.getQueue() });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/api/render/start-outdated", (req: Request, res: Response) => {
+  try {
+    const { fps, slugs } = req.body || {};
+    const targetFps: 30 | 60 = Number(fps) === 60 ? 60 : 30;
+    const all = listScenarios();
+    const candidateSlugs = Array.isArray(slugs) && slugs.length > 0
+      ? slugs.filter((s: unknown) => isValidSlug(s)).map((s: string) => s.trim())
+      : all.filter((s) => s.isOutdatedRender && s.hasVideo && s.hasEditPlan).map((s) => s.slug);
+
+    const queuedTasks = [];
+    const errors: Array<{ slug: string; error: string }> = [];
+    for (const s of candidateSlugs) {
+      try {
+        queuedTasks.push(renderRunner.startRender(s, { fps: targetFps }));
+      } catch (err: any) {
+        errors.push({ slug: s, error: err?.message || String(err) });
+      }
+    }
+
+    res.json({
+      success: true,
+      queuedCount: queuedTasks.length,
+      tasks: queuedTasks,
+      errors,
+      task: renderRunner.getCurrentTask(),
+      queue: renderRunner.getQueue(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "구버전 일괄 렌더링 등록 실패" });
   }
 });
 
@@ -768,16 +895,28 @@ app.get("/api/record/stream", (req: Request, res: Response) => {
     );
   };
 
+  const studioJobProgressHandler = (payload: {
+    jobType: string;
+    slug: string;
+    percent: number;
+    stage: string;
+    done?: boolean;
+  }) => {
+    res.write(`data: ${JSON.stringify({ type: "studio-job-progress", ...payload })}\n\n`);
+  };
+
   recordRunner.on("log", recordLogHandler);
   recordRunner.on("status", recordStatusHandler);
   renderRunner.on("log", renderLogHandler);
   renderRunner.on("status", renderStatusHandler);
+  studioJobBus.on("progress", studioJobProgressHandler);
 
   req.on("close", () => {
     recordRunner.off("log", recordLogHandler);
     recordRunner.off("status", recordStatusHandler);
     renderRunner.off("log", renderLogHandler);
     renderRunner.off("status", renderStatusHandler);
+    studioJobBus.off("progress", studioJobProgressHandler);
   });
 });
 
@@ -785,11 +924,11 @@ app.get("/api/record/stream", (req: Request, res: Response) => {
 app.post("/api/scenarios/activate", (req: Request, res: Response) => {
   try {
     const { slug } = req.body;
-    if (!slug) {
-      res.status(400).json({ error: "slug가 필요합니다." });
+    if (!slug || !isValidSlug(slug)) {
+      res.status(400).json({ error: "유효한 slug가 필요합니다." });
       return;
     }
-    const success = setActiveSlug(slug);
+    const success = setActiveSlug(slug.trim());
     res.json({ success, activeSlug: getActiveSlug() });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -928,29 +1067,35 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
 });
 
 app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
   try {
-    const slug = req.params.slug as string;
     const { narration, synthesize, bakeSlide } = req.body || {};
     if (!narration) {
       res.status(400).json({ error: "저장할 대본 데이터가 없습니다." });
       return;
     }
+    emitStudioJobProgress("narration-save", slug, 10, "1/4 수정된 대본 저장 중...");
     await ensureRenderedBaseVideo(slug).catch(() => {});
     let saved = saveNarrationFile(slug, narration);
     if (synthesize !== false) {
-      saved = synthesizeNarrationAudio(slug, saved.voice, saved.rate, saved.pitch) || saved;
+      emitStudioJobProgress("narration-save", slug, 30, "2/4 Edge-TTS 변경 구간 음성 합성 중...");
+      saved = (await synthesizeNarrationAudioAsync(slug, saved.voice, saved.rate, saved.pitch)) || saved;
+      emitStudioJobProgress("narration-save", slug, 65, "3/4 오프닝 슬라이드 및 본문 싱크 확인 중...");
       await bakeOpeningSlideIntoRecording(slug, { force: Boolean(bakeSlide) });
       saved = getNarration(slug) || saved;
     } else if (bakeSlide) {
+      emitStudioJobProgress("narration-save", slug, 65, "3/4 오프닝 슬라이드 재합성 중...");
       await bakeOpeningSlideIntoRecording(slug, { force: true });
       saved = getNarration(slug) || saved;
     }
+    emitStudioJobProgress("narration-save", slug, 85, "4/4 타임라인 및 최종 렌더링 반영 중...");
     const fastRender = await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
     saved = getNarration(slug) || saved;
     const editPlanPath = path.join(DATA_DIR, slug, "edit-plan.json");
     const momentsPath = path.join(DATA_DIR, slug, "moments.json");
     const editPlan = fs.existsSync(editPlanPath) ? JSON.parse(fs.readFileSync(editPlanPath, "utf-8")) : undefined;
     const moments = fs.existsSync(momentsPath) ? JSON.parse(fs.readFileSync(momentsPath, "utf-8")) : undefined;
+    emitStudioJobProgress("narration-save", slug, 100, "대본 저장 및 재합성 완료!", true);
     res.json({
       success: true,
       narration: saved,
@@ -959,6 +1104,7 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
       renderedVideoUpdated: fastRender.updated,
     });
   } catch (err: any) {
+    emitStudioJobProgress("narration-save", slug, 100, "오류로 작업 중단", true);
     console.error("[Narration Save Error]", err);
     res.status(500).json({ error: err.message || "대본 저장 및 음성 합성 중 오류가 발생했습니다." });
   }
@@ -1098,7 +1244,7 @@ app.get("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
 app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
-    const { blurRegions } = req.body || {};
+    const { blurRegions, applyRender } = req.body || {};
     if (!Array.isArray(blurRegions)) {
       res.status(400).json({ error: "blurRegions 배열 데이터가 필요합니다." });
       return;
@@ -1111,24 +1257,299 @@ app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
     const editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
     editPlan.blurRegions = blurRegions;
     fs.writeFileSync(editPlanPath, JSON.stringify(editPlan, null, 2), "utf-8");
-    res.json({ success: true, blurRegions: editPlan.blurRegions });
+
+    const hasOutMp4 = fs.existsSync(path.join(ROOT_DIR, "output", `${slug}.mp4`));
+    let renderTask: any = null;
+    if (applyRender) {
+      renderTask = renderRunner.startRender(slug);
+    }
+
+    res.json({
+      success: true,
+      blurRegions: editPlan.blurRegions,
+      isOutdatedRender: hasOutMp4,
+      renderStarted: Boolean(renderTask),
+      renderTask,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message || "블러 영역 저장 실패" });
   }
 });
 
-app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
+function inferBlurCategory(item: any): string {
+  if (item?.category) return String(item.category);
+  const text = `${item?.reason || ""} ${item?.name || ""} ${item?.selector || ""}`;
+  if (/password|passwd|pwd|pass|pin|otp|token|비밀번호|인증/i.test(text)) return "credential";
+  if (/avatar|profile|portrait|photo|face|사진|아바타/i.test(text)) return "avatar";
+  if (/article|mail_view|mail-body|message-body|msg_body|read_cont|view_content|본문|메시지/i.test(text)) return "content";
+  if (/person|user_?name|emp_?name|author|sender|recipient|성명|이름|작성자|담당자|결재자|발신자|수신자/i.test(text)) return "person";
+  return "contact";
+}
+
+async function detectSensitiveBatchWithVisionAi(params: {
+  slug: string;
+  dirPath: string;
+  sec: number;
+  visionScope: "all" | "current";
+  moments: any[];
+  viewportWidth: number;
+  viewportHeight: number;
+  totalDurationMs: number;
+  bakedIntroMs: number;
+  categories: string[];
+  customKeywords: string[];
+}): Promise<any[]> {
+  const {
+    slug,
+    dirPath,
+    sec,
+    visionScope,
+    moments,
+    viewportWidth,
+    viewportHeight,
+    totalDurationMs,
+    bakedIntroMs,
+    categories,
+    customKeywords,
+  } = params;
+  const mp4Path = path.join(dirPath, "recording.mp4");
+  if (!fs.existsSync(mp4Path)) return [];
+
+  let probedDurMs = totalDurationMs;
+  if (probedDurMs <= 0) {
+    try {
+      const pr = spawnSync(
+        "ffprobe",
+        ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", mp4Path],
+        { encoding: "utf-8" }
+      );
+      const secVal = parseFloat((pr.stdout || "0").trim());
+      if (Number.isFinite(secVal) && secVal > 0) probedDurMs = Math.round(secVal * 1000);
+    } catch {}
+  }
+
+  // Build scene sample windows across the entire recording (or single frame when current-only)
+  interface SceneSample {
+    sampleMs: number;
+    startMs: number;
+    endMs: number;
+  }
+  const scenes: SceneSample[] = [];
+  if (visionScope === "current" || probedDurMs <= 0) {
+    const tMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+    scenes.push({
+      sampleMs: tMs,
+      startMs: Math.max(0, tMs - 1200),
+      endMs: probedDurMs > 0 ? Math.min(probedDurMs, tMs + 3200) : tMs + 3200,
+    });
+  } else {
+    const minStartMs = Math.min(Math.max(0, bakedIntroMs > 400 ? bakedIntroMs + 350 : 200), Math.max(200, probedDurMs - 500));
+    const candidateMs: number[] = [minStartMs];
+    const interactiveMoments = Array.isArray(moments)
+      ? moments.filter((m) => m && m.timestamp > minStartMs && m.type !== "wait")
+      : [];
+    for (const m of interactiveMoments) {
+      const ts = Math.min(Math.max(minStartMs, Number(m.timestamp || 0) + 350), Math.max(minStartMs, probedDurMs - 300));
+      if (ts - candidateMs[candidateMs.length - 1] >= 2500) {
+        candidateMs.push(ts);
+      }
+      if (candidateMs.length >= 8) break;
+    }
+    if (candidateMs.length < 4 && probedDurMs - minStartMs > 4000) {
+      const step = Math.round((probedDurMs - minStartMs) / 5);
+      for (let t = minStartMs + step; t < probedDurMs - 400 && candidateMs.length < 6; t += step) {
+        if (!candidateMs.some((c) => Math.abs(c - t) < 1800)) {
+          candidateMs.push(t);
+        }
+      }
+      candidateMs.sort((a, b) => a - b);
+    }
+
+    for (let i = 0; i < candidateMs.length; i++) {
+      const startMs = candidateMs[i];
+      const endMs = i < candidateMs.length - 1 ? candidateMs[i + 1] : probedDurMs;
+      scenes.push({
+        sampleMs: startMs,
+        startMs: Math.max(0, startMs - 200),
+        endMs: Math.max(startMs + 800, endMs),
+      });
+    }
+  }
+
+  const catLabels: Record<string, string> = {
+    credential: "credentials/passwords/pins/keys",
+    contact: "email addresses, phone numbers, national/resident IDs, bank card/account numbers",
+    person: "human personal names, author/sender/recipient/assignee/user full names (NEVER blur generic UI menus, folder names, or system titles)",
+    avatar: "human face photos, profile avatars, portrait thumbnails (NEVER blur site brand logos or generic UI icons)",
+    content: "private message/document/mail body content blocks",
+    custom: "user-specified protected terms",
+  };
+  const requestedDesc = categories
+    .filter((c) => catLabels[c])
+    .map((c) => `- ${c}: ${catLabels[c]}`)
+    .join("\n");
+  const kwLine =
+    customKeywords.length > 0
+      ? `\nAlso detect any visible occurrence of these user-specified protected keywords: ${customKeywords.join(", ")}.`
+      : "";
+
+  const prompt = `Analyze this screenshot (${viewportWidth}x${viewportHeight} viewport) of ANY web application and identify ONLY visible regions containing sensitive/personal information requested below:
+${requestedDesc || Object.values(catLabels).join("\n")}${kwLine}
+
+Return strictly valid JSON array:
+[
+  {
+    "name": "short descriptive Korean label (e.g., 발신자 성명, 프로필 사진, 연락처)",
+    "category": "credential|contact|person|avatar|content|custom",
+    "reason": "short Korean reason tag",
+    "x": 0,
+    "y": 0,
+    "width": 100,
+    "height": 30
+  }
+]
+Rules:
+- Coordinates x, y, width, height MUST be integers in the ${viewportWidth}x${viewportHeight} pixel coordinate space (top-left origin).
+- Keep boxes tight around the sensitive content only. Never invent boxes if none exist (return []).`;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `sd-blur-batch-${slug}-`));
+  const rawDetections: any[] = [];
+
+  try {
+    const BATCH_CONCURRENCY = 3;
+    for (let i = 0; i < scenes.length; i += BATCH_CONCURRENCY) {
+      const slice = scenes.slice(i, i + BATCH_CONCURRENCY);
+      const batchResults = await Promise.all(
+        slice.map(async (sc, offset) => {
+          const sceneIdx = i + offset;
+          const pngPath = path.join(tmpDir, `scene_${sceneIdx + 1}.png`);
+          const targetSec = (sc.sampleMs / 1000).toFixed(2);
+          const ff = spawnSync(
+            "ffmpeg",
+            ["-y", "-v", "error", "-ss", targetSec, "-i", mp4Path, "-vframes", "1", "-q:v", "2", pngPath],
+            { encoding: "utf-8" }
+          );
+          if (ff.status !== 0 || !fs.existsSync(pngPath)) return [];
+          const base64 = fs.readFileSync(pngPath).toString("base64");
+          try {
+            const aiRes = await generateAiContent({
+              feature: "blur-vision-detect",
+              slug,
+              prompt,
+              imagesBase64: [{ mimeType: "image/png", data: base64 }],
+              jsonMode: true,
+              temperature: 0.1,
+              timeoutMs: 60_000,
+            });
+            const parsed = JSON.parse(aiRes.text);
+            const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.regions) ? parsed.regions : [];
+            return items
+              .filter((it: any) => Number(it?.width) >= 12 && Number(it?.height) >= 8)
+              .map((it: any) => ({
+                name: String(it.name || "AI 감지 민감영역"),
+                category: inferBlurCategory(it),
+                reason: String(it.reason || "AI 화면감지"),
+                x: Math.max(0, Math.round(Number(it.x) || 0)),
+                y: Math.max(0, Math.round(Number(it.y) || 0)),
+                width: Math.min(viewportWidth, Math.round(Number(it.width) || 40)),
+                height: Math.min(viewportHeight, Math.round(Number(it.height) || 24)),
+                startMs: sc.startMs,
+                endMs: sc.endMs,
+              }));
+          } catch {
+            return [];
+          }
+        })
+      );
+      for (const items of batchResults) rawDetections.push(...items);
+    }
+
+    // Merge identical or nearby boxes spanning adjacent scenes into continuous regions (preserving keyframes if shifted)
+    rawDetections.sort((a, b) => a.startMs - b.startMs);
+    const merged: any[] = [];
+    for (const det of rawDetections) {
+      const match = merged.find(
+        (m) =>
+          m.category === det.category &&
+          det.startMs <= m.endMs + 1200 &&
+          Math.hypot(m.lastX - det.x, m.lastY - det.y) <= 32 &&
+          Math.abs(m.lastW - det.width) <= 32 &&
+          Math.abs(m.lastH - det.height) <= 32
+      );
+      if (match) {
+        match.endMs = Math.max(match.endMs, det.endMs);
+        if (Math.hypot(match.lastX - det.x, match.lastY - det.y) >= 4) {
+          match.keyframes.push({ ms: det.startMs, x: det.x, y: det.y, width: det.width, height: det.height, visible: true });
+        }
+        match.lastX = det.x;
+        match.lastY = det.y;
+        match.lastW = det.width;
+        match.lastH = det.height;
+      } else {
+        merged.push({
+          ...det,
+          lastX: det.x,
+          lastY: det.y,
+          lastW: det.width,
+          lastH: det.height,
+          keyframes: [{ ms: det.startMs, x: det.x, y: det.y, width: det.width, height: det.height, visible: true }],
+        });
+      }
+    }
+
+    return merged.map((m, idx) => ({
+      id: `vision-${Date.now()}-${idx + 1}`,
+      name: `${m.name} [AI ${scenes.length}장면 일괄감지]`,
+      category: m.category,
+      selector: "",
+      x: m.x,
+      y: m.y,
+      width: m.width,
+      height: m.height,
+      startMs: m.startMs,
+      endMs: m.endMs,
+      keyframes: m.keyframes.length >= 2 ? m.keyframes : undefined,
+      blurRadius: 16,
+      style: "blur",
+      label: m.reason ? `PROTECTED (${m.reason})` : "PROTECTED (AI)",
+      reason: m.reason,
+      source: "vision-ai",
+    }));
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+async function handleSuggestScenarioBlurs(req: Request, res: Response) {
   try {
     const slug = req.params.slug as string;
     const dirPath = path.join(DATA_DIR, slug);
     const browsePlanPath = path.join(dirPath, "browse-plan.json");
     const momentsPath = path.join(dirPath, "moments.json");
-    const suggestions: any[] = [];
+    const narrationPath = path.join(dirPath, "narration.json");
+    const body = req.body || {};
+    const requestedCats: string[] = Array.isArray(body.categories) && body.categories.length > 0
+      ? body.categories.map(String)
+      : ["credential", "contact", "person", "avatar", "content", "custom"];
+    const customKeywords: string[] = Array.isArray(body.customKeywords)
+      ? body.customKeywords.map((s: any) => String(s).trim()).filter(Boolean)
+      : typeof body.customKeywords === "string"
+      ? body.customKeywords.split(",").map((s: string) => s.trim()).filter(Boolean)
+      : [];
+    const useVisionAi = Boolean(body.useVisionAi);
+    const visionScope: "all" | "current" = body.visionScope === "current" ? "current" : "all";
+    const scanFrameAtSec = Number.isFinite(Number(body.scanFrameAtSec)) ? Number(body.scanFrameAtSec) : 0;
 
+    let suggestions: any[] = [];
     let actions: any[] = [];
     let moments: any[] = [];
     let sensitiveElementsFromMoments: any[] = [];
     let totalDurationMs = 0;
+    let viewportWidth = 1920;
+    let viewportHeight = 1080;
+    let bakedIntroMs = 0;
 
     if (fs.existsSync(momentsPath)) {
       try {
@@ -1136,6 +1557,16 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
         moments = rawMoments.moments || [];
         sensitiveElementsFromMoments = rawMoments.sensitiveElements || [];
         totalDurationMs = rawMoments.metadata?.totalDurationMs || 0;
+        if (rawMoments.metadata?.viewportWidth) viewportWidth = Number(rawMoments.metadata.viewportWidth);
+        if (rawMoments.metadata?.viewportHeight) viewportHeight = Number(rawMoments.metadata.viewportHeight);
+      } catch {}
+    }
+    if (fs.existsSync(narrationPath)) {
+      try {
+        const rawNar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+        if (rawNar?.introBakedIntoVideo && rawNar?.bakedIntroDurationMs) {
+          bakedIntroMs = Number(rawNar.bakedIntroDurationMs) || 0;
+        }
       } catch {}
     }
     if (fs.existsSync(browsePlanPath)) {
@@ -1144,12 +1575,32 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
       } catch {}
     }
 
-    // 1. If recorded with real-time DOM sensitive element tracking, use high-precision candidates
+    if (useVisionAi) {
+      const visionSuggestions = await detectSensitiveBatchWithVisionAi({
+        slug,
+        dirPath,
+        sec: scanFrameAtSec,
+        visionScope,
+        moments,
+        viewportWidth,
+        viewportHeight,
+        totalDurationMs,
+        bakedIntroMs,
+        categories: requestedCats,
+        customKeywords,
+      });
+      res.json({ suggestions: visionSuggestions, mode: "vision-ai" });
+      return;
+    }
+
+    // 1. Real-time DOM sensitive element tracking (supports scroll keyframes)
     if (Array.isArray(sensitiveElementsFromMoments) && sensitiveElementsFromMoments.length > 0) {
       sensitiveElementsFromMoments.forEach((s: any, idx: number) => {
+        const category = inferBlurCategory(s);
         suggestions.push({
           id: `suggest-${idx + 1}`,
           name: s.name || "민감 입력 필드",
+          category,
           selector: s.selector || "",
           x: Math.max(0, Math.round(s.x - 4)),
           y: Math.max(0, Math.round(s.y - 4)),
@@ -1157,27 +1608,50 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
           height: Math.round(s.height + 8),
           startMs: Math.max(0, s.startMs),
           endMs: Math.max(s.startMs + 500, s.endMs),
+          keyframes: Array.isArray(s.keyframes)
+            ? s.keyframes.map((k: any) => ({
+                ms: Number(k.ms || 0),
+                x: Math.round(Number(k.x || 0) - 4),
+                y: Math.round(Number(k.y || 0) - 4),
+                width: Math.round(Number(k.width || 0) + 8),
+                height: Math.round(Number(k.height || 0) + 8),
+                visible: k.visible !== false,
+              }))
+            : undefined,
           blurRadius: 16,
           style: "blur",
           label: s.reason ? `PROTECTED (${s.reason})` : "PROTECTED",
           reason: s.reason || "비밀번호",
           inModal: Boolean(s.inModal),
+          source: "dom-track",
         });
       });
     } else {
-      // 2. Fallback for pre-recorded legacy scenarios: calculate precise timestamps from actions & moments
-      const SENSITIVE_REGEX = /password|pwd|pass|ssn|resident|rrn|security|pin|secret|auth|credit|card/i;
+      // 2. Fallback for pre-recorded legacy scenarios: match actions & custom keywords
+      const CRED_REGEX = /password|pwd|pass|pin|secret|token|security/i;
+      const CONTACT_REGEX = /ssn|resident|rrn|credit|card|phone|mobile|e-?mail|account|auth/i;
+      const PERSON_REGEX = /\b(full[_\s-]?name|user[_\s-]?name|emp[_\s-]?name|author|sender|recipient)\b|성명|작성자|담당자|결재자|발신자|수신자/i;
 
       actions.forEach((act: any, actIdx: number) => {
         const targetHtml = act.targetHtml || "";
         const selector = act.selector || "";
         const desc = act.description || "";
-        const isSensitive =
-          SENSITIVE_REGEX.test(targetHtml) ||
-          SENSITIVE_REGEX.test(selector) ||
-          (act.type === "type" && SENSITIVE_REGEX.test(desc));
+        const typedText = act.text || "";
+        const allText = `${targetHtml} ${selector} ${desc} ${typedText}`;
+        const matchesCustom = customKeywords.length > 0 && customKeywords.some((kw) => allText.includes(kw));
 
-        if (isSensitive) {
+        let matchedCategory: string | null = null;
+        if (CRED_REGEX.test(targetHtml) || CRED_REGEX.test(selector) || (act.type === "type" && CRED_REGEX.test(desc))) {
+          matchedCategory = "credential";
+        } else if (CONTACT_REGEX.test(allText)) {
+          matchedCategory = "contact";
+        } else if (PERSON_REGEX.test(allText)) {
+          matchedCategory = "person";
+        } else if (matchesCustom) {
+          matchedCategory = "custom";
+        }
+
+        if (matchedCategory) {
           const matchingMoment = moments.find(
             (m: any, mIdx: number) =>
               Math.abs(mIdx - actIdx) <= 1 && m.target && m.target.width && m.target.height
@@ -1185,8 +1659,6 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
           if (matchingMoment && matchingMoment.target) {
             const t = matchingMoment.target;
             const startMs = Math.max(0, matchingMoment.timestamp - 400);
-
-            // Determine accurate endMs: check if in modal and find when modal closed or next navigation occurred
             const isInsideModal =
               selector.includes(".ui-dialog") ||
               selector.includes(".modal") ||
@@ -1196,7 +1668,6 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
 
             let calculatedEndMs = startMs + 3000;
             if (isInsideModal) {
-              // Search subsequent actions for modal closing actions (확인, 저장, 닫기, 취소)
               for (let nextIdx = actIdx + 1; nextIdx < actions.length; nextIdx++) {
                 const nextAct = actions[nextIdx];
                 const nextDesc = (nextAct.description || "").toLowerCase();
@@ -1214,7 +1685,7 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
                 if (isCloseAction) {
                   const closeMoment = moments.find((m: any, mIdx: number) => Math.abs(mIdx - nextIdx) <= 1);
                   if (closeMoment && closeMoment.timestamp > startMs) {
-                    calculatedEndMs = closeMoment.timestamp + 500; // close moment + 500ms transition
+                    calculatedEndMs = closeMoment.timestamp + 500;
                     break;
                   }
                 }
@@ -1227,7 +1698,6 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
                 }
               }
             } else {
-              // Non-modal: check next navigation
               for (let nextIdx = actIdx + 1; nextIdx < actions.length; nextIdx++) {
                 if (actions[nextIdx].type === "navigate") {
                   const navMoment = moments.find((m: any, mIdx: number) => Math.abs(mIdx - nextIdx) <= 1);
@@ -1243,10 +1713,20 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
               calculatedEndMs = Math.min(calculatedEndMs, totalDurationMs);
             }
 
+            const reason =
+              matchedCategory === "credential"
+                ? "비밀번호/인증"
+                : matchedCategory === "person"
+                ? "이름/사용자"
+                : matchedCategory === "custom"
+                ? "보호 키워드"
+                : "식별/연락정보";
+
             suggestions.push({
               id: `suggest-${suggestions.length + 1}`,
               name: act.description ? `${act.description} (자동감지)` : "민감 입력 필드",
-              selector: selector,
+              category: matchedCategory,
+              selector,
               x: Math.max(0, Math.round(t.x - 4)),
               y: Math.max(0, Math.round(t.y - 4)),
               width: Math.round(t.width + 8),
@@ -1256,19 +1736,29 @@ app.get("/api/scenarios/:slug/blurs/suggest", (req: Request, res: Response) => {
               blurRadius: 16,
               style: "blur",
               label: "PROTECTED",
-              reason: /pass|pwd/i.test(selector + desc) ? "비밀번호" : "개인인증정보",
+              reason,
               inModal: isInsideModal,
+              source: "action-plan",
             });
           }
         }
       });
     }
 
-    res.json({ suggestions });
+    suggestions = suggestions.filter((s) => {
+      const matchesCat = requestedCats.includes(s.category);
+      const matchesKw = customKeywords.length > 0 && customKeywords.some((kw) => String(s.name || "").includes(kw));
+      return matchesCat || matchesKw;
+    });
+
+    res.json({ suggestions, mode: sensitiveElementsFromMoments.length > 0 ? "dom-track" : "action-plan" });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}
+
+app.get("/api/scenarios/:slug/blurs/suggest", handleSuggestScenarioBlurs);
+app.post("/api/scenarios/:slug/blurs/suggest", handleSuggestScenarioBlurs);
 
 // 12. Direct Video Cut & Undo/Restore APIs
 app.get("/api/video-edit/:slug/status", (req: Request, res: Response) => {
@@ -1280,15 +1770,48 @@ app.get("/api/video-edit/:slug/status", (req: Request, res: Response) => {
   }
 });
 
-app.post("/api/video-edit/:slug/cut", (req: Request, res: Response) => {
+app.post("/api/video-edit/:slug/cut", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
   try {
-    const slug = req.params.slug as string;
-    const { startSec, endSec } = req.body || {};
-    const result = cutVideoSegment(slug, Number(startSec), Number(endSec));
+    const { startSec, endSec, ranges, fastSyncRendered } = req.body || {};
+    const cutRanges =
+      Array.isArray(ranges) && ranges.length > 0
+        ? ranges.map((r: any) => ({ startSec: Number(r?.startSec), endSec: Number(r?.endSec) }))
+        : [{ startSec: Number(startSec), endSec: Number(endSec) }];
+    const result = await cutVideoSegments(
+      slug,
+      cutRanges,
+      (pct, stage) => {
+        emitStudioJobProgress("video-cut", slug, pct, stage, pct >= 100);
+      },
+      { fastSyncRendered: fastSyncRendered !== false }
+    );
     res.json(result);
   } catch (err: any) {
+    emitStudioJobProgress("video-cut", slug, 100, "구간 잘라내기 중단", true);
     console.error("[Video Cut Error]", err);
     res.status(400).json({ error: err.message || "구간 잘라내기 중 오류가 발생했습니다." });
+  }
+});
+
+app.post("/api/video-edit/:slug/extend", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  try {
+    const { atSec, extendSec, fastSyncRendered } = req.body || {};
+    const result = await extendVideoSegment(
+      slug,
+      Number(atSec),
+      Number(extendSec),
+      (pct, stage) => {
+        emitStudioJobProgress("video-extend", slug, pct, stage, pct >= 100);
+      },
+      { fastSyncRendered: fastSyncRendered !== false }
+    );
+    res.json(result);
+  } catch (err: any) {
+    emitStudioJobProgress("video-extend", slug, 100, "구간 늘리기 중단", true);
+    console.error("[Video Extend Error]", err);
+    res.status(400).json({ error: err.message || "구간 늘리기 중 오류가 발생했습니다." });
   }
 });
 
@@ -1308,7 +1831,19 @@ app.post("/api/video-edit/:slug/restore", (req: Request, res: Response) => {
 app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
   try {
     const { slugs, outputSlug, mergeMode } = req.body || {};
-    const result = await mergeRenderedVideos({ slugs, outputSlug, mergeMode });
+    if (!Array.isArray(slugs) || slugs.some((s) => !isValidSlug(s))) {
+      res.status(400).json({ error: "병합할 시나리오 ID(slug) 목록이 유효하지 않습니다." });
+      return;
+    }
+    if (outputSlug !== undefined && String(outputSlug).trim() !== "" && !isValidSlug(outputSlug)) {
+      res.status(400).json({ error: `유효하지 않은 출력 시나리오 ID(outputSlug)입니다: '${outputSlug}'` });
+      return;
+    }
+    const result = await mergeRenderedVideos({
+      slugs: slugs.map((s: string) => s.trim()),
+      outputSlug: outputSlug ? String(outputSlug).trim() : undefined,
+      mergeMode,
+    });
     res.json(result);
   } catch (err: any) {
     console.error("[Video Merge Error]", err);

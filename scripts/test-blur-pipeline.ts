@@ -12,8 +12,10 @@
 
 import fs from "fs";
 import path from "path";
-import { execSync } from "child_process";
+import { execSync, spawnSync } from "child_process";
 import type { BlurRegion, EditPlan, MomentsFile } from "../src/types";
+import { computeDirtyBlurFrameRanges, probeVideoStreamFrames } from "../src/services/partialBlurRenderer";
+import { renderRunner } from "../src/services/renderRunner";
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const DATA_DIR = path.join(ROOT_DIR, "data");
@@ -193,7 +195,7 @@ async function runTests() {
   } catch {}
 
   // Step 5: Dashboard UI & API Endpoints Alignment
-  console.log("\n[5/5] Checking Dashboard UI & Server Endpoints Alignment...");
+  console.log("\n[5/6] Checking Dashboard UI & Server Endpoints Alignment...");
   const serverContent = fs.readFileSync(path.join(ROOT_DIR, "scripts", "dashboard-server.ts"), "utf-8");
   assert(serverContent.includes('app.get("/api/scenarios/:slug/blurs"'), "GET /api/scenarios/:slug/blurs endpoint exists");
   assert(serverContent.includes('app.post("/api/scenarios/:slug/blurs"'), "POST /api/scenarios/:slug/blurs endpoint exists");
@@ -206,13 +208,206 @@ async function runTests() {
   assert(htmlContent.includes('id="btn-blur-draw-toggle"'), "index.html has #btn-blur-draw-toggle");
   assert(htmlContent.includes('id="btn-blur-auto-suggest"'), "index.html has #btn-blur-auto-suggest");
 
-  const appJsContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8");
+  const modulesDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const moduleSources = fs.existsSync(modulesDir)
+    ? fs
+        .readdirSync(modulesDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modulesDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const appJsContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8") + "\n" + moduleSources;
   assert(appJsContent.includes("initBlurEditor"), "app.js defines initBlurEditor");
   assert(appJsContent.includes("updateLiveVideoBlurOverlay"), "app.js defines updateLiveVideoBlurOverlay");
   assert(appJsContent.includes("handleAutoSuggestBlurs"), "app.js defines handleAutoSuggestBlurs");
 
+  // Step 6: Partial Dirty-Frame Diff + Real E2E Partial Render & FFmpeg Stitching Verification
+  console.log("\n[6/6] Verifying Partial Dirty-Frame Diff & Real E2E Partial Render Pipeline...");
+
+  // 6-a: Pure frame-diff precision checks
+  const synthPlan: EditPlan = {
+    fps: 30,
+    defaultZoom: 1,
+    totalDurationFrames: 300,
+    rawDurationFrames: 300,
+    segments: [],
+  };
+  const b1: BlurRegion = {
+    id: "b1",
+    x: 100,
+    y: 100,
+    width: 200,
+    height: 80,
+    startMs: 3000,
+    endMs: 5000,
+    style: "blur",
+  };
+  const noDiff = computeDirtyBlurFrameRanges({
+    oldBlurs: [b1],
+    newBlurs: [{ ...b1 }],
+    editPlan: synthPlan,
+    viewportWidth: 1920,
+    viewportHeight: 1080,
+  });
+  assert(noDiff.dirtyFrameCount === 0 && noDiff.ranges.length === 0, "Identical blurs yield 0 dirty frames");
+
+  const b1Shortened: BlurRegion = { ...b1, endMs: 4000 };
+  const tailDiff = computeDirtyBlurFrameRanges({
+    oldBlurs: [b1],
+    newBlurs: [b1Shortened],
+    editPlan: synthPlan,
+    viewportWidth: 1920,
+    viewportHeight: 1080,
+  });
+  assert(
+    tailDiff.ranges.length === 1 && tailDiff.ranges[0].startFrame >= 110 && tailDiff.ranges[0].endFrame <= 155,
+    `Shortening endMs marks only altered tail dirty (${tailDiff.ranges[0]?.startFrame}~${tailDiff.ranges[0]?.endFrame})`
+  );
+
+  // 6-b: Real E2E partial Remotion render + FFmpeg stitch on isolated temp scenario
+  const tmpSlug = "_test_partial_blur_tmp";
+  const tmpDataDir = path.join(DATA_DIR, tmpSlug);
+  const tmpOutMp4 = path.join(ROOT_DIR, "output", `${tmpSlug}.mp4`);
+
+  const runRenderAndAwait = async (fpsVal: 30 | 60) => {
+    return new Promise<any>((resolve, reject) => {
+      const onStatus = (t: any) => {
+        if (t?.slug !== tmpSlug) return;
+        if (t.status === "completed") {
+          renderRunner.off("status", onStatus);
+          resolve(t);
+        } else if (t.status === "failed" || t.status === "stopped") {
+          renderRunner.off("status", onStatus);
+          reject(new Error(t.error || `Render ${t.status}`));
+        }
+      };
+      renderRunner.on("status", onStatus);
+      renderRunner.startRender(tmpSlug, { fps: fpsVal });
+    });
+  };
+
+  try {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpOutMp4, { force: true });
+    fs.mkdirSync(tmpDataDir, { recursive: true });
+
+    const tmpRec = path.join(tmpDataDir, "recording.mp4");
+    const clipRes = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        loginRecording,
+        "-t",
+        "4",
+        "-r",
+        "30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        tmpRec,
+      ],
+      { encoding: "utf-8" }
+    );
+    assert(clipRes.status === 0 && fs.existsSync(tmpRec), "Created isolated 4-second test recording clip");
+
+    const tmpEditPlan: EditPlan = {
+      fps: 30,
+      defaultZoom: 1,
+      totalDurationFrames: 120,
+      rawDurationFrames: 120,
+      segments: [],
+      blurRegions: [],
+    };
+    const tmpMoments: MomentsFile = {
+      metadata: {
+        url: "http://localhost/test",
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+        totalDurationMs: 4000,
+        recordingStart: new Date().toISOString(),
+        calibratedToVideoDurationMs: 4000,
+      } as any,
+      moments: [],
+    };
+    fs.writeFileSync(path.join(tmpDataDir, "edit-plan.json"), JSON.stringify(tmpEditPlan, null, 2), "utf-8");
+    fs.writeFileSync(path.join(tmpDataDir, "moments.json"), JSON.stringify(tmpMoments, null, 2), "utf-8");
+
+    console.log("    -> Pass 1: Initial full render (120f @ 30fps) to populate base cache...");
+    const fullTask = await runRenderAndAwait(30);
+    assert(fullTask.status === "completed" && fs.existsSync(tmpOutMp4), "Pass 1 full render completed");
+    const baseMeta = JSON.parse(fs.readFileSync(path.join(tmpDataDir, "rendered.base.json"), "utf-8"));
+    assert(Boolean(baseMeta.nonBlurSignature) && Array.isArray(baseMeta.blurRegionsSnapshot), "rendered.base.json stores nonBlurSignature and blurRegionsSnapshot");
+    const probedBase1 = probeVideoStreamFrames(path.join(tmpDataDir, "rendered.base.mp4"));
+    assert(probedBase1?.frameCount === 120, `Pass 1 rendered.base.mp4 exact frame count (120, got ${probedBase1?.frameCount})`);
+
+    // Pass 2: Add localized blur in 1500ms..2500ms (~31 frames out of 120) -> Partial render + stitch!
+    const partialBlur: BlurRegion = {
+      id: "partial-blk-1",
+      name: "부분 블러 테스트",
+      x: 400,
+      y: 250,
+      width: 500,
+      height: 220,
+      startMs: 1500,
+      endMs: 2500,
+      style: "blackout",
+      opacity: 1,
+      blurRadius: 16,
+    };
+    tmpEditPlan.blurRegions = [partialBlur];
+    fs.writeFileSync(path.join(tmpDataDir, "edit-plan.json"), JSON.stringify(tmpEditPlan, null, 2), "utf-8");
+
+    console.log("    -> Pass 2: Localized blur edit (1.5s~2.5s) -> Partial Remotion render + FFmpeg stitch...");
+    const partialTask = await runRenderAndAwait(30);
+    const partialLogText = (partialTask.logs || []).join("\n");
+    assert(partialLogText.includes("[부분 렌더링 모드]"), "Pass 2 triggered Partial Render Mode instead of full render");
+    assert(partialTask.totalFrames > 0 && partialTask.totalFrames < 120, `Pass 2 rendered only dirty subset (${partialTask.totalFrames}/120 frames)`);
+
+    const probedBase2 = probeVideoStreamFrames(path.join(tmpDataDir, "rendered.base.mp4"));
+    const probedOut2 = probeVideoStreamFrames(tmpOutMp4);
+    assert(probedBase2?.frameCount === 120, `Stitched rendered.base.mp4 keeps exact 120 frames (got ${probedBase2?.frameCount})`);
+    assert(probedOut2?.frameCount === 120, `Final stitched MP4 keeps exact 120 frames (got ${probedOut2?.frameCount})`);
+
+    // Verify Pass 2 rendered pixels: frame 15 (0.5s, unblurred) vs frame 60 (2.0s, blackout inside center of box)
+    const sampleRegionCrop = "crop=200:80:580:350";
+    const probeAvgLuma = (ssSec: string): number => {
+      const r = spawnSync(
+        "ffmpeg",
+        ["-v", "error", "-ss", ssSec, "-i", tmpOutMp4, "-frames:v", "1", "-vf", `${sampleRegionCrop},format=gray`, "-f", "rawvideo", "-"],
+        { encoding: null }
+      );
+      const buf = r.stdout as Buffer;
+      if (!buf || buf.length === 0) return -1;
+      let sum = 0;
+      for (let k = 0; k < buf.length; k++) sum += buf[k];
+      return sum / buf.length;
+    };
+    const lumaBefore = probeAvgLuma("0.50");
+    const lumaDuring = probeAvgLuma("2.00");
+    const lumaAfter = probeAvgLuma("3.50");
+    assert(
+      lumaBefore > 100 && lumaDuring >= 0 && lumaDuring < 55 && lumaAfter > 100,
+      `Partial blur pixel verification: 0.5s=${lumaBefore.toFixed(1)} (clear) -> 2.0s=${lumaDuring.toFixed(1)} (blackout) -> 3.5s=${lumaAfter.toFixed(1)} (clear)`
+    );
+
+    // Pass 3: Re-render without blur changes -> Skip Remotion completely
+    console.log("    -> Pass 3: Identical blurs -> Skip Remotion cache reuse check...");
+    const skipTask = await runRenderAndAwait(30);
+    const skipLogText = (skipTask.logs || []).join("\n");
+    assert(skipLogText.includes("[고속 캐시 재사용]"), "Pass 3 skipped Remotion completely when blurs were unchanged");
+  } finally {
+    try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpOutMp4, { force: true }); } catch {}
+  }
+
   console.log("\n=======================================================");
-  console.log("🎉 All 5 Video Partial Blur verification suites passed successfully! (0 errors)");
+  console.log("🎉 All 6 Video Partial Blur verification suites passed successfully! (0 errors)");
   console.log("=======================================================\n");
 }
 

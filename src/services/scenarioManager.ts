@@ -22,6 +22,7 @@ export interface ScenarioSummary {
   videoSizeBytes?: number;
   hasRenderedVideo?: boolean;
   renderedVideoSizeBytes?: number;
+  isOutdatedRender?: boolean;
   hasNarration?: boolean;
   recordedByEyedropper?: boolean;
   mergedFromSlugs?: string[];
@@ -60,47 +61,7 @@ export function extractHostAndDomainKey(rawUrlOrHost?: string): { hostKey: strin
     .replace(/[^a-z0-9.-]/g, "");
   if (!cleanHost) return { hostKey: "", domainKey: "" };
 
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(cleanHost) || cleanHost === "localhost") {
-    return { hostKey: cleanHost, domainKey: cleanHost };
-  }
-
-  const parts = cleanHost.split(".").filter(Boolean);
-  if (parts.length <= 2) {
-    return { hostKey: cleanHost, domainKey: cleanHost };
-  }
-
-  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-  const multiLevelTlds = new Set([
-    "ac.kr",
-    "co.kr",
-    "go.kr",
-    "or.kr",
-    "ne.kr",
-    "re.kr",
-    "pe.kr",
-    "hs.kr",
-    "ms.kr",
-    "es.kr",
-    "sc.kr",
-    "kg.kr",
-    "co.jp",
-    "ac.jp",
-    "ne.jp",
-    "or.jp",
-    "co.uk",
-    "org.uk",
-    "ac.uk",
-    "com.au",
-    "edu.au",
-    "com.cn",
-    "edu.cn",
-  ]);
-
-  const domainKey =
-    multiLevelTlds.has(lastTwo) && parts.length >= 3
-      ? `${parts[parts.length - 3]}.${lastTwo}`
-      : lastTwo;
-
+  const domainKey = getBaseDomainFromHostKey(cleanHost) || cleanHost;
   return { hostKey: cleanHost, domainKey };
 }
 
@@ -335,15 +296,38 @@ export function listScenarios(): ScenarioSummary[] {
       } catch {}
     }
 
+    let renderedMtimeMs = 0;
     if (hasRenderedVideo) {
       try {
         const stat = fs.statSync(renderedVideoPath);
         renderedVideoSizeBytes = stat.size;
+        renderedMtimeMs = stat.mtimeMs;
         if (!lastModified || stat.mtime.toISOString() > lastModified) {
           lastModified = stat.mtime.toISOString();
         }
       } catch {
         hasRenderedVideo = false;
+      }
+    }
+
+    let isOutdatedRender = false;
+    if (hasRenderedVideo && renderedMtimeMs > 0) {
+      if (videoMtimeMs > renderedMtimeMs + 3500) {
+        isOutdatedRender = true;
+      } else if (hasNarration) {
+        try {
+          const narStat = fs.statSync(narrationPath);
+          if (narStat.mtimeMs > renderedMtimeMs + 3500) {
+            isOutdatedRender = true;
+          } else {
+            const narObj = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+            if (narObj?.enabled !== false && Array.isArray(narObj?.cues) && narObj.cues.some((c: any) => !c.audioFile)) {
+              isOutdatedRender = true;
+            }
+          }
+        } catch (err: any) {
+          console.warn(`[ScenarioManager] narration.json 상태 확인 경고 (${slug}):`, err?.message || err);
+        }
       }
     }
 
@@ -357,6 +341,7 @@ export function listScenarios(): ScenarioSummary[] {
       videoSizeBytes,
       hasRenderedVideo,
       renderedVideoSizeBytes,
+      isOutdatedRender,
       recordedByEyedropper,
       mergedFromSlugs,
       flowSummary,

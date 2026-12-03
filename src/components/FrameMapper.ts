@@ -1,4 +1,171 @@
-import type { EditPlan, EditSegment, TimeRegion } from "../types";
+import type { BlurKeyframe, BlurRegion, BlurStyle, EditPlan, EditSegment, TimeRegion } from "../types";
+
+export interface ResolvedBlurBox {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  opacity: number;
+  borderRadius: number;
+  blurRadius: number;
+  styleMode: BlurStyle;
+  label?: string;
+}
+
+export function resolveBlurRectAtMs(
+  region: BlurRegion,
+  rawVideoTimeMs: number
+): { x: number; y: number; width: number; height: number; visible: boolean } {
+  const kfs = Array.isArray(region.keyframes) ? region.keyframes : null;
+  if (!kfs || kfs.length === 0) {
+    return { x: region.x, y: region.y, width: region.width, height: region.height, visible: true };
+  }
+  const sorted =
+    kfs.length > 1 && kfs[0].ms > kfs[kfs.length - 1].ms ? [...kfs].sort((a, b) => a.ms - b.ms) : kfs;
+  if (rawVideoTimeMs <= sorted[0].ms) {
+    const k0: BlurKeyframe = sorted[0];
+    return { x: k0.x, y: k0.y, width: k0.width, height: k0.height, visible: k0.visible !== false };
+  }
+  const last = sorted[sorted.length - 1];
+  if (rawVideoTimeMs >= last.ms) {
+    return { x: last.x, y: last.y, width: last.width, height: last.height, visible: last.visible !== false };
+  }
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (rawVideoTimeMs >= a.ms && rawVideoTimeMs <= b.ms) {
+      if (a.visible === false && b.visible === false) {
+        return { x: b.x, y: b.y, width: b.width, height: b.height, visible: false };
+      }
+      if (a.visible === false && b.visible !== false) {
+        if (rawVideoTimeMs < b.ms - 60) {
+          return { x: b.x, y: b.y, width: b.width, height: b.height, visible: false };
+        }
+        return { x: b.x, y: b.y, width: b.width, height: b.height, visible: true };
+      }
+      const span = Math.max(1, b.ms - a.ms);
+      const t = Math.max(0, Math.min(1, (rawVideoTimeMs - a.ms) / span));
+      return {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        width: a.width + (b.width - a.width) * t,
+        height: a.height + (b.height - a.height) * t,
+        visible: true,
+      };
+    }
+  }
+  return { x: region.x, y: region.y, width: region.width, height: region.height, visible: true };
+}
+
+export function evaluateBlurRegionsAtFrame(params: {
+  blurRegions?: BlurRegion[];
+  editPlan: EditPlan;
+  compTimeMs: number;
+  rawVideoTimeMs: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  windowWidth: number;
+  windowHeight: number;
+  precomputedCompWindows?: Array<{ compStartMs: number; compEndMs: number; hasStart: boolean; hasEnd: boolean }>;
+}): ResolvedBlurBox[] {
+  const {
+    blurRegions,
+    editPlan,
+    compTimeMs,
+    rawVideoTimeMs,
+    viewportWidth,
+    viewportHeight,
+    windowWidth,
+    windowHeight,
+    precomputedCompWindows,
+  } = params;
+
+  if (!blurRegions || blurRegions.length === 0) {
+    return [];
+  }
+
+  const bakedIntroDurationMs = editPlan.narration?.introBakedIntoVideo
+    ? Number(editPlan.narration.bakedIntroDurationMs || 0)
+    : 0;
+  if (bakedIntroDurationMs > 0 && compTimeMs < bakedIntroDurationMs - 40) {
+    return [];
+  }
+
+  const effectiveVw = viewportWidth && viewportWidth > 0 ? viewportWidth : 1920;
+  const effectiveVh = viewportHeight && viewportHeight > 0 ? viewportHeight : 1080;
+  const scaleX = windowWidth / effectiveVw;
+  const scaleY = windowHeight / effectiveVh;
+  const FADE_WINDOW_MS = 120;
+
+  const boxes: ResolvedBlurBox[] = [];
+  for (let idx = 0; idx < blurRegions.length; idx++) {
+    const region = blurRegions[idx];
+    const pre = precomputedCompWindows?.[idx];
+    const hasStart = pre ? pre.hasStart : region.startMs != null && region.startMs > 0;
+    const hasEnd = pre ? pre.hasEnd : region.endMs != null && region.endMs > 0;
+    const compStartMs = pre
+      ? pre.compStartMs
+      : hasStart
+      ? videoTimeMsToCompTimeMs(region.startMs!, editPlan)
+      : 0;
+    const compEndMs = pre
+      ? pre.compEndMs
+      : hasEnd
+      ? videoTimeMsToCompTimeMs(region.endMs!, editPlan)
+      : Infinity;
+
+    if (compTimeMs < compStartMs || compTimeMs > compEndMs) {
+      continue;
+    }
+
+    const resolvedBox = resolveBlurRectAtMs(region, rawVideoTimeMs);
+    if (!resolvedBox.visible) {
+      continue;
+    }
+
+    const clipX0 = Math.max(0, resolvedBox.x);
+    const clipY0 = Math.max(0, resolvedBox.y);
+    const clipX1 = Math.min(effectiveVw, resolvedBox.x + resolvedBox.width);
+    const clipY1 = Math.min(effectiveVh, resolvedBox.y + resolvedBox.height);
+    const clippedW = clipX1 - clipX0;
+    const clippedH = clipY1 - clipY0;
+    if (clippedW < 4 || clippedH < 4) {
+      continue;
+    }
+
+    let opacity = region.opacity != null ? Math.max(0, Math.min(1, region.opacity)) : 1.0;
+    if (hasStart && compTimeMs - compStartMs < FADE_WINDOW_MS) {
+      opacity *= (compTimeMs - compStartMs) / FADE_WINDOW_MS;
+    } else if (hasEnd && compEndMs - compTimeMs < FADE_WINDOW_MS) {
+      opacity *= (compEndMs - compTimeMs) / FADE_WINDOW_MS;
+    }
+
+    const left = Math.round(clipX0 * scaleX);
+    const top = Math.round(clipY0 * scaleY);
+    const width = Math.max(4, Math.round(clippedW * scaleX));
+    const height = Math.max(4, Math.round(clippedH * scaleY));
+    const borderRadius = region.borderRadius != null ? region.borderRadius : 6;
+    const blurRadius = region.blurRadius != null ? Math.max(2, region.blurRadius) : 16;
+    const styleMode: BlurStyle = region.style || "blur";
+    const label = region.label && width >= 50 && height >= 20 ? region.label : undefined;
+
+    boxes.push({
+      key: region.id || `blur-${idx}`,
+      left,
+      top,
+      width,
+      height,
+      opacity,
+      borderRadius,
+      blurRadius,
+      styleMode,
+      label,
+    });
+  }
+
+  return boxes;
+}
 
 export function getSegmentAtFrame(
   frame: number,

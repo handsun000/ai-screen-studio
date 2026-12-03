@@ -89,7 +89,15 @@ async function runTests() {
   console.log("\n[5/5] Checking cross-file DOM ID & IPC alignment...");
   const htmlContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "index.html"), "utf-8");
   const cssContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "style.css"), "utf-8");
-  const jsContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8");
+  const modulesDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const moduleSources = fs.existsSync(modulesDir)
+    ? fs
+        .readdirSync(modulesDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modulesDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const jsContent = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8") + "\n" + moduleSources;
   const preloadContent = fs.readFileSync(path.join(ROOT_DIR, "scripts", "desktop-preload.cjs"), "utf-8");
   const desktopMainContent = fs.readFileSync(path.join(ROOT_DIR, "scripts", "desktop-main.cjs"), "utf-8");
 

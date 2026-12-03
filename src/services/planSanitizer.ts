@@ -319,8 +319,8 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
     let desc = action.description || "";
     let sel = action.selector || "";
 
-    // 0. Ensure wait actions do NOT have selectors
-    if (action.type === "wait") {
+    // 0. Ensure wait & closePopup actions do NOT have selectors
+    if (action.type === "wait" || action.type === "closePopup") {
       delete action.selector;
       sel = "";
     }

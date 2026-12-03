@@ -71,7 +71,7 @@ export const CLI_INSTALL_RECIPES: Record<string, CliInstallRecipe> = {
     args: ["install", "-g", "naoncode"],
     packageName: "naoncode",
     description: "나온소프트 사내 NAON AI Gateway CLI 도구",
-    docsUrl: "https://gw.bc.ac.kr",
+    docsUrl: "https://www.npmjs.com/package/naoncode",
   },
   agy: {
     id: "agy",

@@ -8,7 +8,17 @@ import {
   ensurePublicNarrationAssets,
   getNarration,
 } from "./narrationService";
-import { fastApplyNarrationToRenderedMp4, type RenderedBaseMeta } from "./slideVideoComposer";
+import {
+  areBlurRegionsVisuallyEqual,
+  cloneBlurRegionsSnapshot,
+  planPartialBlurRender,
+  stitchPartialRenderedBase,
+} from "./partialBlurRenderer";
+import {
+  fastApplyNarrationToRenderedMp4,
+  fastApplyPartialBlurToOutputMp4,
+  type RenderedBaseMeta,
+} from "./slideVideoComposer";
 import type { EditPlan, MomentsFile, TimeRegion } from "../types";
 
 export interface RenderOptions {
@@ -236,6 +246,23 @@ class RenderRunner extends EventEmitter {
           outdatedReason = "나레이션 대본·목차 또는 브랜드 설정이 최종 MP4 생성 이후 변경되었습니다.";
         }
 
+        if (!isOutdated) {
+          try {
+            const baseJsonPath = path.join(rootDir, "data", slug, "rendered.base.json");
+            const editPlanPath = path.join(rootDir, "data", slug, "edit-plan.json");
+            if (fs.existsSync(baseJsonPath) && fs.existsSync(editPlanPath)) {
+              const baseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+              if (Array.isArray(baseMeta?.blurRegionsSnapshot)) {
+                const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+                if (!areBlurRegionsVisuallyEqual(baseMeta.blurRegionsSnapshot, ep?.blurRegions)) {
+                  isOutdated = true;
+                  outdatedReason = "블러 영역이 변경되어 최종 MP4 재적용이 필요합니다.";
+                }
+              }
+            }
+          } catch {}
+        }
+
         return {
           exists: true,
           slug,
@@ -279,7 +306,18 @@ class RenderRunner extends EventEmitter {
       fs.mkdirSync(outputDir, { recursive: true });
     }
 
-    const targetFps: 30 | 60 = options?.fps === 60 ? 60 : 30;
+    let targetFps: 30 | 60 = options?.fps === 60 ? 60 : options?.fps === 30 ? 30 : 30;
+    if (!options?.fps) {
+      try {
+        const baseJsonPath = path.join(dataDir, "rendered.base.json");
+        if (fs.existsSync(baseJsonPath)) {
+          const baseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+          if (baseMeta?.fps === 60 || baseMeta?.fps === 30) {
+            targetFps = baseMeta.fps;
+          }
+        }
+      } catch {}
+    }
 
     // If this exact slug is already running, return it (or if queued, update its fps)
     if (this.currentTask && this.currentTask.status === "running" && this.currentTask.slug === slug) {
@@ -548,12 +586,151 @@ class RenderRunner extends EventEmitter {
         return;
       }
 
-      // 3. Get or build cached Remotion bundle (0ms on cache hit)
+      // 3. Load edit-plan/moments and decide Full vs Partial Blur vs Cache-Reuse render mode
+      const rawEditPlan: EditPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+      const momentsFile: MomentsFile = fs.existsSync(momentsPath)
+        ? JSON.parse(fs.readFileSync(momentsPath, "utf-8"))
+        : {
+            metadata: {
+              url: "",
+              viewportWidth: 1920,
+              viewportHeight: 1080,
+              totalDurationMs: 10000,
+              recordingStart: new Date().toISOString(),
+            },
+            moments: [],
+          };
+
+      const scaledEditPlan = scaleEditPlanForFps(rawEditPlan, momentsFile, targetFps);
+      const baseMp4Path = path.join(dataDir, "rendered.base.mp4");
+      const baseJsonPath = path.join(dataDir, "rendered.base.json");
+      const latestSrcMtimeMs = getLatestMtimeMs(path.join(rootDir, "src"));
+
+      const partialPlan = planPartialBlurRender({
+        dataDir,
+        targetFps,
+        recordingPath,
+        latestSrcMtimeMs,
+        scaledEditPlan,
+        momentsFile,
+      });
+
+      const saveRenderedBaseMeta = (preserveOutputNarSig = false) => {
+        let prevOutputNarSig: string | undefined;
+        if (preserveOutputNarSig && fs.existsSync(baseJsonPath)) {
+          try {
+            const oldMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+            if (typeof oldMeta?.outputNarrationSignature === "string") {
+              prevOutputNarSig = oldMeta.outputNarrationSignature;
+            }
+          } catch {}
+        }
+        const baseMeta: RenderedBaseMeta = {
+          fps: targetFps,
+          width: 1920,
+          height: 1080,
+          bakedIntroDurationMs: Number(scaledEditPlan.narration?.bakedIntroDurationMs || 0),
+          totalDurationFrames: scaledEditPlan.totalDurationFrames,
+          planFps: targetFps,
+          timeRegions: scaledEditPlan.timeRegions || [],
+          nonBlurSignature: partialPlan.nonBlurSignature,
+          blurRegionsSnapshot: cloneBlurRegionsSnapshot(scaledEditPlan.blurRegions),
+          outputNarrationSignature: prevOutputNarSig,
+        };
+        fs.writeFileSync(baseJsonPath, JSON.stringify(baseMeta, null, 2), "utf-8");
+      };
+
+      const emitSubStageProgress = (percent: number, stageLabel: string) => {
+        const clamped = Math.max(0, Math.min(99, Math.round(percent)));
+        if (clamped > (task.progress ?? 0) || stageLabel) {
+          task.progress = Math.max(task.progress ?? 0, clamped);
+          task.progressPercent = task.progress;
+          const filled = Math.min(20, Math.max(0, Math.round((task.progress / 100) * 20)));
+          const empty = 20 - filled;
+          const bar = `[${"█".repeat(filled)}${"░".repeat(empty)}]`;
+          this.logForTask(task, `🎞️ [${slug}] ${stageLabel}: ${bar} ${task.progress}%`, true);
+          this.emit("progress", task);
+        }
+      };
+
+      const finalizeOutputFromBase = async (allowPartialOutputPatch = false) => {
+        saveRenderedBaseMeta(allowPartialOutputPatch);
+        try {
+          if (allowPartialOutputPatch && partialPlan.dirtyRanges.length > 0) {
+            this.logForTask(
+              task,
+              `  * 최종 MP4 키프레임 부분 패치 시도 (무변경 구간·오디오 -c copy 유지)...`
+            );
+            const patchRes = await fastApplyPartialBlurToOutputMp4({
+              slug,
+              dirtyRanges: partialPlan.dirtyRanges,
+              onProgress: (ratio) => emitSubStageProgress(87 + ratio * 12, "최종 MP4 부분 패치"),
+            });
+            if (patchRes.updated) {
+              this.logForTask(task, `  ✅ 최종 MP4 키프레임 초고속 패치 완료 (무재인코딩 -c copy)`);
+              return;
+            }
+          }
+
+          this.logForTask(task, `  * 자막·음성 고속 레이어 합성 중 (rendered.base.mp4 -> output/${slug}.mp4)...`);
+          let lastPct = -1;
+          const fastRes = await fastApplyNarrationToRenderedMp4(slug, {
+            onProgress: (ratio) => {
+              const p = Math.round(88 + ratio * 11);
+              if (p > lastPct) {
+                lastPct = p;
+                emitSubStageProgress(p, "자막·음성 합성");
+              }
+            },
+          });
+          if (!fastRes.updated) {
+            linkOrCopyFileSync(baseMp4Path, outputFilePath);
+          }
+        } catch (composeErr) {
+          console.warn(`[RenderRunner] 자막·음성 합성 폴백 복사:`, composeErr);
+          linkOrCopyFileSync(baseMp4Path, outputFilePath);
+        }
+      };
+
+      if (partialPlan.mode === "skip-remotion" && fs.existsSync(baseMp4Path)) {
+        task.totalFrames = scaledEditPlan.totalDurationFrames;
+        this.logForTask(task, `⚡ [고속 캐시 재사용] ${partialPlan.reason}`);
+        task.progress = 60;
+        task.progressPercent = 60;
+        this.emit("progress", task);
+
+        await finalizeOutputFromBase(false);
+
+        task.endTime = Date.now();
+        const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
+        if (fs.existsSync(outputFilePath)) {
+          const stat = fs.statSync(outputFilePath);
+          const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
+          task.status = "completed";
+          task.progress = 100;
+          task.progressPercent = 100;
+          task.renderedFrames = task.totalFrames;
+          task.currentFrame = task.totalFrames;
+          task.outputSizeBytes = stat.size;
+          this.logForTask(
+            task,
+            `\n🎉 [렌더링 완료!] '${slug}' 최종 MP4 고속 갱신 완료 (${sizeMb}MB, ${targetFps}fps, 소요 시간: ${elapsed}초)`
+          );
+        } else {
+          task.status = "failed";
+          task.error = "고속 재합성 출력 파일 생성 실패";
+          this.logForTask(task, `❌ [렌더링 실패] '${slug}' 고속 재합성에 실패했습니다.`);
+        }
+        this.emit("status", task);
+        return;
+      }
+
+      // 4. Get or build cached Remotion bundle (0ms on cache hit)
       bundleDir = await this.getOrBuildRemotionBundle(rootDir, task);
 
       if ((task.status as string) === "stopped") return;
 
-      // 4. Stage isolated scenario video & narration assets into bundleDir/public and rootDir/public via NTFS hardlinks (0ms)
+      // 5. Stage isolated scenario video & narration assets into bundleDir/public and rootDir/public via NTFS hardlinks (0ms)
       const videoRelPath = `renders/${stageFolderName}/recording.mp4`;
       const publicStageVideo = path.join(rootDir, "public", "renders", stageFolderName, "recording.mp4");
       const bundleStageVideo = path.join(bundleDir, "public", "renders", stageFolderName, "recording.mp4");
@@ -575,26 +752,7 @@ class RenderRunner extends EventEmitter {
         }
       }
 
-      // 5. Build isolated inputProps JSON scaled to targetFps (30fps or 60fps) without touching src/Root.tsx
-      const rawEditPlan: EditPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
-      const momentsFile: MomentsFile = fs.existsSync(momentsPath)
-        ? JSON.parse(fs.readFileSync(momentsPath, "utf-8"))
-        : {
-            metadata: {
-              url: "",
-              viewportWidth: 1920,
-              viewportHeight: 1080,
-              totalDurationMs: 10000,
-              recordingStart: new Date().toISOString(),
-            },
-            moments: [],
-          };
-
-      const scaledEditPlan = scaleEditPlanForFps(rawEditPlan, momentsFile, targetFps);
-      task.totalFrames = scaledEditPlan.totalDurationFrames;
-
-      // 자막과 나레이션 오디오를 제외한 순수 줌/커서 베이스 영상(rendered.base.mp4)을 먼저 렌더링하고
-      // 이후 fastApplyNarrationToRenderedMp4로 자막/음성을 3초 만에 입혀 대본 수정 시 재렌더링 없이 즉시 갱신 가능하게 함
+      // 6. Build isolated inputProps JSON scaled to targetFps (30fps or 60fps) without touching src/Root.tsx
       const baseEditPlan: EditPlan = {
         ...scaledEditPlan,
         narration: scaledEditPlan.narration
@@ -605,8 +763,6 @@ class RenderRunner extends EventEmitter {
             }
           : undefined,
       };
-      const baseMp4Path = path.join(dataDir, "rendered.base.mp4");
-      const baseJsonPath = path.join(dataDir, "rendered.base.json");
 
       const inputProps = {
         editPlan: baseEditPlan,
@@ -621,12 +777,13 @@ class RenderRunner extends EventEmitter {
       const concurrency = Math.max(4, Math.min(8, Math.floor(cpuThreads * 0.7)));
       const remotionCliPath = path.join(rootDir, "node_modules", "@remotion", "cli", "remotion-cli.js");
 
-      const cliArgs = [
+      const commonCliPrefix = [
         remotionCliPath,
         "render",
         bundleDir,
         "ScreenDemo",
-        `data/${slug}/rendered.base.mp4`,
+      ];
+      const commonCliSuffix = [
         `--props=${propsFilePath}`,
         "--gl=angle",
         `--concurrency=${concurrency}`,
@@ -636,17 +793,21 @@ class RenderRunner extends EventEmitter {
         "--overwrite",
       ];
 
-      this.logForTask(
-        task,
-        `  * 설정: ${targetFps}fps (총 ${scaledEditPlan.totalDurationFrames}프레임) · 멀티코어 ${concurrency}스레드 · JPEG/veryfast 가속`
-      );
-      this.emit("status", task);
-
+      const tempPartialFiles: string[] = [];
+      const tempStitchedPath = path.join(dataDir, `.render-base-stitched-${task.id}.mp4`);
       const cleanupStaging = () => {
         try {
           if (fs.existsSync(propsFilePath)) {
             fs.unlinkSync(propsFilePath);
           }
+        } catch {}
+        for (const pf of tempPartialFiles) {
+          try {
+            if (fs.existsSync(pf)) fs.unlinkSync(pf);
+          } catch {}
+        }
+        try {
+          if (fs.existsSync(tempStitchedPath)) fs.unlinkSync(tempStitchedPath);
         } catch {}
         try {
           const pubStageDir = path.join(rootDir, "public", "renders", stageFolderName);
@@ -664,196 +825,189 @@ class RenderRunner extends EventEmitter {
         } catch {}
       };
 
-      await new Promise<void>((resolve) => {
-        const child = spawn(process.execPath, cliArgs, {
-          cwd: rootDir,
-          shell: false,
-          env: { ...process.env, FORCE_COLOR: "1" },
-        });
+      let renderExitCode = 0;
+      let baseReady = false;
+      let partialSucceeded = false;
 
-        this.childProcess = child;
+      if (partialPlan.mode === "partial") {
+        task.totalFrames = partialPlan.dirtyFrameCount;
+        this.logForTask(
+          task,
+          `⚡ [부분 렌더링 모드] ${partialPlan.reason} (${targetFps}fps · 멀티코어 ${concurrency}스레드)`
+        );
+        this.emit("status", task);
 
-        let isRenderingFrames = false;
-        let lastLoggedPercent = -1;
-        let lastLogTime = 0;
-        let stdoutBuffer = "";
+        let renderedSoFar = 0;
+        for (let i = 0; i < partialPlan.dirtyRanges.length; i++) {
+          if ((task.status as string) === "stopped") break;
+          const r = partialPlan.dirtyRanges[i];
+          const chunkCount = r.endFrame - r.startFrame + 1;
+          const chunkRel = `data/${slug}/.render-partial-${task.id}-${i}.mp4`;
+          const chunkAbs = path.join(rootDir, chunkRel);
+          tempPartialFiles.push(chunkAbs);
 
-        child.stdout.on("data", (data) => {
-          const rawText = data.toString("utf-8");
-          stdoutBuffer += rawText;
+          this.logForTask(
+            task,
+            `  * 부분 구간 #${i + 1}/${partialPlan.dirtyRanges.length}: 프레임 ${r.startFrame}~${r.endFrame} (${chunkCount}f)`
+          );
 
-          const chunks = stdoutBuffer.split(/[\r\n]+/);
-          if (!rawText.endsWith("\n") && !rawText.endsWith("\r")) {
-            stdoutBuffer = chunks.pop() || "";
-          } else {
-            stdoutBuffer = "";
+          const chunkArgs = [
+            ...commonCliPrefix,
+            chunkRel,
+            ...commonCliSuffix,
+            `--frames=${r.startFrame}-${r.endFrame}`,
+          ];
+
+          renderExitCode = await this.runRemotionCliRender({
+            rootDir,
+            cliArgs: chunkArgs,
+            task,
+            slug,
+            targetFps,
+            frameOffset: renderedSoFar,
+            overallTotalFrames: partialPlan.dirtyFrameCount,
+            maxProgressPercent: 75,
+          });
+          if (renderExitCode !== 0 || (task.status as string) === "stopped") {
+            break;
           }
+          renderedSoFar += chunkCount;
+        }
 
-          for (const rawLine of chunks) {
-            const line = rawLine.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, "").trim();
-            if (!line) continue;
+        if ((task.status as string) === "stopped") {
+          cleanupStaging();
+          return;
+        }
 
-            if (line.includes("Composition ") || line.includes("Concurrency ") || line.includes("Codec ")) {
-              isRenderingFrames = true;
-              lastLoggedPercent = -1;
-              this.logForTask(task, line);
-              continue;
-            }
+        if (renderExitCode === 0) {
+          try {
+            emitSubStageProgress(76, "베이스 키프레임 병합 준비");
+            this.logForTask(
+              task,
+              `  * FFmpeg 프레임 정밀 병합 중 (기존 베이스 + 수정 구간 ${partialPlan.dirtyRanges.length}개)...`
+            );
 
-            const percentMatch = line.match(/(\d+(?:\.\d+)?)%/);
-            const frameMatch = line.match(/(\d+)\s*(?:\/|of)\s*(\d+)/i);
-
-            if (isRenderingFrames && (frameMatch || percentMatch)) {
-              let percent = 0;
-              let currentFrame = 0;
-              let totalFrames = task.totalFrames || 0;
-
-              if (frameMatch) {
-                currentFrame = parseInt(frameMatch[1], 10);
-                totalFrames = parseInt(frameMatch[2], 10);
-                if (totalFrames > 0) {
-                  percent = Math.round((currentFrame / totalFrames) * 100);
+            let lastStitchPct = 76;
+            const stitchRes = await stitchPartialRenderedBase({
+              baseMp4Path,
+              totalFrames: scaledEditPlan.totalDurationFrames,
+              fps: targetFps,
+              dirtyRanges: partialPlan.dirtyRanges,
+              chunkPaths: tempPartialFiles,
+              tempOutPath: tempStitchedPath,
+              onProgress: (ratio) => {
+                const p = Math.round(76 + ratio * 11);
+                if (p > lastStitchPct) {
+                  lastStitchPct = p;
+                  emitSubStageProgress(p, "베이스 GOP 병합");
                 }
-              } else if (percentMatch) {
-                percent = Math.round(parseFloat(percentMatch[1]));
-              }
-
-              task.progress = percent;
-              task.progressPercent = percent;
-              if (currentFrame > 0) {
-                task.renderedFrames = currentFrame;
-                task.currentFrame = currentFrame;
-              }
-              if (totalFrames > 0) task.totalFrames = totalFrames;
-
-              const now = Date.now();
-              if (percent > lastLoggedPercent || now - lastLogTime >= 450 || percent === 100) {
-                lastLoggedPercent = percent;
-                lastLogTime = now;
-                const filled = Math.min(20, Math.max(0, Math.round((percent / 100) * 20)));
-                const empty = 20 - filled;
-                const bar = `[${"█".repeat(filled)}${"░".repeat(empty)}]`;
-                const frameInfo = totalFrames > 0 ? ` (${currentFrame}/${totalFrames}f · ${targetFps}fps)` : "";
-                this.logForTask(task, `🎞️ [${slug}] 렌더링: ${bar} ${percent}%${frameInfo}`, true);
-                this.emit("progress", task);
-              }
-              continue;
+              },
+            });
+            baseReady = fs.existsSync(baseMp4Path);
+            partialSucceeded = baseReady;
+            if (baseReady) {
+              this.logForTask(
+                task,
+                `  ✅ 베이스 병합 완료 (${stitchRes.mode === "gop-copy" ? "키프레임 무재인코딩 -c copy" : "전체 트림 병합"})`
+              );
             }
-
-            if (!isRenderingFrames && percentMatch) {
-              continue;
-            }
-
-            this.logForTask(task, line);
-          }
-        });
-
-        child.stderr.on("data", (data) => {
-          const text = data.toString("utf-8");
-          if (
-            text.includes("ExperimentalWarning") ||
-            text.includes("DeprecationWarning") ||
-            text.includes("Debugger attached")
-          ) {
-            return;
-          }
-
-          const lines = text.split("\n");
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            if (
-              line.includes("[Warn]") ||
-              line.includes("WARNING") ||
-              line.includes("⚠️") ||
-              line.toLowerCase().startsWith("warning:")
-            ) {
-              this.logForTask(task, `⚠️ ${line}`);
-            } else if (line.includes("[ERR]") || line.includes("Error:") || line.includes("❌")) {
-              this.logForTask(task, `[ERR] ${line}`);
-            } else {
-              this.logForTask(task, line);
-            }
-          }
-        });
-
-        child.on("close", async (code) => {
-          this.childProcess = null;
-          cleanupStaging();
-          if (task.status === "stopped") {
-            resolve();
-            return;
-          }
-
-          if (code === 0 && fs.existsSync(baseMp4Path)) {
-            try {
-              const baseMeta: RenderedBaseMeta = {
-                fps: targetFps,
-                width: 1920,
-                height: 1080,
-                bakedIntroDurationMs: Number(scaledEditPlan.narration?.bakedIntroDurationMs || 0),
-                totalDurationFrames: scaledEditPlan.totalDurationFrames,
-                planFps: targetFps,
-                timeRegions: scaledEditPlan.timeRegions || [],
-              };
-              fs.writeFileSync(baseJsonPath, JSON.stringify(baseMeta, null, 2), "utf-8");
-              this.logForTask(task, `  * 자막·음성 고속 레이어 합성 중 (rendered.base.mp4 -> output/${slug}.mp4)...`);
-              const fastRes = await fastApplyNarrationToRenderedMp4(slug);
-              if (!fastRes.updated && !fs.existsSync(outputFilePath)) {
-                fs.copyFileSync(baseMp4Path, outputFilePath);
-              }
-            } catch (composeErr) {
-              console.warn(`[RenderRunner] 자막·음성 합성 폴백 복사:`, composeErr);
-              if (!fs.existsSync(outputFilePath)) {
-                fs.copyFileSync(baseMp4Path, outputFilePath);
-              }
-            }
-          }
-
-          task.endTime = Date.now();
-          const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
-
-          if (code === 0 && fs.existsSync(outputFilePath)) {
-            const stat = fs.statSync(outputFilePath);
-            const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
-            task.status = "completed";
-            task.progress = 100;
-            task.progressPercent = 100;
-            if (task.totalFrames) {
-              task.renderedFrames = task.totalFrames;
-              task.currentFrame = task.totalFrames;
-            }
-            task.outputSizeBytes = stat.size;
+          } catch (stitchErr: any) {
             this.logForTask(
               task,
-              `\n🎉 [렌더링 완료!] '${slug}' 최종 MP4 파일 생성 완료 (${sizeMb}MB, ${targetFps}fps, 소요 시간: ${elapsed}초)`
+              `⚠️ 부분 병합 실패(${stitchErr?.message || stitchErr}) — 전체 렌더링으로 안전 전환합니다.`
             );
-          } else {
-            task.status = "failed";
-            task.error = `종료 코드: ${code}`;
-            this.logForTask(
-              task,
-              `❌ [렌더링 실패] '${slug}' 프로세스가 비정상 종료되었습니다 (코드 ${code}, 소요 시간: ${elapsed}초)`
-            );
+            baseReady = false;
           }
+        }
 
-          this.emit("status", task);
-          resolve();
-        });
+        if (!baseReady && (task.status as string) !== "stopped") {
+          task.totalFrames = scaledEditPlan.totalDurationFrames;
+          this.logForTask(
+            task,
+            `  * 전체 렌더링 폴백 실행: ${targetFps}fps (총 ${scaledEditPlan.totalDurationFrames}프레임)`
+          );
+          const fullArgs = [
+            ...commonCliPrefix,
+            `data/${slug}/rendered.base.mp4`,
+            ...commonCliSuffix,
+          ];
+          renderExitCode = await this.runRemotionCliRender({
+            rootDir,
+            cliArgs: fullArgs,
+            task,
+            slug,
+            targetFps,
+            frameOffset: 0,
+            overallTotalFrames: scaledEditPlan.totalDurationFrames,
+            maxProgressPercent: 88,
+          });
+          baseReady = renderExitCode === 0 && fs.existsSync(baseMp4Path);
+        }
+      } else {
+        task.totalFrames = scaledEditPlan.totalDurationFrames;
+        this.logForTask(
+          task,
+          `  * 설정: ${targetFps}fps (총 ${scaledEditPlan.totalDurationFrames}프레임) · 멀티코어 ${concurrency}스레드 · JPEG/veryfast 가속`
+        );
+        this.logForTask(task, `  * 사유: ${partialPlan.reason}`);
+        this.emit("status", task);
 
-        child.on("error", (err) => {
-          this.childProcess = null;
-          cleanupStaging();
-          if (task.status !== "stopped") {
-            task.status = "failed";
-            task.error = err.message;
-            task.endTime = Date.now();
-            this.logForTask(task, `❌ [렌더러 프로세스 오류] ${err.message}`);
-            this.emit("status", task);
-          }
-          resolve();
+        const fullArgs = [
+          ...commonCliPrefix,
+          `data/${slug}/rendered.base.mp4`,
+          ...commonCliSuffix,
+        ];
+        renderExitCode = await this.runRemotionCliRender({
+          rootDir,
+          cliArgs: fullArgs,
+          task,
+          slug,
+          targetFps,
+          frameOffset: 0,
+          overallTotalFrames: scaledEditPlan.totalDurationFrames,
+          maxProgressPercent: 88,
         });
-      });
+        baseReady = renderExitCode === 0 && fs.existsSync(baseMp4Path);
+      }
+
+      cleanupStaging();
+
+      if ((task.status as string) === "stopped") {
+        return;
+      }
+
+      if (baseReady && fs.existsSync(baseMp4Path)) {
+        await finalizeOutputFromBase(partialSucceeded);
+      }
+
+      task.endTime = Date.now();
+      const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
+
+      if (baseReady && fs.existsSync(outputFilePath)) {
+        const stat = fs.statSync(outputFilePath);
+        const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
+        task.status = "completed";
+        task.progress = 100;
+        task.progressPercent = 100;
+        if (task.totalFrames) {
+          task.renderedFrames = task.totalFrames;
+          task.currentFrame = task.totalFrames;
+        }
+        task.outputSizeBytes = stat.size;
+        this.logForTask(
+          task,
+          `\n🎉 [렌더링 완료!] '${slug}' 최종 MP4 파일 생성 완료 (${sizeMb}MB, ${targetFps}fps, 소요 시간: ${elapsed}초)`
+        );
+      } else {
+        task.status = "failed";
+        task.error = `종료 코드: ${renderExitCode}`;
+        this.logForTask(
+          task,
+          `❌ [렌더링 실패] '${slug}' 프로세스가 비정상 종료되었습니다 (코드 ${renderExitCode}, 소요 시간: ${elapsed}초)`
+        );
+      }
+
+      this.emit("status", task);
     } catch (err: any) {
       if (task.status !== "stopped") {
         task.status = "failed";
@@ -883,6 +1037,20 @@ class RenderRunner extends EventEmitter {
           }
         }
       } catch {}
+      try {
+        if (fs.existsSync(dataDir)) {
+          for (const entry of fs.readdirSync(dataDir)) {
+            if (
+              entry.startsWith(`.render-partial-${task.id}-`) ||
+              entry === `.render-base-stitched-${task.id}.mp4`
+            ) {
+              try {
+                fs.unlinkSync(path.join(dataDir, entry));
+              } catch {}
+            }
+          }
+        }
+      } catch {}
 
       // Advance to next queued render task if any
       if (this.queue.length > 0) {
@@ -893,6 +1061,165 @@ class RenderRunner extends EventEmitter {
         void this.executeTask(nextTask);
       }
     }
+  }
+
+  private runRemotionCliRender(params: {
+    rootDir: string;
+    cliArgs: string[];
+    task: RenderTask;
+    slug: string;
+    targetFps: 30 | 60;
+    frameOffset: number;
+    overallTotalFrames: number;
+    maxProgressPercent: number;
+  }): Promise<number> {
+    const {
+      rootDir,
+      cliArgs,
+      task,
+      slug,
+      targetFps,
+      frameOffset,
+      overallTotalFrames,
+      maxProgressPercent,
+    } = params;
+
+    return new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, cliArgs, {
+        cwd: rootDir,
+        shell: false,
+        env: { ...process.env, FORCE_COLOR: "1" },
+      });
+
+      this.childProcess = child;
+
+      let isRenderingFrames = false;
+      let lastLoggedPercent = -1;
+      let lastLogTime = 0;
+      let stdoutBuffer = "";
+
+      child.stdout.on("data", (data) => {
+        const rawText = data.toString("utf-8");
+        stdoutBuffer += rawText;
+
+        const chunks = stdoutBuffer.split(/[\r\n]+/);
+        if (!rawText.endsWith("\n") && !rawText.endsWith("\r")) {
+          stdoutBuffer = chunks.pop() || "";
+        } else {
+          stdoutBuffer = "";
+        }
+
+        for (const rawLine of chunks) {
+          const line = rawLine.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, "").trim();
+          if (!line) continue;
+
+          if (line.includes("Composition ") || line.includes("Concurrency ") || line.includes("Codec ")) {
+            isRenderingFrames = true;
+            lastLoggedPercent = -1;
+            this.logForTask(task, line);
+            continue;
+          }
+
+          const percentMatch = line.match(/(\d+(?:\.\d+)?)%/);
+          const frameMatch = line.match(/(\d+)\s*(?:\/|of)\s*(\d+)/i);
+
+          if (isRenderingFrames && (frameMatch || percentMatch)) {
+            let localCurrent = 0;
+            let localTotal = overallTotalFrames;
+            let globalPercent = 0;
+
+            if (frameMatch) {
+              localCurrent = parseInt(frameMatch[1], 10);
+              localTotal = Math.max(1, parseInt(frameMatch[2], 10));
+              const globalCurrent = frameOffset + localCurrent;
+              globalPercent = Math.min(
+                maxProgressPercent,
+                Math.round((globalCurrent / Math.max(1, overallTotalFrames)) * maxProgressPercent)
+              );
+              task.renderedFrames = globalCurrent;
+              task.currentFrame = globalCurrent;
+              task.totalFrames = overallTotalFrames;
+            } else if (percentMatch) {
+              const localRatio = Math.max(0, Math.min(1, parseFloat(percentMatch[1]) / 100));
+              const approxLocal = Math.round(localRatio * localTotal);
+              const globalCurrent = frameOffset + approxLocal;
+              globalPercent = Math.min(
+                maxProgressPercent,
+                Math.round((globalCurrent / Math.max(1, overallTotalFrames)) * maxProgressPercent)
+              );
+            }
+
+            task.progress = globalPercent;
+            task.progressPercent = globalPercent;
+
+            const now = Date.now();
+            if (globalPercent > lastLoggedPercent || now - lastLogTime >= 450 || localCurrent >= localTotal) {
+              lastLoggedPercent = globalPercent;
+              lastLogTime = now;
+              const filled = Math.min(20, Math.max(0, Math.round((globalPercent / 100) * 20)));
+              const empty = 20 - filled;
+              const bar = `[${"█".repeat(filled)}${"░".repeat(empty)}]`;
+              const shownFrame = task.currentFrame ?? frameOffset + localCurrent;
+              const frameInfo =
+                overallTotalFrames > 0
+                  ? ` (${shownFrame}/${overallTotalFrames}f · ${targetFps}fps)`
+                  : "";
+              this.logForTask(task, `🎞️ [${slug}] 렌더링: ${bar} ${globalPercent}%${frameInfo}`, true);
+              this.emit("progress", task);
+            }
+            continue;
+          }
+
+          if (!isRenderingFrames && percentMatch) {
+            continue;
+          }
+
+          this.logForTask(task, line);
+        }
+      });
+
+      child.stderr.on("data", (data) => {
+        const text = data.toString("utf-8");
+        if (
+          text.includes("ExperimentalWarning") ||
+          text.includes("DeprecationWarning") ||
+          text.includes("Debugger attached")
+        ) {
+          return;
+        }
+
+        const lines = text.split("\n");
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          if (
+            line.includes("[Warn]") ||
+            line.includes("WARNING") ||
+            line.includes("⚠️") ||
+            line.toLowerCase().startsWith("warning:")
+          ) {
+            this.logForTask(task, `⚠️ ${line}`);
+          } else if (line.includes("[ERR]") || line.includes("Error:") || line.includes("❌")) {
+            this.logForTask(task, `[ERR] ${line}`);
+          } else {
+            this.logForTask(task, line);
+          }
+        }
+      });
+
+      child.on("close", (code) => {
+        this.childProcess = null;
+        resolve(code ?? 1);
+      });
+
+      child.on("error", (err) => {
+        this.childProcess = null;
+        if (task.status !== "stopped") {
+          this.logForTask(task, `❌ [렌더러 프로세스 오류] ${err.message}`);
+        }
+        resolve(1);
+      });
+    });
   }
 
   stopCurrentTask(slug?: string): boolean {

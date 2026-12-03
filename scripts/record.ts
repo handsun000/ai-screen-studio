@@ -6,15 +6,37 @@ setupBundledEnvironment(path.resolve(__dirname, ".."));
 
 import { chromium, type Browser, type Page, type BrowserContext, type Locator } from "playwright";
 import * as fs from "fs";
-import * as readline from "readline";
-import { execSync } from "child_process";
+import { spawnSync } from "child_process";
 import { getVideoMetadata } from "@remotion/renderer";
 import type { BrowsePlan, BrowsePlanAction, Moment, MomentsFile, BoundingBox, SensitiveElementCandidate } from "../src/types";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
 import { selfHealElement, saveHealedPlan } from "../src/services/elementSelfHealer";
-import { findExistingAuthSession, syncAuthSession } from "../src/services/authManager";
+import { findExistingAuthSession, isSessionValid as checkAuthSessionValid, syncAuthSession } from "../src/services/authManager";
 import { captureSiteBrandFromLivePage } from "../src/services/siteBrandService";
 import { generateNarrationScript } from "../src/services/narrationService";
+import {
+  sortSelectorsBySpecificity,
+  type TargetHtmlFingerprint,
+  parseTargetHtmlFingerprint,
+  evaluateVisibleCandidatesByTargetHtml,
+  pickBestVisibleCandidateByTargetHtml,
+  clampToViewport,
+  findVisibleInPageOrFrames,
+} from "../src/services/recorder/selectorUtils";
+import {
+  getSettledBoundingBox,
+  resolveAtomicTarget,
+  triggerClickVisualizer,
+  isElementDisabled,
+  isOptionalAction,
+  isCriticalAction,
+  isNonCriticalSubOption,
+  canSafelySkipFailedAction,
+  markActionAndFollowupWaitForPruning,
+} from "../src/services/recorder/actionSafety";
+import { waitForEnter, bringWindowToForeground } from "../src/services/recorder/windowUtils";
+
+export { isOptionalAction, isCriticalAction, isNonCriticalSubOption, canSafelySkipFailedAction };
 
 // Universal runtime tracking for created entities across scenarios
 const currentRuntimeVariables = new Map<string, string>();
@@ -24,291 +46,6 @@ const runtimeEntityIdMap = new Map<string, string>();
 // Tracks entity titles/names typed during the current recording session so that if both an old
 // leftover demo item and a newly created item with the same title exist on screen, the newly created one is preferred.
 const runtimeCreatedTitles = new Set<string>();
-
-/**
- * Computes a specificity score for candidate selectors.
- * Specific text matches (:has-text) and unique IDs are given highest priority,
- * while broad catch-all classes (.fc-event:visible, tr:visible, a:visible) are penalized
- * so they act only as true last-resort fallbacks.
- */
-function computeSelectorSpecificityScore(s: string): number {
-  let score = 0;
-  const lower = s.toLowerCase().trim();
-
-  // 1. ID selectors (#id is unique in DOM - MUST always take highest priority over generic text matches!)
-  if (/#([a-zA-Z0-9_-]+)/.test(s)) {
-    score += 160;
-  }
-
-  // 2. Exact attribute values ([name='...'], [data-app-type-ordr='...'], [value='...'], etc.)
-  if (/\[[a-zA-Z0-9_-]+(=|\*=|\^=|\$=)/.test(s)) {
-    score += 130;
-  }
-
-  // 3. Structural DOM hierarchy path (e.g. div#id > ul > li:nth-of-type(1) > button)
-  if (s.includes(">")) {
-    score += 110;
-  }
-
-  // 4. Text-matching pseudos (:has-text, :text, :text-is)
-  if (lower.includes(":has-text(") || lower.includes(":text(") || lower.includes(":text-is(")) {
-    score += 90;
-  }
-
-  // 5. Modal / Dialog / Section Scoping (.ui-dialog:visible, #snb, header)
-  if (lower.includes(".ui-dialog") || lower.includes(".modal") || lower.includes("#snb") || lower.includes("header")) {
-    score += 25;
-  }
-
-  // 6. Positionals (:first-child, :last-child, :nth-child, :nth-of-type)
-  if (lower.includes(":first-child") || lower.includes(":last-child") || lower.includes(":nth-child") || lower.includes(":nth-of-type")) {
-    score += 20;
-  }
-
-  // 7. Multiple classes (e.g. .fc-event-title, .btn.btn_primary)
-  const classMatches = s.match(/\.[a-zA-Z0-9_-]+/g);
-  if (classMatches) {
-    score += Math.min(20, classMatches.length * 5);
-  }
-
-  // 8. BROAD CATCH-ALL PENALTIES:
-  // Catch-all generic classes that match dozens/hundreds of elements must NOT precede specific filters!
-  if (/^\.fc-event(:visible)?$/.test(lower) || /^\.fc-day-grid-event(:visible)?$/.test(lower) || /^\.fc-time-grid-event(:visible)?$/.test(lower)) {
-    score -= 60; // Broad calendar event catch-all
-  }
-  if (/^\.item(:visible)?$/.test(lower) || /^\.row(:visible)?$/.test(lower) || /^\.card(:visible)?$/.test(lower)) {
-    score -= 60;
-  }
-  // Pure bare tag catch-alls (e.g. "a", "button", "div", "tr", "td", "li", "span", "p" with only :visible)
-  if (/^(a|button|input|div|tr|td|li|span|p)(:visible)?$/.test(lower)) {
-    score -= 80;
-  }
-
-  return score;
-}
-
-function sortSelectorsBySpecificity(parts: string[]): string[] {
-  return [...parts].sort((a, b) => {
-    return computeSelectorSpecificityScore(b) - computeSelectorSpecificityScore(a);
-  });
-}
-
-interface TargetHtmlFingerprint {
-  tag: string;
-  id: string;
-  attrs: Record<string, string>;
-  classes: string[];
-  childHooks: string[];
-  childDataAttrs: Record<string, string>;
-  text: string;
-  compactText: string;
-}
-
-function parseTargetHtmlFingerprint(rawTargetHtml?: string): TargetHtmlFingerprint | null {
-  if (!rawTargetHtml || typeof rawTargetHtml !== "string") return null;
-  let targetHtml = rawTargetHtml;
-  for (const [oldId, newId] of runtimeEntityIdMap.entries()) {
-    if (oldId && newId && oldId !== newId && targetHtml.includes(oldId)) {
-      targetHtml = targetHtml.split(oldId).join(newId);
-    }
-  }
-  const decoded = targetHtml
-    .replace(/&nbsp;|&#160;/gi, " ")
-    .replace(/&gt;|&#62;/gi, ">")
-    .replace(/&lt;|&#60;/gi, "<")
-    .replace(/&quot;|&#34;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&amp;|&#38;/gi, "&")
-    .trim();
-  const openTagMatch = decoded.match(/^<([a-zA-Z0-9]+)([^<>]*)/);
-  if (!openTagMatch) return null;
-  const tag = openTagMatch[1].toLowerCase();
-  const rawAttrs = openTagMatch[2]
-    .replace(/\s+(?:oldtitle|data-original-title|data-qtip|aria-describedby)=["'][^"']*["']/gi, "")
-    .replace(/\s+(?:oldtitle|data-original-title|data-qtip|aria-describedby)=["'][^"']*$/gi, "");
-  const innerHtml = decoded.slice(openTagMatch[0].length);
-
-  const idMatch = rawAttrs.match(/(?:^|\s)id=["']([^"']+)["']/i);
-  const rawId = idMatch ? idMatch[1].trim() : "";
-  const isUnstableId =
-    /^(ui-id-|jqg|ext-gen|select2-|mceu_|cke_|tinymce|mentiony-|th\d+$|dp\d+$|ADRGR\d+$|[0-9]+$)/i.test(rawId) ||
-    /[0-9a-f]{8,}/i.test(rawId);
-  const id = !isUnstableId ? rawId : "";
-
-  const ignoredDataAttrRegex = /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-)/i;
-  const attrs: Record<string, string> = {};
-  for (const attrKey of ["name", "title", "type", "value", "role", "placeholder", "for"]) {
-    const m = rawAttrs.match(new RegExp(`(?:^|\\s)${attrKey}=["']([^"']+)["']`, "i"));
-    if (m && m[1].trim()) {
-      attrs[attrKey] = m[1].trim();
-    }
-  }
-  for (const dm of rawAttrs.matchAll(/\b(data-[a-zA-Z0-9_-]+)=["']([^"']+)["']/gi)) {
-    const k = dm[1].toLowerCase();
-    const v = dm[2].trim();
-    if (!ignoredDataAttrRegex.test(k) && v && v.toLowerCase() !== "empty") {
-      attrs[k] = v;
-    }
-  }
-
-  const transientClsRegex =
-    /^(?:active|hover|focus|open|on|selected|disabled|chkbox_on|rdobtn_on|ico_chk_on|dynatree-expanded|dynatree-active|dynatree-focused|dynatree-selected|ui-state-hover|ui-state-focus|ui-state-active|_toolTip)$/i;
-  const clsMatch = rawAttrs.match(/\bclass=["']([^"']+)["']/i);
-  const classes = clsMatch
-    ? clsMatch[1]
-        .split(/\s+/)
-        .map((c) => c.trim())
-        .filter((c) => c && !transientClsRegex.test(c))
-    : [];
-
-  const childHooks: string[] = [];
-  for (const cm of innerHtml.matchAll(/\bclass=["']([^"']+)["']/gi)) {
-    for (const tok of cm[1].split(/\s+/)) {
-      if (
-        /^(?:scvr\d+|plt_\d+|_[a-zA-Z0-9_-]{3,})$/.test(tok) &&
-        !/^_(?:search_option|search|blind|hide|hidden|punchHandle|appendBtn|writeBtn|lineSelect|addBtn|delBtn|selectBtn|setProcess|write|toolTip)$/i.test(tok)
-      ) {
-        if (!childHooks.includes(tok)) childHooks.push(tok);
-      }
-    }
-  }
-
-  const childDataAttrs: Record<string, string> = {};
-  for (const cdm of innerHtml.matchAll(/\b(data-[a-zA-Z0-9_-]+)=["']([^"']+)["']/gi)) {
-    const k = cdm[1].toLowerCase();
-    const v = cdm[2].trim();
-    if (!ignoredDataAttrRegex.test(k) && v && v.toLowerCase() !== "empty") {
-      childDataAttrs[k] = v;
-    }
-  }
-
-  const text = decoded
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const compactText = text.replace(/\s+/g, "");
-
-  return { tag, id, attrs, classes, childHooks, childDataAttrs, text, compactText };
-}
-
-async function evaluateVisibleCandidatesByTargetHtml(
-  loc: Locator,
-  visibleIndices: number[],
-  fp: TargetHtmlFingerprint,
-  preferNewEntityIdOverOldDemoId: boolean = false
-): Promise<{ locator: Locator; isUniqueWinner: boolean }> {
-  if (visibleIndices.length <= 1) {
-    return { locator: loc.nth(visibleIndices[0] ?? 0), isUniqueWinner: true };
-  }
-  try {
-    const evalRes = await loc.evaluateAll(
-      (els, { fp, indices, preferNewEntityIdOverOldDemoId }) => {
-        let bestIdx = indices[0];
-        let bestScore = -9999;
-        let bestScoreCount = 0;
-
-        for (const idx of indices) {
-          const el = els[idx] as HTMLElement | undefined;
-          if (!el) continue;
-          let score = 0;
-
-          if (fp.id) {
-            if (el.id === fp.id) score += 500;
-            else score -= 300;
-          }
-
-          for (const [k, v] of Object.entries(fp.attrs)) {
-            const actual = (el.getAttribute(k) || "").trim();
-            if (k.startsWith("data-")) {
-              const isEntityIdAttr = k.endsWith("-id") && k !== "data-menu-id" && k !== "data-folder-id" && k !== "data-up-page-id";
-              if (preferNewEntityIdOverOldDemoId && isEntityIdAttr) {
-                // If this entity title was newly created in the current recording session and v is still the unmapped
-                // old demonstration ID, prefer the element with a NEW ID (actual !== v) over any leftover old demo item!
-                if (actual && actual !== v) score += 350;
-                else if (actual === v) score -= 250;
-              } else {
-                if (actual === v) score += 350;
-                else if (actual) score -= 300;
-                else score -= 120;
-              }
-            } else if (k === "name" || k === "for" || k === "value") {
-              if (actual === v) score += 240;
-              else if (actual) score -= 180;
-            } else if (k === "title" || k === "placeholder") {
-              const oldTitle = (el.getAttribute("data-original-title") || el.getAttribute("oldtitle") || "").trim();
-              if (actual === v || oldTitle === v) score += 200;
-              else if (actual && actual !== v) score -= 150;
-            } else if (actual === v) {
-              score += 50;
-            }
-          }
-
-          for (const cls of fp.classes) {
-            if (el.classList && el.classList.contains(cls)) {
-              score += 25;
-            }
-          }
-
-          for (const chCls of fp.childHooks) {
-            if (el.querySelector && el.querySelector(`.${chCls}`)) {
-              score += 280;
-            } else {
-              score -= 120;
-            }
-          }
-
-          for (const [ck, cv] of Object.entries(fp.childDataAttrs)) {
-            try {
-              if (el.querySelector && el.querySelector(`[${ck}='${cv.replace(/'/g, "\\'")}']`)) {
-                score += 280;
-              }
-            } catch {}
-          }
-
-          if (fp.compactText && el.tagName.toLowerCase() !== "input" && el.tagName.toLowerCase() !== "textarea") {
-            const rawElText = (el.innerText || el.textContent || "").replace(/\s+/g, "");
-            if (rawElText === fp.compactText) {
-              score += 220;
-            } else if (rawElText && (rawElText.includes(fp.compactText) || fp.compactText.includes(rawElText))) {
-              score += 90;
-            } else if (rawElText) {
-              score -= 120;
-            }
-          }
-
-          if (score > bestScore) {
-            bestScore = score;
-            bestIdx = idx;
-            bestScoreCount = 1;
-          } else if (score === bestScore) {
-            bestScoreCount++;
-          }
-        }
-        return {
-          bestIdx,
-          isUniqueWinner: bestScore > 0 && bestScoreCount === 1,
-        };
-      },
-      { fp, indices: visibleIndices, preferNewEntityIdOverOldDemoId }
-    );
-    return {
-      locator: loc.nth(typeof evalRes?.bestIdx === "number" ? evalRes.bestIdx : visibleIndices[0]),
-      isUniqueWinner: Boolean(evalRes?.isUniqueWinner),
-    };
-  } catch {
-    return { locator: loc.nth(visibleIndices[0]), isUniqueWinner: false };
-  }
-}
-
-async function pickBestVisibleCandidateByTargetHtml(
-  loc: Locator,
-  visibleIndices: number[],
-  fp: TargetHtmlFingerprint,
-  preferNewEntityIdOverOldDemoId: boolean = false
-): Promise<Locator> {
-  const res = await evaluateVisibleCandidatesByTargetHtml(loc, visibleIndices, fp, preferNewEntityIdOverOldDemoId);
-  return res.locator;
-}
 
 async function getLocatorWithWait(page: Page, action: BrowsePlanAction, isFastCheck: boolean = false): Promise<Locator | null> {
   // Ensure newly opened popup windows or navigating frames have reached DOM readiness before querying
@@ -359,90 +96,6 @@ async function getLocatorWithWait(page: Page, action: BrowsePlanAction, isFastCh
   return el;
 }
 
-function clampToViewport(
-  x: number,
-  y: number,
-  vw: number,
-  vh: number
-): { x: number; y: number } {
-  return {
-    x: Math.max(0, Math.min(vw, x)),
-    y: Math.max(0, Math.min(vh, y)),
-  };
-}
-
-function waitForEnter(): Promise<void> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  return new Promise((resolve) => {
-    rl.question("", () => {
-      rl.close();
-      resolve();
-    });
-  });
-}
-
-function bringWindowToForeground() {
-  if (process.platform !== "win32") return;
-  const psCmd = `
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public class WinTop {
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-    public static void Top() {
-        EnumWindows((hWnd, lParam) => {
-            var cn = new System.Text.StringBuilder(256);
-            GetClassName(hWnd, cn, cn.Capacity);
-            if (cn.ToString().Contains("Chrome_WidgetWin")) {
-                ShowWindow(hWnd, 9);
-                SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
-                SetForegroundWindow(hWnd);
-                SetWindowPos(hWnd, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
-            }
-            return true;
-        }, IntPtr.Zero);
-    }
-}
-'@
-[WinTop]::Top()
-`;
-  try {
-    const { spawn } = require("child_process");
-    spawn("powershell", ["-NoProfile", "-Command", psCmd], { stdio: "ignore", detached: true });
-  } catch {}
-}
-
-async function findVisibleInPageOrFrames(
-  page: Page,
-  selector: string,
-  preferLast: boolean = false
-): Promise<Locator | null> {
-  try {
-    const mainLoc = preferLast ? page.locator(selector).last() : page.locator(selector).first();
-    if (await mainLoc.isVisible().catch(() => false)) {
-      return mainLoc;
-    }
-  } catch {}
-  for (const frame of page.frames()) {
-    if (frame === page.mainFrame() || frame.isDetached()) continue;
-    try {
-      const fLoc = preferLast ? frame.locator(selector).last() : frame.locator(selector).first();
-      if (await fLoc.isVisible().catch(() => false)) {
-        return fLoc;
-      }
-    } catch {}
-  }
-  return null;
-}
-
 async function getLocator(
   page: Page,
   action: BrowsePlanAction,
@@ -452,7 +105,7 @@ async function getLocator(
 ): Promise<Locator | null> {
   const desc = (action.description || "").toLowerCase();
   const rawOriginalSelector = (action.selector || "").trim();
-  const targetHtmlFp = parseTargetHtmlFingerprint(action.targetHtml);
+  const targetHtmlFp = parseTargetHtmlFingerprint(action.targetHtml, runtimeEntityIdMap);
 
   // 1. Syntax Auto-Fixer (Heals common user input syntax errors like button:btn_svc_open -> button.btn_svc_open)
   let selector = rawOriginalSelector;
@@ -1317,495 +970,7 @@ async function getLocator(
 }
 
 
-/**
- * Waits until an element's bounding box coordinates stabilize (stops moving).
- * Critical for dynamic UI elements (jQuery UI modals, sliding panels, dropdown animations).
- */
-async function getSettledBoundingBox(
-  el: Locator,
-  timeoutMs = 1200
-): Promise<{ x: number; y: number; width: number; height: number } | null> {
-  const start = Date.now();
-  let prevBox: { x: number; y: number; width: number; height: number } | null = null;
-
-  while (Date.now() - start < timeoutMs) {
-    const box = await el.boundingBox({ timeout: 400 }).catch(() => null);
-    if (!box) {
-      await new Promise((r) => setTimeout(r, 60));
-      continue;
-    }
-    if (prevBox) {
-      const dx = Math.abs(box.x - prevBox.x);
-      const dy = Math.abs(box.y - prevBox.y);
-      const dw = Math.abs(box.width - prevBox.width);
-      const dh = Math.abs(box.height - prevBox.height);
-      if (dx < 1.5 && dy < 1.5 && dw < 1.5 && dh < 1.5) {
-        return box;
-      }
-    }
-    prevBox = box;
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  return prevBox || (await el.boundingBox({ timeout: 400 }).catch(() => null));
-}
-
-/**
- * Atomic Interactive Leaf Element Finder.
- * Prevents clicking empty white space in huge wrapper containers (div, form, wide labels, table rows).
- * If the element is a container and contains a smaller, actual interactive child, returns that leaf child.
- */
-async function resolveAtomicTarget(
-  locator: Locator,
-  isTypeAction: boolean = false,
-  desc: string = "",
-  isEyedropper: boolean = false
-): Promise<{ locator: Locator; box: { x: number; y: number; width: number; height: number } | null }> {
-  await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-  let box = await getSettledBoundingBox(locator, 1000);
-  if (!box) {
-    return { locator, box: null };
-  }
-
-  // Respect exact DOM element captured by Eyedropper for click actions — never substitute a child link/button!
-  if (isEyedropper && !isTypeAction) {
-    return { locator, box };
-  }
-
-  try {
-    const isContainer = await locator.evaluate((node) => {
-      const tag = node.tagName.toLowerCase();
-      const rect = node.getBoundingClientRect();
-      // Never drill down if this node itself is an editable surface (e.g. contenteditable title or BlockNote editor)
-      if ((node as HTMLElement).isContentEditable) {
-        return false;
-      }
-      // Never drill down inside genuine atomic interactive controls (a, button, input, textarea, select, label, [role='button'], [role='tab'])
-      if (
-        ["a", "button", "input", "textarea", "select", "label"].includes(tag) ||
-        node.getAttribute("role") === "button" ||
-        node.getAttribute("role") === "tab"
-      ) {
-        return false;
-      }
-      // Never drill down into random child buttons if this is an entire page/form layout wrapper
-      if (tag === "article" || tag === "main" || tag === "aside" || (rect.width > 500 && rect.height > 250)) {
-        return false;
-      }
-      const style = window.getComputedStyle(node);
-      if (style && style.cursor === "pointer" && rect.height <= 120) {
-        return false;
-      }
-      const isLarge = rect.width > 280 || rect.height > 80;
-      const isWrapper = ["div", "form", "section", "li", "tr", "td", "p", "ul", "ol"].includes(tag);
-      return isLarge || isWrapper;
-    });
-
-    if (isContainer) {
-      const descLower = (desc || "").toLowerCase();
-      const isCheckboxIntent = descLower.includes("체크") || descLower.includes("checkbox");
-      const isNonButtonElementClick = !isTypeAction && !isCheckboxIntent && descLower.includes("요소 클릭");
-
-      if (isNonButtonElementClick) {
-        return { locator, box };
-      }
-
-      // Find candidate interactive leaf children inside the container
-      const candidateQuery = isTypeAction
-        ? "textarea:visible, input[type='text']:visible, input:not([type='button']):not([type='submit']):not([type='checkbox']):not([type='radio']):not([type='hidden']):visible, [contenteditable='true']:visible, [contenteditable='']:visible, .note-editable:visible, .ce-paragraph:visible, div[role='textbox']:visible, .editor_body:visible, p:visible"
-        : isCheckboxIntent
-        ? "input[type='checkbox']:visible, span.dynatree-checkbox:visible, label.chkbox:visible, .input_chk:visible, input:visible"
-        : "button:not(.star_chk):not([class*='star']):not([class*='fav']):not(.btn_close):visible, a:not(.star_chk):not([class*='star']):not([class*='fav']):not(._hideHis):not(.btn_close):visible, .thmb:visible, .info:visible, .sub:visible, strong:visible, .fc-title:visible, .fc-event-title:visible, [class*='title']:visible, [class*='subject']:visible, input[type='button']:visible, input[type='submit']:visible, [role='button']:visible, input:visible, textarea:visible, select:visible, span.txt:visible, i.ico:visible";
-
-      const childCandidates = locator.locator(candidateQuery);
-      const count = await childCandidates.count().catch(() => 0);
-      if (count > 0) {
-        for (let i = 0; i < Math.min(count, 3); i++) {
-          const candidate = childCandidates.nth(i);
-          const childBox = await getSettledBoundingBox(candidate, 400);
-          if (childBox && childBox.width > 0 && childBox.height > 0) {
-            // Child must be strictly more compact than parent
-            if (childBox.width < box.width || childBox.height < box.height) {
-              return { locator: candidate, box: childBox };
-            }
-          }
-        }
-      }
-    }
-  } catch {}
-
-  return { locator, box };
-}
-
-/**
- * Injects a visual ripple animation into the page at (x, y) right when a click occurs.
- * This guarantees that in the Playwright-recorded video, the viewer sees an exact visual confirmation of the click point.
- */
-async function triggerClickVisualizer(page: Page, x: number, y: number): Promise<void> {
-  try {
-    await page.evaluate(({ cx, cy }) => {
-      const ripple = document.createElement("div");
-      ripple.className = "__demo_click_visualizer__";
-      ripple.style.position = "fixed";
-      ripple.style.left = `${cx}px`;
-      ripple.style.top = `${cy}px`;
-      ripple.style.width = "26px";
-      ripple.style.height = "26px";
-      ripple.style.marginLeft = "-13px";
-      ripple.style.marginTop = "-13px";
-      ripple.style.borderRadius = "50%";
-      ripple.style.border = "3px solid rgba(59, 130, 246, 0.9)";
-      ripple.style.backgroundColor = "rgba(147, 197, 253, 0.35)";
-      ripple.style.boxShadow = "0 0 10px rgba(59, 130, 246, 0.6)";
-      ripple.style.pointerEvents = "none";
-      ripple.style.zIndex = "2147483647";
-      ripple.style.transform = "scale(0.5)";
-      ripple.style.opacity = "1";
-      ripple.style.transition = "transform 0.35s cubic-bezier(0, 0, 0.2, 1), opacity 0.35s ease-out";
-      document.body.appendChild(ripple);
-      requestAnimationFrame(() => {
-        ripple.style.transform = "scale(1.8)";
-        ripple.style.opacity = "0";
-      });
-      setTimeout(() => {
-        ripple.remove();
-      }, 400);
-    }, { cx: x, cy: y });
-  } catch {}
-}
-
-/**
- * Accurately determines if an element is genuinely disabled in the DOM.
- * Unlike Playwright's locator.isEnabled(), this correctly handles non-form elements (a, div, span) without false positives.
- */
-async function isElementDisabled(el: Locator): Promise<boolean> {
-  try {
-    return await el.evaluate((node) => {
-      const elem = node as HTMLElement;
-      if (!elem) return false;
-      if (elem.hasAttribute("disabled")) return true;
-      if (elem.classList.contains("disabled") || elem.classList.contains("fc-state-disabled")) return true;
-      if (elem.getAttribute("aria-disabled") === "true") return true;
-      const parentBtn = elem.closest("button");
-      if (parentBtn && parentBtn.disabled) return true;
-      return false;
-    });
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Automatically pre-checks whether the saved session is genuinely logged in.
- * Tests if the target URL redirects to a login page or displays login input forms.
- */
-async function isSessionValid(
-  url: string,
-  authPath: string,
-  viewport: { width: number; height: number }
-): Promise<boolean> {
-  if (!fs.existsSync(authPath) || fs.statSync(authPath).size < 100) return false;
-
-  // Quick sanity check: if auth.json only has unauthenticated initial cookies, it is NOT logged in
-  try {
-    const raw = JSON.parse(fs.readFileSync(authPath, "utf-8"));
-    const cookies = raw.cookies || [];
-    if (cookies.length === 0) {
-      return false;
-    }
-  } catch {}
-
-  console.log(`🔍 [세션 사전 검사] 저장된 인증 세션의 유효성을 백그라운드에서 검증합니다...`);
-  let checkBrowser;
-  try {
-    checkBrowser = await chromium.launch({ headless: true });
-    const checkContext = await checkBrowser.newContext({
-      viewport,
-      storageState: authPath,
-    });
-    const checkPage = await checkContext.newPage();
-
-    const targetTestUrl = url;
-
-    await checkPage.goto(targetTestUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-    // Brief sleep to catch client-side URL redirects (e.g. location.href = '/login')
-    await checkPage.waitForTimeout(2000);
-
-    const currentUrl = checkPage.url().toLowerCase();
-
-    // 1. URL pattern check for login/auth redirects
-    const isLoginUrl =
-      currentUrl.includes("/login") ||
-      currentUrl.includes("signin") ||
-      currentUrl.includes("userlogin") ||
-      currentUrl.includes("sso") ||
-      currentUrl.includes("/auth");
-
-    // 2. Visible password or user input form check
-    const hasPasswordInput = (await checkPage.locator('input[type="password"]:visible').count().catch(() => 0)) > 0;
-    const hasLoginForm = (await checkPage.locator('form#loginForm, .login_box, input#userId:visible').count().catch(() => 0)) > 0;
-
-    // 3. Positive login indicator (GNB menu, logout button, portal frame)
-    const hasGnbOrPortal =
-      (await checkPage
-        .locator('#svc_lst, .user_info, button:has-text("로그아웃"), a:has-text("로그아웃"), #header, .portal_wrap, .user_name')
-        .count().catch(() => 0)) > 0;
-
-    const isMainPortalUrl =
-      currentUrl.includes("/main/") ||
-      currentUrl.includes("/portal/") ||
-      currentUrl.includes("/home");
-
-    await checkBrowser.close();
-
-    if (isLoginUrl || hasPasswordInput || hasLoginForm) {
-      console.log(`⚠️ [세션 만료 감지] 로그인 입력창 또는 로그인 페이지(${currentUrl})로 리다이렉트되었습니다.`);
-      return false;
-    }
-
-    if (hasGnbOrPortal || isMainPortalUrl) {
-      console.log(`✅ [세션 검증 성공] 로그인 세션이 유효합니다. (사용자 화면 정상 접근 확인)`);
-      return true;
-    }
-
-    console.log(`⚠️ [세션 미확인] 포탈 메인 화면 및 로그인 인디케이터가 확인되지 않았습니다.`);
-    return false;
-  } catch (err: any) {
-    if (checkBrowser) {
-      try {
-        await checkBrowser.close();
-      } catch { }
-    }
-    console.warn(`⚠️ [세션 검사 경고] 검증 중 타임아웃 또는 접속 오류 발생 (${err.message}). 안전을 위해 로그인 창을 엽니다.`);
-    return false;
-  }
-}
-
 let totalHealedCount = 0;
-
-/**
- * Checks whether an action is optional / conditional (e.g. '존재 시', '표시 시', '노출 시', '선택적', outro confirmation).
- * Optional actions should never fail the entire recording or trigger destructive full-page reloads.
- */
-export function isOptionalAction(action: BrowsePlanAction, momentId?: number, totalActions?: number): boolean {
-  if (action.optional === true) return true;
-  if (action.recordedByEyedropper) return false;
-  if (momentId !== undefined && totalActions !== undefined && momentId >= totalActions - 2) {
-    const descLower = (action.description || "").toLowerCase();
-    if (descLower.includes("닫기") || descLower.includes("종료") || descLower.includes("아웃트로") || descLower.includes("확인")) {
-      return true;
-    }
-  }
-  const desc = (action.description || "").toLowerCase();
-  return (
-    desc.includes("존재 시") ||
-    desc.includes("존재시") ||
-    desc.includes("있을 경우") ||
-    desc.includes("있는 경우") ||
-    desc.includes("노출 시") ||
-    desc.includes("노출시") ||
-    desc.includes("표시 시") ||
-    desc.includes("표시시") ||
-    desc.includes("필요 시") ||
-    desc.includes("필요시") ||
-    desc.includes("선택적") ||
-    desc.includes("선택 단계") ||
-    desc.includes("(선택)") ||
-    desc.includes("(옵션)") ||
-    desc.includes("경우에만")
-  );
-}
-
-/**
- * Determines if an action is an essential, core step that CANNOT be skipped.
- * Critical actions:
- * - Save / Submit / Finalize buttons (저장, 상신, 등록 버튼, 발행, 완료)
- * - Primary Title / Subject input (제목, subject, title)
- * - Primary Content / Body input (본문, 내용, editor, cn)
- * - Primary Module Navigation (포탈 전체메뉴, btn_svc_open)
- * - Mandatory Form Container Selection (문서함 선택, 캘린더 선택, 게시판 선택, 양식 선택)
- */
-export function isCriticalAction(action: BrowsePlanAction): boolean {
-  if (action.optional === true) return false;
-  // Hover is never a hard blocker (purely cosmetic / motion transition)
-  if (action.type === "hover") return false;
-  // Every non-hover action explicitly recorded by the user via Eyedropper is critical!
-  if (action.recordedByEyedropper) return true;
-
-  const desc = (action.description || "").toLowerCase();
-  const sel = (action.selector || "").toLowerCase();
-
-  // Completion confirm/alert popups are already handled by dialog listeners or pre/post handlers
-  if (desc.includes("완료 확인") || desc.includes("알림 팝업") || desc.includes("확인 알림") || desc.includes("완료 알림")) {
-    return false;
-  }
-
-  // 1. Submit / Save buttons
-  if (
-    desc.includes("저장") ||
-    desc.includes("상신") ||
-    desc.includes("등록 버튼") ||
-    desc.includes("발행") ||
-    desc.includes("완료") ||
-    sel.includes("savebtn") ||
-    sel.includes("btn_save") ||
-    sel.includes("btn_submit") ||
-    sel.includes("_draftbtn") ||
-    sel.includes("_draft") ||
-    sel.includes("_confirmbtn") ||
-    sel.includes("workwritebtn") ||
-    sel.includes("reg_shedule")
-  ) {
-    return true;
-  }
-
-  // 2. Primary Title / Subject input
-  if (
-    (desc.includes("제목") || sel.includes("subject") || sel.includes("title")) &&
-    (action.type === "type" || desc.includes("입력") || desc.includes("작성") || desc.includes("클릭"))
-  ) {
-    return true;
-  }
-
-  // 3. Primary Body / Content input
-  if (
-    (desc.includes("본문") || desc.includes("내용") || sel.includes("editor") || sel.includes("cn") || sel.includes("content")) &&
-    (action.type === "type" || desc.includes("입력") || desc.includes("작성") || desc.includes("클릭"))
-  ) {
-    return true;
-  }
-
-  // 4. Primary Module Navigation (Drawer)
-  if (desc.includes("전체메뉴") || sel.includes("btn_svc_open") || desc.includes("포탈 전체메뉴")) {
-    return true;
-  }
-
-  // 5. Container / Folder Selection in Modal
-  if (
-    (desc.includes("문서함") || desc.includes("게시판") || desc.includes("캘린더") || desc.includes("폴더") || desc.includes("양식")) &&
-    (desc.includes("선택") || desc.includes("클릭") || desc.includes("지정"))
-  ) {
-    return true;
-  }
-
-  // 6. Structured Search, Drag & Drop, and Approval Line Actions (Three Golden Canons)
-  if (
-    action.type === "dragAndDrop" ||
-    desc.includes("검색") ||
-    desc.includes("조회") ||
-    desc.includes("드래그") ||
-    desc.includes("결재선") ||
-    desc.includes("합의") ||
-    desc.includes("돋보기")
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Detects whether an action represents a non-essential sub-option or cosmetic field
- * (e.g. 보존기간, 공개범위, 태그, 개요, 설명, 상세옵션, 알림, 첨부파일, 장소 등)
- * which frequently does not exist or is folded in modern enterprise web forms.
- */
-export function isNonCriticalSubOption(action: BrowsePlanAction): boolean {
-  if (action.recordedByEyedropper) return false;
-  const desc = (action.description || "").toLowerCase();
-  const sel = (action.selector || "").toLowerCase();
-
-  const subOptionKeywords = [
-    "보존기간",
-    "보존 기간",
-    "보존연한",
-    "공개범위",
-    "공개 범위",
-    "공개여부",
-    "공개 여부",
-    "태그",
-    "tag",
-    "키워드",
-    "keyword",
-    "개요",
-    "상세 옵션",
-    "상세옵션",
-    "상세 설정",
-    "상세설정",
-    "추가 옵션",
-    "추가옵션",
-    "부가 옵션",
-    "부가옵션",
-    "알림 설정",
-    "알림",
-    "중요도",
-    "우선순위",
-    "장소",
-    "종일",
-    "체크박스",
-    "첨부",
-    "파일첨부",
-    "설명 입력",
-  ];
-
-  return subOptionKeywords.some((kw) => desc.includes(kw) || sel.includes(kw));
-}
-
-/**
- * Determines whether a failed action can be safely skipped without crashing the recording.
- */
-export function canSafelySkipFailedAction(
-  action: BrowsePlanAction,
-  momentId?: number,
-  totalActions?: number,
-  selfHealReason?: string
-): boolean {
-  if (action.recordedByEyedropper && action.optional !== true) {
-    return action.type === "hover";
-  }
-
-  if (isCriticalAction(action)) {
-    // If it's near outro (last 2 actions), allow skipping even if it looks critical (like an extra confirm)
-    if (momentId !== undefined && totalActions !== undefined && momentId >= totalActions - 1) {
-      return true;
-    }
-    return false;
-  }
-
-  if (isOptionalAction(action, momentId, totalActions)) {
-    return true;
-  }
-
-  if (isNonCriticalSubOption(action)) {
-    return true;
-  }
-
-  // AI가 명시적으로 "선택적 옵션이므로 생략 가능"이라고 보고한 경우에만 스킵 허용 (찾을 수 없음/Fail-Fast는 실패이지 스킵이 아님!)
-  if (selfHealReason) {
-    const r = selfHealReason.toLowerCase();
-    if (r.includes("선택적 옵션") || r.includes("비필수 옵션") || r.includes("생략 가능")) {
-      return true;
-    }
-  }
-
-  if (momentId !== undefined && totalActions !== undefined && momentId >= totalActions - 2) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Marks a failed non-critical action and its subsequent wait step for permanent deletion from browse-plan.json.
- */
-function markActionAndFollowupWaitForPruning(plan: BrowsePlan, actionIdx: number, action: BrowsePlanAction): void {
-  (action as any)._wasSkipped = true;
-  if (action.recordedByEyedropper || plan.recordedByEyedropper) {
-    return;
-  }
-  (action as any)._shouldPrune = true;
-  if (actionIdx + 1 < plan.actions.length && plan.actions[actionIdx + 1].type === "wait") {
-    (plan.actions[actionIdx + 1] as any)._shouldPrune = true;
-  }
-}
 
 /**
  * Executes dynamically injected prerequisite actions (from INSERT_BEFORE / REPLACE_STEPS)
@@ -1884,8 +1049,169 @@ async function executeInjectedActionsOnPage(
 }
 
 /**
+ * Detects genuine in-progress async processing across the page and child frames
+ * (loading spinners, skeleton overlays, or AI assistant streaming/stop controls)
+ * and waits until the busy state clears before declaring an element missing.
+ */
+async function waitForAsyncActivityIfBusy(
+  page: Page,
+  maxWaitMs: number = 22000
+): Promise<{ busyWaited: boolean; waitedMs: number; reason?: string }> {
+  const isBusyNow = async (): Promise<{ busy: boolean; reason: string }> => {
+    for (const f of page.frames()) {
+      try {
+        const res = await f.evaluate(() => {
+          const isShown = (el: Element): boolean => {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const s = window.getComputedStyle(el);
+            return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.05;
+          };
+
+          const spinnerSel =
+            ".loading:not(.hidden), .spinner, .loading_wrap, .ajax_loading, [aria-busy='true'], button.btn_stop, a.btn_stop, button[title*='중지'], button[title*='정지'], button:has(i.ico_stop)";
+          for (const el of Array.from(document.querySelectorAll(spinnerSel))) {
+            if (isShown(el)) {
+              return { busy: true, reason: el.className || el.tagName };
+            }
+          }
+
+          // AI Chat stop square button (often inside .btn_send.stop or button with .ico_stop) or active progress text
+          const chatBtns = Array.from(document.querySelectorAll("button, span, div, p, li"));
+          for (const el of chatBtns) {
+            if (!isShown(el)) continue;
+            const cls = String((el as HTMLElement).className || "");
+            if (/stop|loading|progress|spinner|ing\b/i.test(cls) && el.tagName === "BUTTON") {
+              const r = el.getBoundingClientRect();
+              if (r.width >= 16 && r.width <= 80 && r.height >= 16 && r.height <= 80) {
+                return { busy: true, reason: `active button.${cls}` };
+              }
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.height <= 90 && el.children.length <= 2) {
+              const txt = ((el as HTMLElement).innerText || "").trim();
+              if (
+                txt.length > 0 &&
+                txt.length <= 60 &&
+                /계획\s*실행\s*중|계획\s*수립\s*중|답변\s*생성\s*중|생성\s*중\.\.\.|처리\s*중\.\.\.|불러오는\s*중/.test(txt)
+              ) {
+                return { busy: true, reason: txt };
+              }
+            }
+          }
+          return { busy: false, reason: "" };
+        });
+        if (res?.busy) return res;
+      } catch {}
+    }
+    return { busy: false, reason: "" };
+  };
+
+  const first = await isBusyNow();
+  if (!first.busy) return { busyWaited: false, waitedMs: 0 };
+
+  console.log(`  ⏳ [비동기 작업 진행 감지] 완료 대기 시작 (${first.reason})...`);
+  const waitStart = Date.now();
+  while (Date.now() - waitStart < maxWaitMs) {
+    await page.waitForTimeout(900);
+    const cur = await isBusyNow();
+    if (!cur.busy) {
+      await page.waitForTimeout(800);
+      const waitedMs = Date.now() - waitStart;
+      console.log(`  ✅ [비동기 작업 완료 감지] ${(waitedMs / 1000).toFixed(1)}초 대기 후 재탐색합니다.`);
+      return { busyWaited: true, waitedMs, reason: first.reason };
+    }
+  }
+  const waitedMs = Date.now() - waitStart;
+  console.log(`  ⏱️ [비동기 작업 대기 상한] ${Math.round(maxWaitMs / 1000)}초 도달 — 다음 복구 단계로 진행합니다.`);
+  return { busyWaited: true, waitedMs, reason: first.reason };
+}
+
+/**
+ * Safely refreshes list/calendar/table views WITHOUT calling top-level page.reload() on SPAs
+ * (which would wipe open modules, forms, modals, and AI chat sidebars back to portal home).
+ */
+async function tryNonDestructiveUiRefresh(page: Page, plan: BrowsePlan): Promise<boolean> {
+  const refreshSelectors = [
+    ".btn_rfsh",
+    ".btn_refresh",
+    ".ico_rfsh",
+    "button:has(.ico_rfsh)",
+    "a:has(.ico_rfsh)",
+    "button[title*='새로고침']",
+    "a[title*='새로고침']",
+    "[aria-label*='새로고침']",
+    "button[class*='rfsh']",
+    "button[class*='refresh']",
+    "button:has-text('새로고침')",
+    "[onclick*='refresh' i]",
+  ];
+
+  for (const frame of [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())]) {
+    try {
+      const fUrl = frame.url() || "";
+      if (fUrl === "about:blank" || fUrl.includes("chat")) continue;
+      for (const sel of refreshSelectors) {
+        const loc = frame.locator(sel);
+        const cnt = await loc.count().catch(() => 0);
+        for (let i = 0; i < Math.min(cnt, 5); i++) {
+          const item = loc.nth(i);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const box = await item.boundingBox().catch(() => null);
+          if (!box || box.width < 10 || box.height < 10) continue;
+          console.log(`  🔄 [비동기 UI 안전 갱신] 화면 내 새로고침 버튼 클릭 (${sel})`);
+          await item.click({ timeout: 2500 }).catch(() => {});
+          await page.waitForTimeout(2200);
+          return true;
+        }
+      }
+    } catch {}
+  }
+
+  // Only reload an isolated content iframe if present (never top-level page when chat/module frames exist)
+  const contentFrame = page.frames().find(
+    (f) =>
+      f !== page.mainFrame() &&
+      f.url() &&
+      f.url() !== "about:blank" &&
+      !f.url().includes("chat") &&
+      (f.name() === "contentFrame" || f.name() === "subBody" || f.url().includes("schedule") || f.url().includes("list"))
+  );
+  if (contentFrame) {
+    console.log(`  🔄 [비동기 UI 안전 갱신] 컨텐츠 IFrame만 새로고침 (이름: ${contentFrame.name() || "subframe"})`);
+    await contentFrame.evaluate(() => window.location.reload()).catch(() => {});
+    await page.waitForTimeout(3000);
+    return true;
+  }
+
+  // Guard against resetting SPA shells back to portal home
+  let isSpaShell = false;
+  try {
+    const curUrlObj = new URL(page.url());
+    const baseUrlObj = new URL(plan.url);
+    const hasSideIframes = page.frames().length > 1;
+    const isPortalRoot =
+      curUrlObj.origin === baseUrlObj.origin &&
+      (curUrlObj.pathname === baseUrlObj.pathname || curUrlObj.pathname === "/" || curUrlObj.pathname.endsWith("/main"));
+    isSpaShell = hasSideIframes || isPortalRoot;
+  } catch {
+    isSpaShell = true;
+  }
+
+  if (isSpaShell) {
+    console.log(`  🛡️ [SPA 상태 보호] 포탈 SPA/사이드패널 초기화를 막기 위해 전체 page.reload()를 실행하지 않습니다.`);
+    return false;
+  }
+
+  console.log(`  🔄 [비동기 UI 동기화] 독립 서브 페이지 새로고침 (page.reload)`);
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  return true;
+}
+
+/**
  * Invokes the AI Runtime Self-Healing & Scenario Adjustment Agent to inspect the live screen + DOM + Scenario Timeline,
- * dynamically adjusts the scenario (PATCH_SELECTOR, INSERT_BEFORE, REPLACE_STEPS, SKIP_AND_PRUNE),
+ * dynamically adjusts the scenario (PATCH_SELECTOR, INSERT_BEFORE, REPLACE_STEPS, SKIP_AND_PRUNE, WAIT_AND_RETRY),
  * persists the updated scenario to browse-plan.json, and returns the healed locator.
  */
 async function trySelfHealAction(
@@ -1920,6 +1246,23 @@ async function trySelfHealAction(
     }
   }
 
+  // Wait for active spinners / AI streaming before giving up or asking AI self-healer
+  const busyRes = await waitForAsyncActivityIfBusy(page, 22000);
+  if (busyRes.busyWaited) {
+    const afterBusyLoc = await getLocator(page, action);
+    if (afterBusyLoc && (await afterBusyLoc.isVisible().catch(() => false))) {
+      action.healedInfo = {
+        type: "ASYNC_WAIT",
+        addedWaitMs: busyRes.waitedMs,
+        reason: `비동기 작업 완료 자동 대기 (${busyRes.reason || "로딩/AI"})`,
+        healedAt: new Date().toISOString(),
+      };
+      saveHealedPlan(dataDir, plan);
+      console.log(`  [✨ 비동기 완료 후 복구 성공] 작업 완료 대기 후 요소 '${action.selector}'를 찾았습니다!`);
+      return afterBusyLoc;
+    }
+  }
+
   // For Eyedropper recordings, give slow AJAX lists/modals an extra settle retry before self-healing
   if (action.recordedByEyedropper || plan.recordedByEyedropper) {
     await page.waitForTimeout(900);
@@ -1934,6 +1277,31 @@ async function trySelfHealAction(
   let healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
   if (healResult?.reason) {
     (action as any)._lastHealReason = healResult.reason;
+  }
+
+  // 0. Handle WAIT_AND_RETRY (AI observed in-progress async generation/loading)
+  if (healResult?.success && healResult.resolutionType === "WAIT_AND_RETRY") {
+    const waitMs = Math.max(2500, Math.min(20000, Number(healResult.waitMs) || 7000));
+    await page.waitForTimeout(waitMs);
+    await waitForAsyncActivityIfBusy(page, 12000);
+    const retryAfterWaitLoc = await getLocator(page, action, true);
+    if (retryAfterWaitLoc && (await retryAfterWaitLoc.isVisible().catch(() => false))) {
+      totalHealedCount++;
+      action.healedInfo = {
+        type: "WAIT_AND_RETRY",
+        addedWaitMs: waitMs,
+        reason: healResult.reason,
+        healedAt: new Date().toISOString(),
+      };
+      saveHealedPlan(dataDir, plan);
+      console.log(`  [✨ 대기 후 자가 복구 성공] '${action.selector}' 요소가 노출되어 재개합니다.`);
+      return retryAfterWaitLoc;
+    }
+    // Re-evaluate once now that async work has settled
+    healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
+    if (healResult?.reason) {
+      (action as any)._lastHealReason = healResult.reason;
+    }
   }
 
   // 1. Handle AI-driven SKIP_AND_PRUNE (Step already completed or redundant)
@@ -2011,6 +1379,11 @@ async function trySelfHealAction(
     }
 
     if (insertSucceeded && afterInsertLoc) {
+      action.healedInfo = {
+        type: "INSERT_BEFORE",
+        reason: healResult.reason,
+        healedAt: new Date().toISOString(),
+      };
       // Only permanently inject prerequisite steps into browse-plan.json for AI-generated plans (never corrupt user Eyedropper action lists!)
       if (!isEyedropperPlan) {
         totalHealedCount++;
@@ -2018,6 +1391,8 @@ async function trySelfHealAction(
           ...((action as any)._insertBefore || []),
           ...healResult.prerequisiteActions,
         ];
+        saveHealedPlan(dataDir, plan);
+      } else {
         saveHealedPlan(dataDir, plan);
       }
       return afterInsertLoc;
@@ -2099,36 +1474,28 @@ async function trySelfHealAction(
        action.description.includes("내용"))
     );
 
-  // 비동기 렌더링/UI 동기화 문제(새로고침해야만 데이터가 나오는 경우)를 대응하기 위한 1회 재시도 (Reload & Retry)
-  // 단, 결과 확인(Phase 5) 목록/조회 단계에서만 제한적으로 허용
-  const isOutcomePhase = momentId >= plan.actions.length - 4;
+  // 비동기 렌더링/UI 동기화 문제(재조회를 해야만 데이터가 나오는 경우)를 대응하기 위한 안전 1회 갱신
+  // 단, 결과 확인(Phase 5) 목록/조회 단계에서만 허용하며 SPA 전체 page.reload()는 차단합니다.
+  const isOutcomePhase = momentId >= plan.actions.length - 5;
   if (!isFormAction && !hasActiveModal && isOutcomePhase && (!healResult || !healResult.success) && !(action as any)._hasReloadRetried) {
-    console.log(`  🔄 [비동기 UI 동기화] 결과 목록 갱신 지연 감지. 화면 강제 새로고침 후 1회 재시도합니다...`);
+    console.log(`  🔄 [비동기 UI 동기화] 결과 목록 갱신 지연 감지. 비파괴 화면 갱신 후 1회 재시도합니다...`);
     (action as any)._hasReloadRetried = true;
     try {
-      const refreshBtn = page.locator(".btn_rfsh, .btn_refresh, .ico_rfsh, button:has-text('새로고침'), [title*='새로고침']").first();
-      if (await refreshBtn.isVisible({ timeout: 1000 })) {
-        console.log(`  🔄 [비동기 UI 동기화] 새로고침 버튼 클릭 (Safe Refresh)`);
-        await refreshBtn.click();
-      } else {
-        const contentFrame = page.frames().find(f => f.name() === 'contentFrame' || f.name() === 'subBody' || f.url().includes('schedule') || f.url().includes('list'));
-        if (contentFrame) {
-          console.log(`  🔄 [비동기 UI 동기화] 메인 컨텐츠 IFrame 새로고침 (이름: ${contentFrame.name() || 'unknown'})`);
-          await contentFrame.evaluate(() => window.location.reload());
-        } else {
-          console.log(`  🔄 [비동기 UI 동기화] 전체 페이지 강제 새로고침 (page.reload)`);
-          await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 });
+      const refreshed = await tryNonDestructiveUiRefresh(page, plan);
+      const afterRefreshLoc = refreshed ? await getLocator(page, action, true) : null;
+      if (afterRefreshLoc && (await afterRefreshLoc.isVisible().catch(() => false))) {
+        console.log(`  [✨ 안전 갱신 후 복구 성공] 목록/캘린더 갱신만으로 대상 요소 '${action.selector}'를 찾았습니다!`);
+        return afterRefreshLoc;
+      }
+      if (refreshed) {
+        console.log(`  [🤖 AI 실시간 자가 치유 2차 가동] 갱신 후 다시 스크린샷 분석 중...`);
+        healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
+        if (healResult?.reason) {
+          (action as any)._lastHealReason = healResult.reason;
         }
       }
-      await page.waitForTimeout(4000);
-      
-      console.log(`  [🤖 AI 실시간 자가 치유 2차 가동] 새로고침 후 다시 스크린샷 분석 중...`);
-      healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
-      if (healResult?.reason) {
-        (action as any)._lastHealReason = healResult.reason;
-      }
     } catch (reloadErr: any) {
-      console.warn(`  ⚠️ 화면 새로고침 중 오류 발생: ${reloadErr.message}`);
+      console.warn(`  ⚠️ 안전 화면 갱신 중 오류 발생: ${reloadErr.message}`);
     }
   }
 
@@ -2173,6 +1540,11 @@ async function trySelfHealAction(
         console.log(`     ➡️ iframe 스코프: ${healResult.iframe}`);
         action.iframe = healResult.iframe;
       }
+      action.healedInfo = {
+        type: "PATCH_SELECTOR",
+        reason: healResult.reason,
+        healedAt: new Date().toISOString(),
+      };
       console.log(`     💡 AI 판단 사유: ${healResult.reason}`);
 
       // Persist permanently back to browse-plan.json ONLY after visibility verification succeeded
@@ -2266,7 +1638,7 @@ async function main() {
   // 1. Automatic Pre-flight Session Check
   let isSessionActive = false;
   if (!startsWithExplicitLogin && !forceLogin && fs.existsSync(authPath)) {
-    isSessionActive = await isSessionValid(plan.url, authPath, plan.viewport);
+    isSessionActive = await checkAuthSessionValid(plan.url, authPath, plan.viewport);
   } else if (startsWithExplicitLogin) {
     console.log("\n=======================================================");
     console.log("🔐 [로그인 시연 포함 감지] 시나리오 시작 부분에 로그인 동작이 포함되어 있습니다.");
@@ -2494,6 +1866,108 @@ async function main() {
   const context: BrowserContext = await browser.newContext(contextOptions);
   await context.addInitScript("window.__name = (fn) => fn;");
 
+  // --- 📋 Layer 0: Isolated In-Browser Virtual Clipboard (Never Reads/Touches Host OS Clipboard) ---
+  // Intercepts in-page Copy actions (navigator.clipboard.writeText/write, document.execCommand('copy'), 'copy' event)
+  // across top window and all iframes/popups so subsequent paste steps use the latest live copied text cleanly.
+  const virtualClipboard: { text: string | null } = { text: null };
+  await context.exposeBinding("__sdCaptureVirtualCopy", (_source, rawCopied: string) => {
+    if (typeof rawCopied === "string" && rawCopied.length > 0) {
+      const normalized = rawCopied.replace(/\r\n/g, "\n");
+      virtualClipboard.text = normalized;
+      const preview = normalized.replace(/\n/g, "↵").slice(0, 32);
+      console.log(`  📋 [가상 클립보드] 페이지 내 복사 내용 캡처 (${normalized.length}자): "${preview}${normalized.length > 32 ? "..." : ""}"`);
+    }
+  });
+  await context.addInitScript(() => {
+    try {
+      const w = window as any;
+      if (w.__sdVirtualCopyHooked) return;
+      w.__sdVirtualCopyHooked = true;
+
+      const emitVirtualCopy = (rawText: unknown) => {
+        if (typeof rawText !== "string" || !rawText) return;
+        try {
+          if (typeof w.__sdCaptureVirtualCopy === "function") {
+            Promise.resolve(w.__sdCaptureVirtualCopy(rawText)).catch(() => {});
+          }
+        } catch {}
+      };
+
+      const readSelectionText = (): string => {
+        try {
+          const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+          if (
+            active &&
+            (active.tagName === "INPUT" || active.tagName === "TEXTAREA") &&
+            typeof active.value === "string"
+          ) {
+            const s = typeof active.selectionStart === "number" ? active.selectionStart : 0;
+            const e = typeof active.selectionEnd === "number" ? active.selectionEnd : active.value.length;
+            if (e > s) return active.value.slice(s, e);
+            if (active.value) return active.value;
+          }
+        } catch {}
+        try {
+          return String(window.getSelection()?.toString() || "");
+        } catch {
+          return "";
+        }
+      };
+
+      try {
+        const clipObj = navigator.clipboard as any;
+        if (clipObj) {
+          if (typeof clipObj.writeText === "function") {
+            const origWriteText = clipObj.writeText.bind(clipObj);
+            clipObj.writeText = function (text: string) {
+              emitVirtualCopy(String(text ?? ""));
+              return Promise.resolve(origWriteText(text)).catch(() => undefined);
+            };
+          }
+          if (typeof clipObj.write === "function") {
+            const origWrite = clipObj.write.bind(clipObj);
+            clipObj.write = function (items: any[]) {
+              try {
+                if (Array.isArray(items)) {
+                  for (const item of items) {
+                    if (item && typeof item.getType === "function" && Array.isArray(item.types) && item.types.includes("text/plain")) {
+                      Promise.resolve(item.getType("text/plain"))
+                        .then((blob: Blob) => blob && typeof blob.text === "function" ? blob.text() : "")
+                        .then((txt: string) => emitVirtualCopy(txt))
+                        .catch(() => {});
+                    }
+                  }
+                }
+              } catch {}
+              return Promise.resolve(origWrite(items)).catch(() => undefined);
+            };
+          }
+        }
+      } catch {}
+
+      try {
+        const origExecCommand = document.execCommand.bind(document);
+        document.execCommand = function (commandId: string, showUI?: boolean, value?: string) {
+          if (String(commandId || "").toLowerCase() === "copy") {
+            const sel = readSelectionText();
+            if (sel) emitVirtualCopy(sel);
+          }
+          return origExecCommand(commandId, showUI, value);
+        };
+      } catch {}
+
+      const captureCopyEvent = (e: ClipboardEvent) => {
+        try {
+          const fromEvent = e.clipboardData?.getData("text/plain") || "";
+          const captured = fromEvent || readSelectionText();
+          if (captured) emitVirtualCopy(captured);
+        } catch {}
+      };
+      document.addEventListener("copy", captureCopyEvent, true);
+      document.addEventListener("copy", captureCopyEvent, false);
+    } catch {}
+  });
+
   // --- 🪟 Layer 1: Background Notification Popup Filter (Preserving Native Multi-Window Popups) ---
   // Real popups (window.open & target="_blank") open as actual child Page instances in pageStack
   // so the parent window's live SPA/DOM state and window.opener reference are never destroyed by URL reloads!
@@ -2698,112 +2172,311 @@ async function main() {
   let lastTypedBox: BoundingBox | null = null;
   let lastTypedTime = 0;
 
-  // Real-time Sensitive Elements Tracking (detects passwords, SSNs, cards, phones with exact startMs/endMs)
+  // Real-time Universal Sensitive Elements & Scroll Keyframe Tracking
   interface InternalSensitiveItem extends SensitiveElementCandidate {
     uniqueKey: string;
     active: boolean;
   }
   const detectedSensitiveElements: InternalSensitiveItem[] = [];
+  const customBlurKeywords = String(process.env.SD_BLUR_KEYWORDS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
 
   const trackSensitiveElementsAt = async (currentMs: number) => {
     try {
       const activePage = pageStack[pageStack.length - 1] || page;
       if (!activePage || activePage.isClosed()) return;
-      const scanned = await activePage.evaluate(() => {
-        const results: Array<{
-          uniqueKey: string;
-          name: string;
-          selector: string;
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-          reason: string;
-          inModal: boolean;
-        }> = [];
+      const scanned = await activePage
+        .evaluate((kwList: string[]) => {
+          const w = window as any;
+          if (!w.__sdSensElMap) w.__sdSensElMap = new WeakMap();
+          if (!w.__sdSensElSeq) w.__sdSensElSeq = 1;
+          if (!w.__sdSensMetaMap) w.__sdSensMetaMap = new Map();
 
-        const SENSITIVE_ATTR_REGEX = /password|passwd|pwd|pass|ssn|resident|rrn|security|pin|secret|credit|card|account|jumin/i;
-        const RESIDENT_NUM_REGEX = /\b\d{6}\s*-\s*[1-4]\d{6}\b/;
-        const CARD_NUM_REGEX = /\b\d{4}\s*-\s*\d{4}\s*-\s*\d{4}\s*-\s*\d{4}\b/;
-        const PHONE_NUM_REGEX = /\b01[016789]\s*-\s*\d{3,4}\s*-\s*\d{4}\b/;
+          const getStableDomKey = (el: Element): string => {
+            let k = w.__sdSensElMap.get(el);
+            if (!k) {
+              k = `dom-${w.__sdSensElSeq++}`;
+              w.__sdSensElMap.set(el, k);
+            }
+            return k;
+          };
 
-        const inputs = Array.from(document.querySelectorAll("input, textarea, [data-sensitive='true']"));
-        for (const el of inputs) {
-          const input = el as HTMLInputElement;
-          const type = (input.type || "").toLowerCase();
-          const id = input.id || "";
-          const name = input.name || "";
-          const ph = input.placeholder || "";
-          const title = input.title || "";
-          const val = input.value || "";
+          const isElLayoutVisible = (el: Element): boolean => {
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.05) {
+              return false;
+            }
+            const r = el.getBoundingClientRect();
+            return r.width >= 10 && r.height >= 8;
+          };
 
-          let isSensitive = false;
-          let reason = "";
+          const inViewport = (r: DOMRect): boolean =>
+            r.bottom > 2 && r.right > 2 && r.top < window.innerHeight - 2 && r.left < window.innerWidth - 2;
 
-          if (type === "password") {
-            isSensitive = true;
-            reason = "비밀번호";
-          } else if (SENSITIVE_ATTR_REGEX.test(id) || SENSITIVE_ATTR_REGEX.test(name) || SENSITIVE_ATTR_REGEX.test(ph) || SENSITIVE_ATTR_REGEX.test(title)) {
-            isSensitive = true;
-            reason = /pass|pwd/i.test(id + name + ph) ? "비밀번호" : /ssn|resident|rrn|jumin/i.test(id + name + ph) ? "주민등록번호" : "개인인증정보";
-          } else if (val) {
-            if (RESIDENT_NUM_REGEX.test(val)) {
-              isSensitive = true;
-              reason = "주민등록번호";
-            } else if (CARD_NUM_REGEX.test(val)) {
-              isSensitive = true;
-              reason = "카드번호";
-            } else if (PHONE_NUM_REGEX.test(val)) {
-              isSensitive = true;
-              reason = "전화번호";
+          const CRED_REGEX = /password|passwd|pwd|passcode|pin|secret|otp|token|api[_-]?key|cvv|cvc|security/i;
+          const CONTACT_ATTR_REGEX = /ssn|resident|rrn|jumin|credit|card|account|iban|phone|mobile|e-?mail/i;
+          const PERSON_LABEL_REGEX =
+            /\b(?:full[_\s-]?name|given[_\s-]?name|family[_\s-]?name|user[_\s-]?name|member[_\s-]?name|emp[_\s-]?name|author|sender|recipient|assignee|owner|customer|contact)\b|성명|이름|작성자|담당자|결재자|발신자|수신자|참조자|신청자|회원명|고객명|사원명|사용자명/i;
+          const NON_PERSON_LABEL_REGEX =
+            /폴더|파일|메뉴|라벨|태그|제목|주제|그룹|프로젝트|캘린더|자원|게시판|문서|카테고리|양식|회사|부서|팀명|folder|file|menu|label|tag|title|subject|group|project|calendar|resource|board|company|dept/i;
+          const RESIDENT_NUM_REGEX = /\b\d{6}\s*-\s*[1-4]\d{6}\b/;
+          const CARD_NUM_REGEX = /\b\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{4}\b/;
+          const PHONE_NUM_REGEX = /\b(?:01[016789]|02|0[3-6]\d)\s*-\s*\d{3,4}\s*-\s*\d{4}\b/;
+          const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
+          const AVATAR_ATTR_REGEX = /avatar|profile|portrait|user[_-]?img|member[_-]?img|emp[_-]?img|face|headshot|photo|person/i;
+          const LOGO_ICON_REGEX = /logo|brand|ci\b|banner|ico[_-]|icon|sprite|emoji|badge|favicon/i;
+
+          const foundMap = new Map<
+            string,
+            {
+              el: Element;
+              uniqueKey: string;
+              name: string;
+              selector: string;
+              x: number;
+              y: number;
+              width: number;
+              height: number;
+              category: string;
+              reason: string;
+              inModal: boolean;
+              visible: boolean;
+            }
+          >();
+
+          const pushMatch = (el: Element, category: string, reason: string, friendlyName: string, selector: string) => {
+            if (el.closest("#__sd_recorder_hud")) return;
+            if (!isElLayoutVisible(el)) return;
+            const rect = el.getBoundingClientRect();
+            const visible = inViewport(rect);
+            const uniqueKey = getStableDomKey(el);
+            if (!visible && !w.__sdSensMetaMap.has(uniqueKey)) return;
+            if (foundMap.has(uniqueKey)) return;
+            const inModal = Boolean(el.closest(".ui-dialog, .modal, .layer_pop, [role='dialog']"));
+            const meta = {
+              el,
+              uniqueKey,
+              name: `${friendlyName} (${reason})`,
+              selector,
+              x: Math.round(rect.x),
+              y: Math.round(rect.y),
+              width: Math.round(rect.width),
+              height: Math.round(rect.height),
+              category,
+              reason,
+              inModal,
+              visible,
+            };
+            foundMap.set(uniqueKey, meta);
+            w.__sdSensMetaMap.set(uniqueKey, { el, name: meta.name, selector, category, reason, inModal });
+          };
+
+          // 1 & 2 & 3 (Inputs / Textareas)
+          const inputs = Array.from(document.querySelectorAll("input, textarea, [data-sensitive='true']"));
+          for (const el of inputs) {
+            const input = el as HTMLInputElement;
+            const type = (input.type || "").toLowerCase();
+            if (type === "hidden" || type === "button" || type === "submit" || type === "checkbox" || type === "radio") {
+              continue;
+            }
+            const id = input.id || "";
+            const name = input.name || "";
+            const ph = input.placeholder || "";
+            const title = input.title || "";
+            const ac = input.getAttribute("autocomplete") || "";
+            const val = input.value || "";
+            const attrText = `${id} ${name} ${ph} ${title} ${ac}`;
+            const labelEl = id ? document.querySelector(`label[for='${CSS.escape(id)}']`) : el.closest("label");
+            const labelText = labelEl ? (labelEl.textContent || "").trim().replace(/\s+/g, " ") : "";
+            const fullCtx = `${attrText} ${labelText}`;
+            const friendlyName = labelText || ph || title || name || id || "입력 필드";
+            const selector = id ? `#${id}` : name ? `input[name='${name}']` : `input[type='${type || "text"}']`;
+
+            if (type === "password" || CRED_REGEX.test(attrText)) {
+              pushMatch(el, "credential", type === "password" || /pass|pwd/i.test(attrText) ? "비밀번호" : "보안/인증정보", friendlyName, selector);
+            } else if (
+              type === "email" ||
+              type === "tel" ||
+              CONTACT_ATTR_REGEX.test(attrText) ||
+              RESIDENT_NUM_REGEX.test(val) ||
+              CARD_NUM_REGEX.test(val) ||
+              PHONE_NUM_REGEX.test(val) ||
+              EMAIL_REGEX.test(val)
+            ) {
+              const reason = RESIDENT_NUM_REGEX.test(val) || /ssn|resident|rrn|jumin/i.test(attrText)
+                ? "주민등록번호"
+                : CARD_NUM_REGEX.test(val) || /credit|card|cc-/i.test(attrText)
+                ? "카드번호"
+                : EMAIL_REGEX.test(val) || type === "email" || /e-?mail/i.test(attrText)
+                ? "이메일"
+                : PHONE_NUM_REGEX.test(val) || type === "tel" || /phone|mobile/i.test(attrText)
+                ? "전화번호"
+                : "식별/계좌정보";
+              pushMatch(el, "contact", reason, friendlyName, selector);
+            } else if (
+              (/^(name|given-name|family-name|username)$/i.test(ac) || PERSON_LABEL_REGEX.test(fullCtx)) &&
+              !NON_PERSON_LABEL_REGEX.test(fullCtx)
+            ) {
+              pushMatch(el, "person", "이름/사용자", friendlyName, selector);
+            } else if (kwList.length > 0 && val && kwList.some((k) => val.includes(k))) {
+              pushMatch(el, "custom", "보호 키워드", friendlyName, selector);
             }
           }
 
-          if (isSensitive) {
-            const rect = input.getBoundingClientRect();
-            if (rect.width >= 10 && rect.height >= 8 && rect.bottom > 0 && rect.right > 0) {
-              const style = window.getComputedStyle(input);
-              if (style.visibility !== "hidden" && style.display !== "none" && parseFloat(style.opacity || "1") > 0.05) {
-                const inModal = Boolean(input.closest(".ui-dialog, .modal, .layer_pop, [role='dialog']"));
-                const labelEl = id ? document.querySelector(`label[for='${id}']`) : null;
-                const labelText = labelEl ? (labelEl.textContent || "").trim() : "";
-                const friendlyName = labelText || ph || title || name || id || "민감 정보";
+          // 2B & 3B (Visible semantic table cells / leaf text elements)
+          const thNodes = Array.from(document.querySelectorAll("th, dt"));
+          for (const th of thNodes) {
+            if (th.closest("#__sd_recorder_hud, header, nav")) continue;
+            const hTxt = (th.textContent || "").trim().replace(/\s+/g, " ");
+            if (!hTxt || hTxt.length > 24 || NON_PERSON_LABEL_REGEX.test(hTxt)) continue;
+            const isPersonTh = PERSON_LABEL_REGEX.test(hTxt);
+            const isContactTh = CONTACT_ATTR_REGEX.test(hTxt) || /연락처|전화|휴대폰|이메일|메일|계좌|카드|주민/.test(hTxt);
+            if (!isPersonTh && !isContactTh) continue;
 
-                const selector = id ? `#${id}` : name ? `input[name='${name}']` : `input[type='${type}']`;
-                const uniqueKey = `${selector}#${Math.round(rect.x)}x${Math.round(rect.y)}`;
-
-                results.push({
-                  uniqueKey,
-                  name: `${friendlyName} (${reason})`,
-                  selector,
-                  x: Math.round(rect.x),
-                  y: Math.round(rect.y),
-                  width: Math.round(rect.width),
-                  height: Math.round(rect.height),
-                  reason,
-                  inModal,
-                });
+            const sibling = th.tagName === "DT" ? th.nextElementSibling : th.nextElementSibling;
+            if (sibling && (sibling.tagName === "TD" || sibling.tagName === "DD")) {
+              const valTxt = (sibling.textContent || "").trim();
+              if (valTxt.length >= 1 && valTxt.length <= 80 && !sibling.querySelector("input, textarea")) {
+                pushMatch(
+                  sibling,
+                  isContactTh ? "contact" : "person",
+                  isContactTh ? hTxt : "성명/담당자",
+                  `${hTxt}: ${valTxt.slice(0, 12)}`,
+                  sibling.id ? `#${sibling.id}` : th.tagName.toLowerCase()
+                );
               }
             }
           }
-        }
-        return results;
-      }).catch(() => []);
+
+          const leafEls = Array.from(document.querySelectorAll("td, span, a, dd, p, div, li"));
+          for (const el of leafEls) {
+            if (el.closest("#__sd_recorder_hud, header, nav")) continue;
+            if (el.childElementCount > 1) continue;
+            const txt = (el.textContent || "").trim();
+            if (txt.length < 4 || txt.length > 100) continue;
+            if (el.children.length > 0 && Array.from(el.children).some((ch) => (ch.textContent || "").trim() === txt)) {
+              continue;
+            }
+
+            if (RESIDENT_NUM_REGEX.test(txt)) {
+              pushMatch(el, "contact", "주민등록번호", txt.slice(0, 14), el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            } else if (CARD_NUM_REGEX.test(txt)) {
+              pushMatch(el, "contact", "카드번호", "카드번호", el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            } else if (PHONE_NUM_REGEX.test(txt)) {
+              pushMatch(el, "contact", "전화번호", txt.slice(0, 14), el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            } else if (EMAIL_REGEX.test(txt)) {
+              pushMatch(el, "contact", "이메일", txt.slice(0, 24), el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            } else if (kwList.length > 0 && kwList.some((k) => txt.includes(k))) {
+              pushMatch(el, "custom", "보호 키워드", txt.slice(0, 18), el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            }
+          }
+
+          // 4. Universal Person Photos / Avatars (<img>)
+          const imgs = Array.from(document.querySelectorAll("img"));
+          for (const img of imgs) {
+            if (img.closest("#__sd_recorder_hud")) continue;
+            const r = img.getBoundingClientRect();
+            if (r.width < 22 || r.height < 22 || r.width > 240 || r.height > 240) continue;
+            const ratio = r.width / Math.max(1, r.height);
+            if (ratio < 0.6 || ratio > 1.65) continue;
+            const attr = `${img.alt || ""} ${img.className || ""} ${img.id || ""} ${img.getAttribute("src") || ""}`;
+            if (LOGO_ICON_REGEX.test(attr)) continue;
+            const br = window.getComputedStyle(img).borderRadius || "";
+            const isRound = br.includes("50%") || parseFloat(br) >= Math.min(r.width, r.height) * 0.4;
+            const isAvatar = AVATAR_ATTR_REGEX.test(attr) || (isRound && !img.closest("a.logo, .brand-logo, h1"));
+            if (isAvatar) {
+              const friendly = (img.alt || "").trim() || "인물 프로필 이미지";
+              pushMatch(img, "avatar", "인물 사진/아바타", friendly.slice(0, 20), img.id ? `#${img.id}` : "img");
+            }
+          }
+
+          // 5. Universal Private Content / Reader Body Containers
+          const contentEls = Array.from(
+            document.querySelectorAll(
+              "iframe[title*='mail' i], iframe[title*='message' i], [role='article'], [data-sensitive-content='true'], [class*='mail_view' i], [class*='mail-body' i], [class*='message-body' i], [class*='msg_body' i], [class*='read_cont' i], [class*='view_content' i], [class*='article-body' i]"
+            )
+          );
+          for (const el of contentEls) {
+            if (el.closest("#__sd_recorder_hud")) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width >= 150 && r.height >= 48 && r.height <= window.innerHeight * 0.85) {
+              pushMatch(el, "content", "본문 콘텐츠", "본문/메시지 영역", el.id ? `#${el.id}` : el.tagName.toLowerCase());
+            }
+          }
+
+          // Track previously seen DOM elements even if currently scrolled outside viewport!
+          for (const [uKey, cached] of w.__sdSensMetaMap.entries()) {
+            if (foundMap.has(uKey)) continue;
+            const el: Element = cached.el;
+            if (!document.contains(el) || !isElLayoutVisible(el)) {
+              w.__sdSensMetaMap.delete(uKey);
+              continue;
+            }
+            const rect = el.getBoundingClientRect();
+            foundMap.set(uKey, {
+              el,
+              uniqueKey: uKey,
+              name: cached.name,
+              selector: cached.selector,
+              x: Math.round(rect.x),
+              y: Math.round(rect.y),
+              width: Math.round(rect.width),
+              height: Math.round(rect.height),
+              category: cached.category,
+              reason: cached.reason,
+              inModal: cached.inModal,
+              visible: inViewport(rect),
+            });
+          }
+
+          return Array.from(foundMap.values()).map(({ el: _el, ...rest }) => rest);
+        }, customBlurKeywords)
+        .catch(() => []);
 
       const seenKeys = new Set<string>();
       for (const item of scanned) {
         seenKeys.add(item.uniqueKey);
-        const existing = detectedSensitiveElements.find(
-          (e) => e.uniqueKey === item.uniqueKey || (e.selector === item.selector && Math.hypot(e.x - item.x, e.y - item.y) < 40)
-        );
+        const existing = detectedSensitiveElements.find((e) => e.uniqueKey === item.uniqueKey);
         if (existing) {
-          existing.endMs = Math.max(existing.endMs, currentMs + 500);
-          existing.active = true;
-          existing.x = item.x;
-          existing.y = item.y;
-          existing.width = item.width;
-          existing.height = item.height;
-        } else {
+          if (!existing.keyframes) {
+            existing.keyframes = [
+              {
+                ms: existing.startMs,
+                x: existing.x,
+                y: existing.y,
+                width: existing.width,
+                height: existing.height,
+                visible: true,
+              },
+            ];
+          }
+          const lastKf = existing.keyframes[existing.keyframes.length - 1];
+          const moved =
+            !lastKf ||
+            lastKf.visible !== item.visible ||
+            Math.hypot(item.x - lastKf.x, item.y - lastKf.y) >= 2 ||
+            Math.abs(item.width - lastKf.width) >= 2 ||
+            Math.abs(item.height - lastKf.height) >= 2;
+          if (moved) {
+            existing.keyframes.push({
+              ms: currentMs,
+              x: item.x,
+              y: item.y,
+              width: item.width,
+              height: item.height,
+              visible: item.visible,
+            });
+          }
+          if (item.visible) {
+            existing.endMs = Math.max(existing.endMs, currentMs + 400);
+            existing.active = true;
+          } else if (existing.active) {
+            existing.active = false;
+            existing.endMs = Math.max(existing.startMs + 200, currentMs);
+          }
+        } else if (item.visible) {
           detectedSensitiveElements.push({
             id: `sens-${detectedSensitiveElements.length + 1}`,
             uniqueKey: item.uniqueKey,
@@ -2813,11 +2486,22 @@ async function main() {
             y: item.y,
             width: item.width,
             height: item.height,
-            startMs: Math.max(0, currentMs - 200),
-            endMs: currentMs + 800,
+            startMs: Math.max(0, currentMs - 150),
+            endMs: currentMs + 700,
+            category: item.category as any,
             reason: item.reason,
             inModal: item.inModal,
             active: true,
+            keyframes: [
+              {
+                ms: Math.max(0, currentMs - 150),
+                x: item.x,
+                y: item.y,
+                width: item.width,
+                height: item.height,
+                visible: true,
+              },
+            ],
           });
         }
       }
@@ -2825,7 +2509,13 @@ async function main() {
       for (const item of detectedSensitiveElements) {
         if (item.active && !seenKeys.has(item.uniqueKey)) {
           item.active = false;
-          item.endMs = Math.min(item.endMs, currentMs);
+          item.endMs = Math.max(item.startMs + 200, Math.min(item.endMs, currentMs));
+          if (item.keyframes && item.keyframes.length > 0) {
+            const lastKf = item.keyframes[item.keyframes.length - 1];
+            if (lastKf.visible !== false) {
+              item.keyframes.push({ ...lastKf, ms: currentMs, visible: false });
+            }
+          }
         }
       }
     } catch {}
@@ -2885,6 +2575,57 @@ async function main() {
           if (ms > 500) {
             await page.waitForTimeout(ms - 500).catch(() => new Promise((r) => setTimeout(r, ms - 500)));
           }
+          if (actionIdx > 0) {
+            const prevAction = plan.actions[actionIdx - 1];
+            const prevDesc = String(prevAction?.description || "");
+            const isAsyncSubmitStep =
+              (prevAction?.type === "click" &&
+                /보내기|전송|실행|생성|요청|등록|저장|상신|발송|결재/.test(prevDesc)) ||
+              (prevAction?.type === "type" && Boolean(prevAction?.pressEnter));
+            if (isAsyncSubmitStep) {
+              const busyWait = await waitForAsyncActivityIfBusy(page, 25000);
+              if (busyWait.busyWaited && busyWait.waitedMs >= 1500) {
+                action.healedInfo = {
+                  type: "ASYNC_WAIT",
+                  addedWaitMs: busyWait.waitedMs,
+                  reason: `비동기 작업(${busyWait.reason || "로딩/AI"}) 완료까지 자동 대기 연장`,
+                  healedAt: new Date().toISOString(),
+                };
+                saveHealedPlan(dataDir, plan);
+              }
+            }
+          }
+          break;
+        }
+
+        case "closePopup": {
+          moment.timestamp = Date.now() - recordingStart;
+          if (pageStack.length > 1) {
+            const childPage = pageStack.pop();
+            if (childPage && !childPage.isClosed()) {
+              const seg = childPopupSegments.find((s) => s.page === childPage && s.closedAtMs === undefined);
+              if (seg) {
+                seg.videoPath = await childPage.video()?.path().catch(() => null);
+                seg.closedAtMs = Math.max(seg.openedAtMs + 100, Date.now() - recordingStart);
+              }
+              await childPage.evaluate(() => { window.onbeforeunload = null; }).catch(() => {});
+              await Promise.race([
+                childPage.close().catch(() => {}),
+                new Promise((r) => setTimeout(r, 1500)),
+              ]);
+            }
+            while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
+              pageStack.pop();
+            }
+            page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
+            if (page && !page.isClosed()) {
+              await page.bringToFront().catch(() => {});
+            }
+            console.log(`  [🪟 팝업 닫기 완료] 열린 팝업 창을 닫고 부모 창으로 복귀했습니다.`);
+          } else {
+            console.log(`  [🪟 팝업 닫기 통과] 이미 부모 창 상태이므로 바로 다음 단계로 진행합니다.`);
+          }
+          await page.waitForTimeout(300).catch(() => {});
           break;
         }
 
@@ -3722,17 +3463,19 @@ async function main() {
           }
 
           // If this click happened inside a real child popup window (pageStack.length > 1) and triggered window.close()
-          if (
-            page.isClosed() ||
-            (pageStack.length > 1 &&
-              (descLower.includes("확인") ||
-                descLower.includes("닫기") ||
-                descLower.includes("적용") ||
-                descLower.includes("선택") ||
-                selLower.includes("confirm") ||
-                selLower.includes("close")))
-          ) {
-            await new Promise((r) => setTimeout(r, 350));
+          const isPopupCloseOrConfirmClick =
+            descLower.includes("확인") ||
+            descLower.includes("닫기") ||
+            descLower.includes("취소") ||
+            descLower.includes("적용") ||
+            descLower.includes("선택") ||
+            selLower.includes("confirm") ||
+            selLower.includes("close");
+          if (page.isClosed() || (pageStack.length > 1 && isPopupCloseOrConfirmClick)) {
+            for (let poll = 0; poll < 8; poll++) {
+              if (page.isClosed()) break;
+              await new Promise((r) => setTimeout(r, 150));
+            }
             if (page.isClosed()) {
               while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
                 pageStack.pop();
@@ -3740,6 +3483,32 @@ async function main() {
               page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
               await page.bringToFront().catch(() => {});
               break;
+            }
+            const isExplicitCloseBtn =
+              descLower.includes("닫기") ||
+              descLower.includes("취소") ||
+              selLower.includes("close") ||
+              selLower.includes("btn_close");
+            if (isExplicitCloseBtn && pageStack.length > 1 && actionIdx < plan.actions.length - 1) {
+              const nextNonWaitAct = plan.actions.slice(actionIdx + 1).find((a) => a.type !== "wait");
+              if (nextNonWaitAct && nextNonWaitAct.type !== "closePopup") {
+                const nextElInPopup = nextNonWaitAct.selector
+                  ? await getLocator(page, { ...nextNonWaitAct })
+                  : null;
+                const isNextVisibleInPopup = Boolean(
+                  nextElInPopup && (await nextElInPopup.isVisible().catch(() => false))
+                );
+                if (!isNextVisibleInPopup) {
+                  const closedAndRestored = await restoreFromSimulatedPopupIfNeeded(
+                    page,
+                    "웹페이지 팝업 닫기 클릭 후 부모 창 후속 시나리오 진행",
+                    nextNonWaitAct
+                  );
+                  if (closedAndRestored) {
+                    break;
+                  }
+                }
+              }
             }
           }
 
@@ -3999,6 +3768,22 @@ async function main() {
               el = seVisible;
             }
           }
+
+          // Universally detect hidden/micro IME proxy inputs (e.g. WebHWP #ImeWrapper_Elm, canvas editors)
+          const isImeProxyInput = await el
+            .evaluate((node) => {
+              const tag = (node.tagName || "").toLowerCase();
+              if (tag !== "input" && tag !== "textarea") return false;
+              const cls = (typeof node.className === "string" ? node.className : "").toLowerCase();
+              const id = (node.id || "").toLowerCase();
+              if (cls.includes("se-ime") || /imewrapper|ime[_-]?input|ime[_-]?proxy|texteventtarget/.test(id + " " + cls)) {
+                return true;
+              }
+              const r = node.getBoundingClientRect();
+              const cs = window.getComputedStyle(node);
+              return cs.opacity === "0" || r.width <= 6 || r.height <= 6 || r.right < 0 || r.bottom < 0;
+            })
+            .catch(() => false);
 
           await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => { });
           let { locator: targetEl, box } = await resolveAtomicTarget(el, true);
@@ -4291,61 +4076,171 @@ async function main() {
             ? false
             : await el.evaluate((node) => document.activeElement === node).catch(() => false);
           if (!isAlreadyFocused) {
-            // Blur any other active inputs or contenteditable elements (e.g. Wiki title div) so text never leaks across fields
-            await el.evaluate((targetNode) => {
-              const active = document.activeElement as HTMLElement | null;
-              if (
-                active &&
-                active !== targetNode &&
-                (active.tagName === "INPUT" ||
-                  active.isContentEditable ||
-                  (active.tagName === "TEXTAREA" && !active.classList.contains("se-ime")))
-              ) {
-                active.blur();
-              }
-            }).catch(() => {});
-            if (moment.cursor) {
-              await triggerClickVisualizer(page, moment.cursor.x, moment.cursor.y);
-            }
-            try {
-              if (editorPlacement && box) {
-                if (editorPlacement.hasExistingText) {
-                  console.log(
-                    `  [📝 에디터 커서 정밀 배치] 기존 양식 문단(#${editorPlacement.targetIdx + 1}${editorPlacement.targetParaPreview ? `: "${editorPlacement.targetParaPreview}"` : ""}) 끝 위치(rel=${editorPlacement.relX},${editorPlacement.relY})로 커서를 이동합니다.`
-                  );
+            if (isImeProxyInput) {
+              // Hidden IME proxies (e.g. canvas editors) manage caret in canvas; focus directly without mis-clicking micro proxy coords
+              await el.focus().catch(() => {});
+            } else {
+              // Blur any other active inputs or contenteditable elements (e.g. Wiki title div) so text never leaks across fields
+              await el.evaluate((targetNode) => {
+                const active = document.activeElement as HTMLElement | null;
+                if (
+                  active &&
+                  active !== targetNode &&
+                  (active.tagName === "INPUT" ||
+                    active.isContentEditable ||
+                    (active.tagName === "TEXTAREA" && !active.classList.contains("se-ime")))
+                ) {
+                  active.blur();
                 }
-                await el
-                  .click({
-                    position: { x: editorPlacement.relX, y: editorPlacement.relY },
+              }).catch(() => {});
+              if (moment.cursor) {
+                await triggerClickVisualizer(page, moment.cursor.x, moment.cursor.y);
+              }
+              try {
+                if (editorPlacement && box) {
+                  if (editorPlacement.hasExistingText) {
+                    console.log(
+                      `  [📝 에디터 커서 정밀 배치] 기존 양식 문단(#${editorPlacement.targetIdx + 1}${editorPlacement.targetParaPreview ? `: "${editorPlacement.targetParaPreview}"` : ""}) 끝 위치(rel=${editorPlacement.relX},${editorPlacement.relY})로 커서를 이동합니다.`
+                    );
+                  }
+                  await el
+                    .click({
+                      position: { x: editorPlacement.relX, y: editorPlacement.relY },
+                      timeout: 3000,
+                    })
+                    .catch(() => {});
+                  if (editorPlacement.pressEndKey) {
+                    await page.waitForTimeout(80);
+                    await page.keyboard.press("End").catch(() => {});
+                  }
+                  if (editorPlacement.insertNewline) {
+                    await page.waitForTimeout(80);
+                    await page.keyboard.press("Enter").catch(() => {});
+                    await page.waitForTimeout(120);
+                  }
+                } else if (isSynapEditor && box) {
+                  await el.click({
+                    position: { x: Math.min(36, Math.round(box.width / 2)), y: Math.min(32, Math.round(box.height / 2)) },
                     timeout: 3000,
-                  })
-                  .catch(() => {});
-                if (editorPlacement.pressEndKey) {
-                  await page.waitForTimeout(80);
-                  await page.keyboard.press("End").catch(() => {});
+                  }).catch(() => {});
+                } else {
+                  await el.click({ timeout: 3000, force: action.force ?? true }).catch(() => { });
                 }
-                if (editorPlacement.insertNewline) {
-                  await page.waitForTimeout(80);
-                  await page.keyboard.press("Enter").catch(() => {});
-                  await page.waitForTimeout(120);
-                }
-              } else if (isSynapEditor && box) {
-                await el.click({
-                  position: { x: Math.min(36, Math.round(box.width / 2)), y: Math.min(32, Math.round(box.height / 2)) },
-                  timeout: 3000,
-                }).catch(() => {});
-              } else {
-                await el.click({ timeout: 3000, force: action.force ?? true }).catch(() => { });
-              }
-            } catch { }
+              } catch { }
+            }
           }
           if (!isRichTextEditor) {
             await el.focus().catch(() => { });
           }
 
-          const text = (editorPlacement?.cleanedText ?? action.text ?? "").replace(/\s*↵\s*/g, "\n");
+          const fallbackText = (editorPlacement?.cleanedText ?? action.text ?? "").replace(/\s*↵\s*/g, "\n");
+          const isPasteMode = action.inputMode === "paste";
+          const useVirtualCopy = Boolean(isPasteMode && virtualClipboard.text !== null && !editorPlacement?.cleanedText);
+          const text = useVirtualCopy && virtualClipboard.text !== null ? virtualClipboard.text : fallbackText;
+          if (useVirtualCopy) {
+            moment.keys = text;
+          }
 
-          if (isSynapEditor || (isRichTextEditor && editorPlacement?.hasExistingText)) {
+          const performIsolatedPaste = async (pastePayload: string): Promise<void> => {
+            if (useVirtualCopy) {
+              console.log(`  📋 [격리 붙여넣기] 녹화 중 복사한 최신 내용(${pastePayload.length}자)을 OS 클립보드 없이 한 번에 붙여넣습니다.`);
+            } else {
+              console.log(`  📋 [격리 붙여넣기(Fallback)] 시연 당시 저장된 텍스트(${pastePayload.length}자)를 OS 클립보드 없이 한 번에 붙여넣습니다.`);
+            }
+
+            if (!isRichTextEditor && !isImeProxyInput) {
+              const targetTag = await el.evaluate((n) => (n.tagName || "").toLowerCase()).catch(() => "");
+              if (targetTag === "input" || targetTag === "textarea") {
+                await el.fill("").catch(() => {});
+              } else {
+                const curCe = await el
+                  .evaluate((n) => ((n as HTMLElement).innerText || n.textContent || "").replace(/\u200B/g, ""))
+                  .catch(() => "");
+                if (curCe.trim().length > 0) {
+                  await el.selectText({ timeout: 500 }).catch(() => {});
+                  await page.keyboard.press("Backspace").catch(() => {});
+                }
+              }
+            }
+
+            // 1) Dispatch an isolated ClipboardEvent('paste') carrying only our virtual payload (no OS clipboard).
+            // Custom/ProseMirror/BlockNote/TipTap/Synap editors consume clipboardData directly here.
+            const dispatchResult = await el
+              .evaluate((node, payload) => {
+                const readVal = () => {
+                  const h = node as HTMLInputElement;
+                  if (typeof h.value === "string") return h.value;
+                  return ((node as HTMLElement).innerText || node.textContent || "").replace(/\u200B/g, "");
+                };
+                const before = readVal();
+                try {
+                  const dt = new DataTransfer();
+                  dt.setData("text/plain", payload);
+                  const ev = new ClipboardEvent("paste", {
+                    clipboardData: dt,
+                    bubbles: true,
+                    cancelable: true,
+                  });
+                  const notCanceled = node.dispatchEvent(ev);
+                  return { before, handledByPasteListener: !notCanceled };
+                } catch {
+                  return { before, handledByPasteListener: false };
+                }
+              }, pastePayload)
+              .catch(() => ({ before: "", handledByPasteListener: false }));
+
+            await page.waitForTimeout(80);
+
+            const afterDispatch = await el
+              .evaluate((node) => {
+                const h = node as HTMLInputElement;
+                if (typeof h.value === "string") return h.value;
+                return ((node as HTMLElement).innerText || node.textContent || "").replace(/\u200B/g, "");
+              })
+              .catch(() => dispatchResult.before);
+
+            const domUpdatedByPaste =
+              dispatchResult.handledByPasteListener ||
+              (afterDispatch !== dispatchResult.before && afterDispatch.trim().length > 0);
+
+            if (domUpdatedByPaste) {
+              return;
+            }
+
+            // 2) Fallback for native inputs/plain contenteditable/IME proxies that ignore synthetic ClipboardEvent:
+            // Insert instantaneously (no char-by-char delay) to preserve visual paste behavior without OS clipboard.
+            const targetTag = await el.evaluate((n) => (n.tagName || "").toLowerCase()).catch(() => "");
+            if (!isImeProxyInput && (targetTag === "input" || targetTag === "textarea")) {
+              await el.fill(pastePayload).catch(async () => {
+                await page.keyboard.insertText(pastePayload).catch(() => {});
+              });
+              await el.evaluate((node) => {
+                node.dispatchEvent(new Event("input", { bubbles: true }));
+                node.dispatchEvent(new Event("change", { bubbles: true }));
+              }).catch(() => {});
+              return;
+            }
+
+            const lines = pastePayload.replace(/\r\n/g, "\n").split("\n");
+            for (let lIdx = 0; lIdx < lines.length; lIdx++) {
+              if (lines[lIdx].length > 0) {
+                await page.keyboard.insertText(lines[lIdx]).catch(async () => {
+                  await el.fill(lines[lIdx]).catch(() => {});
+                });
+              }
+              if (lIdx < lines.length - 1) {
+                const lineBreakKey = isSingleLineContentEditable ? "Shift+Enter" : "Enter";
+                await el.press(lineBreakKey).catch(async () => {
+                  await page.keyboard.press(lineBreakKey).catch(() => {});
+                });
+                await page.waitForTimeout(40);
+              }
+            }
+          };
+
+          if (isPasteMode && text.length > 0) {
+            await performIsolatedPaste(text);
+          } else if (isSynapEditor || (isRichTextEditor && editorPlacement?.hasExistingText)) {
             if (!text) {
               console.log(`  [⌫ 백스페이스 입력 초기화] 에디터 내용을 백스페이스로 지웁니다.`);
               await page.keyboard.press("Control+A").catch(() => {});
@@ -4414,13 +4309,29 @@ async function main() {
                 }).catch(() => {});
               } catch {}
             } else {
-              // Clear any pre-existing text in the input/textarea before typing so repeated or default text never concatenates
-              if (existingVal && existingVal.length > 0) {
+              // Clear any pre-existing text in normal input/textarea before typing so repeated/default text never concatenates
+              // (Skip for IME proxy inputs whose value belongs to a canvas/editor buffer, not a static form field)
+              if (!isImeProxyInput && existingVal && existingVal.length > 0) {
                 try {
                   await el.selectText({ timeout: 500 }).catch(() => {});
                   await el.press("Backspace").catch(() => {});
                   await el.fill("").catch(() => {});
                 } catch {}
+              }
+
+              // Track whether the target input received live input events during pressSequentially
+              // so consumer/proxy inputs that drain .value = "" into a canvas never get double-filled
+              if (!isImeProxyInput && text.length > 0) {
+                await el.evaluate((node) => {
+                  const anyNode = node as any;
+                  anyNode.__sdInputFired = false;
+                  if (!anyNode.__sdInputTrackerAttached) {
+                    node.addEventListener("input", () => {
+                      anyNode.__sdInputFired = true;
+                    }, true);
+                    anyNode.__sdInputTrackerAttached = true;
+                  }
+                }).catch(() => {});
               }
 
               if (text.includes("\n")) {
@@ -4436,8 +4347,9 @@ async function main() {
                     }
                   }
                   if (lIdx < lines.length - 1) {
-                    await el.press("Enter").catch(async () => {
-                      await page.keyboard.press("Enter").catch(() => {});
+                    const lineBreakKey = isSingleLineContentEditable ? "Shift+Enter" : "Enter";
+                    await el.press(lineBreakKey).catch(async () => {
+                      await page.keyboard.press(lineBreakKey).catch(() => {});
                     });
                     await page.waitForTimeout(120);
                   }
@@ -4455,31 +4367,37 @@ async function main() {
               }
 
               // Ensure all characters were received without drops during async rendering,
-              // and ALWAYS dispatch keyup/input/change because Playwright's pressSequentially uses Input.insertText
-              // for Korean Hangul characters without firing keyup (which Naonsoft search bars need to sync .srch_optn_box .keywd)
-              try {
-                const actualTyped = await el
-                  .evaluate((node) => {
-                    const h = node as HTMLInputElement;
-                    if (typeof h.value === "string") return h.value;
-                    return null;
-                  })
-                  .catch(() => null);
-                if (actualTyped !== null && actualTyped !== text) {
-                  await el.fill(text).catch(() => {});
-                }
-                await el.evaluate((node) => {
-                  node.dispatchEvent(new KeyboardEvent("keyup", { key: "Process", bubbles: true }));
-                  node.dispatchEvent(new Event("input", { bubbles: true }));
-                  node.dispatchEvent(new Event("change", { bubbles: true }));
-                  try {
-                    const w = node.ownerDocument?.defaultView as any;
-                    if (w?.jQuery) {
-                      w.jQuery(node).trigger("keyup");
-                    }
-                  } catch {}
-                }).catch(() => {});
-              } catch {}
+              // EXCEPT for IME/consumer proxies where the editor intentionally consumes and clears .value = ""
+              if (!isImeProxyInput) {
+                try {
+                  const state = await el
+                    .evaluate((node) => {
+                      const h = node as HTMLInputElement;
+                      return {
+                        val: typeof h.value === "string" ? h.value : null,
+                        inputFired: Boolean((node as any).__sdInputFired),
+                      };
+                    })
+                    .catch(() => ({ val: null as string | null, inputFired: false }));
+                  const consumedByApp = state.inputFired && state.val === "" && text.length > 0 && !text.includes("\n");
+                  if (state.val !== null && state.val !== text && !consumedByApp) {
+                    await el.fill(text).catch(() => {});
+                  }
+                  if (!consumedByApp) {
+                    await el.evaluate((node) => {
+                      node.dispatchEvent(new KeyboardEvent("keyup", { key: "Process", bubbles: true }));
+                      node.dispatchEvent(new Event("input", { bubbles: true }));
+                      node.dispatchEvent(new Event("change", { bubbles: true }));
+                      try {
+                        const w = node.ownerDocument?.defaultView as any;
+                        if (w?.jQuery) {
+                          w.jQuery(node).trigger("keyup");
+                        }
+                      } catch {}
+                    }).catch(() => {});
+                  }
+                } catch {}
+              }
 
             }
           }
@@ -4530,15 +4448,33 @@ async function main() {
           const deltaY = action.deltaY ?? 300;
           let cursorX = action.clickCoords?.x ?? 960;
           let cursorY = action.clickCoords?.y ?? 540;
+          let scrollTargetEl: Locator | null = null;
+          let scrollBox: { x: number; y: number; width: number; height: number } | null = null;
 
           if (action.selector) {
-            const el = await getLocatorWithWait(page, action);
-            if (el) {
-              const box = await el.boundingBox().catch(() => null);
-              if (box) {
+            scrollTargetEl = await getLocatorWithWait(page, action);
+            if (scrollTargetEl) {
+              scrollBox = await scrollTargetEl.boundingBox().catch(() => null);
+              if (scrollBox) {
+                const useLocalCoords =
+                  !action.iframe &&
+                  action.clickCoords &&
+                  action.clickCoords.x >= scrollBox.x &&
+                  action.clickCoords.x <= scrollBox.x + scrollBox.width &&
+                  action.clickCoords.y >= scrollBox.y &&
+                  action.clickCoords.y <= scrollBox.y + scrollBox.height;
+                // If target is a thin vertical scrollbar strip (<= 30px wide), position cursor just inside the adjacent document area
+                const targetX = useLocalCoords
+                  ? action.clickCoords!.x
+                  : scrollBox.width <= 30 && scrollBox.x > 160
+                  ? scrollBox.x - 120
+                  : scrollBox.x + scrollBox.width / 2;
+                const targetY = useLocalCoords
+                  ? action.clickCoords!.y
+                  : scrollBox.y + scrollBox.height / 2;
                 const clamped = clampToViewport(
-                  box.x + box.width / 2,
-                  box.y + box.height / 2,
+                  targetX,
+                  targetY,
                   plan.viewport.width,
                   plan.viewport.height
                 );
@@ -4554,8 +4490,46 @@ async function main() {
             y: cursorY,
           };
           moment.timestamp = Date.now() - recordingStart;
-          await page.mouse.wheel(0, deltaY);
-          await page.waitForTimeout(600);
+          await trackSensitiveElementsAt(moment.timestamp);
+
+          const beforeState = await (async () => {
+            const elTop = scrollTargetEl
+              ? await scrollTargetEl.evaluate((n) => (n as HTMLElement).scrollTop ?? 0).catch(() => null)
+              : null;
+            const winY = await page.evaluate(() => window.scrollY || document.documentElement.scrollTop || 0).catch(() => 0);
+            return { elTop, winY };
+          })();
+
+          const scrollSteps = Math.max(2, Math.min(6, Math.ceil(Math.abs(deltaY) / 140)));
+          const stepDy = deltaY / scrollSteps;
+          for (let sIdx = 0; sIdx < scrollSteps; sIdx++) {
+            await page.mouse.wheel(0, stepDy);
+            await page.waitForTimeout(90);
+            await trackSensitiveElementsAt(Date.now() - recordingStart);
+          }
+
+          // Verify real scroll movement; custom/iframe scroll tracks (e.g. WebHWP #hcwoViewScroll) listen to scrollTop/scroll events
+          if (scrollTargetEl && beforeState.elTop !== null) {
+            const afterElTop = await scrollTargetEl.evaluate((n) => (n as HTMLElement).scrollTop ?? 0).catch(() => beforeState.elTop!);
+            const afterWinY = await page.evaluate(() => window.scrollY || document.documentElement.scrollTop || 0).catch(() => beforeState.winY);
+            const movedEl = Math.abs(afterElTop - beforeState.elTop);
+            const movedWin = Math.abs(afterWinY - beforeState.winY);
+            if (movedEl < Math.max(5, Math.abs(deltaY) * 0.15) && movedWin < Math.max(5, Math.abs(deltaY) * 0.15)) {
+              for (let sIdx = 0; sIdx < scrollSteps; sIdx++) {
+                await scrollTargetEl
+                  .evaluate((n, dy) => {
+                    const el = n as HTMLElement;
+                    el.scrollTop = (el.scrollTop || 0) + dy;
+                    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+                  }, stepDy)
+                  .catch(() => {});
+                await page.waitForTimeout(70);
+              }
+            }
+          }
+
+          await page.waitForTimeout(180);
+          await trackSensitiveElementsAt(Date.now() - recordingStart);
           moment.scrollDelta = {
             x: 0,
             y: deltaY,
@@ -5080,10 +5054,35 @@ async function main() {
         } catch {}
         // Transcode raw VFR WebM directly to CFR 30fps H.264 MP4 for frame-accurate Remotion seeking
         try {
-          execSync(
-            `ffmpeg -y -v error -i "${srcFile}" -c:v libx264 -preset veryfast -crf 18 -vf "fps=30" -pix_fmt yuv420p -g 30 -movflags +faststart "${destPath}"`,
+          const ffTranscode = spawnSync(
+            "ffmpeg",
+            [
+              "-y",
+              "-v",
+              "error",
+              "-i",
+              srcFile,
+              "-c:v",
+              "libx264",
+              "-preset",
+              "veryfast",
+              "-crf",
+              "18",
+              "-vf",
+              "fps=30",
+              "-pix_fmt",
+              "yuv420p",
+              "-g",
+              "30",
+              "-movflags",
+              "+faststart",
+              destPath,
+            ],
             { stdio: "pipe" }
           );
+          if (ffTranscode.status !== 0) {
+            throw new Error(ffTranscode.stderr?.toString("utf-8") || "ffmpeg transcode failed");
+          }
         } catch {
           fs.copyFileSync(srcFile, destPath);
         }
@@ -5121,20 +5120,99 @@ async function main() {
           }
         }
 
-        // Composite any child popup window videos onto the main recording video during their active [openSec, closeSec] intervals
+        // Composite any child popup window videos onto the main recording video during their active intervals
         for (const seg of childPopupSegments) {
           if (seg.videoPath && seg.videoPath !== srcFile && fs.existsSync(seg.videoPath)) {
-            const openSec = Math.max(0, (seg.openedAtMs - startOffsetMs) / 1000);
-            const closeSec = Math.max(openSec + 0.2, ((seg.closedAtMs ?? captureEndElapsedMs) - startOffsetMs) / 1000);
+            const rawOpenSec = Math.max(0, (seg.openedAtMs - startOffsetMs) / 1000);
+            const rawCloseSec = Math.max(
+              rawOpenSec + 0.2,
+              ((seg.closedAtMs ?? captureEndElapsedMs) - startOffsetMs) / 1000
+            );
+            const tempChildCfrPath = path.join(dataDir, `recording_popup_cfr_${Date.now()}.mp4`);
             const tempCompositePath = path.join(dataDir, `recording_popup_composite_${Date.now()}.mp4`);
+            let childInputPath = seg.videoPath;
             try {
-              console.log(
-                `[🪟 팝업 영상 합성] 자식 팝업 창 녹화본을 메인 영상(${openSec.toFixed(2)}s ~ ${closeSec.toFixed(2)}s) 구간에 오버레이 합성합니다...`
-              );
-              execSync(
-                `ffmpeg -y -v error -i "${destPath}" -itsoffset ${openSec.toFixed(3)} -i "${seg.videoPath}" -filter_complex "[1:v]fps=30,scale=${plan.viewport.width}:${plan.viewport.height}[pop];[0:v][pop]overlay=0:0:eof_action=pass:enable='between(t,${openSec.toFixed(3)},${closeSec.toFixed(3)})'[out]" -map "[out]" -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -g 30 -movflags +faststart "${tempCompositePath}"`,
+              // Transcode child VFR VP8 WebM to CFR 30fps MP4 first so duration probing and -itsoffset placement are frame-accurate
+              const childCfrRes = spawnSync(
+                "ffmpeg",
+                [
+                  "-y",
+                  "-v",
+                  "error",
+                  "-i",
+                  seg.videoPath,
+                  "-c:v",
+                  "libx264",
+                  "-preset",
+                  "veryfast",
+                  "-crf",
+                  "18",
+                  "-vf",
+                  "fps=30",
+                  "-pix_fmt",
+                  "yuv420p",
+                  "-g",
+                  "30",
+                  tempChildCfrPath,
+                ],
                 { stdio: "pipe" }
               );
+              if (childCfrRes.status === 0 && fs.existsSync(tempChildCfrPath) && fs.statSync(tempChildCfrPath).size > 1000) {
+                childInputPath = tempChildCfrPath;
+              }
+
+              // Compute child window's real first-frame onset (closedAt - childDuration),
+              // compensating for Chromium screencast startup delay after context.on("page")
+              let effectiveOpenSec = rawOpenSec;
+              try {
+                const childMeta = await getVideoMetadata(childInputPath);
+                const childDurSec = childMeta.durationInSeconds ?? 0;
+                if (childDurSec > 0.2 && rawCloseSec - rawOpenSec > 0.3) {
+                  effectiveOpenSec = Math.min(
+                    rawCloseSec - 0.2,
+                    Math.max(rawOpenSec, rawCloseSec - childDurSec)
+                  );
+                }
+              } catch {}
+
+              console.log(
+                `[🪟 팝업 영상 합성] 자식 팝업 창 녹화본을 메인 영상(${effectiveOpenSec.toFixed(3)}s ~ ${rawCloseSec.toFixed(3)}s, 감지시점=${rawOpenSec.toFixed(3)}s) 구간에 오버레이 합성합니다...`
+              );
+              const popRes = spawnSync(
+                "ffmpeg",
+                [
+                  "-y",
+                  "-v",
+                  "error",
+                  "-i",
+                  destPath,
+                  "-itsoffset",
+                  effectiveOpenSec.toFixed(3),
+                  "-i",
+                  childInputPath,
+                  "-filter_complex",
+                  `[1:v]fps=30,scale=${plan.viewport.width}:${plan.viewport.height}[pop];[0:v][pop]overlay=0:0:eof_action=pass:enable='between(t,${effectiveOpenSec.toFixed(3)},${rawCloseSec.toFixed(3)})'[out]`,
+                  "-map",
+                  "[out]",
+                  "-c:v",
+                  "libx264",
+                  "-preset",
+                  "veryfast",
+                  "-crf",
+                  "18",
+                  "-pix_fmt",
+                  "yuv420p",
+                  "-g",
+                  "30",
+                  "-movflags",
+                  "+faststart",
+                  tempCompositePath,
+                ],
+                { stdio: "pipe" }
+              );
+              if (popRes.status !== 0) {
+                throw new Error(popRes.stderr?.toString("utf-8") || "popup overlay failed");
+              }
               if (fs.existsSync(tempCompositePath) && fs.statSync(tempCompositePath).size > 1000) {
                 try {
                   if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
@@ -5145,6 +5223,8 @@ async function main() {
             } catch (compErr: any) {
               console.warn(`[팝업 영상 합성 경고] 자식 팝업 영상 오버레이 실패: ${compErr.message}`);
               try { if (fs.existsSync(tempCompositePath)) fs.unlinkSync(tempCompositePath); } catch {}
+            } finally {
+              try { if (fs.existsSync(tempChildCfrPath)) fs.unlinkSync(tempChildCfrPath); } catch {}
             }
             try { fs.unlinkSync(seg.videoPath); } catch {}
           }
@@ -5187,10 +5267,17 @@ async function main() {
       console.log(`🎬 [2-Pass 클린 마스터 재녹화 가동] --auto-clean-pass 옵션에 따라 클린 패스를 재녹화합니다!`);
       console.log(`========================================================================\n`);
       const isHeaded = process.argv.includes("--headed");
-      const loginFlag = process.argv.includes("--login") ? " --login" : "";
-      const cleanCmd = `npx tsx scripts/record.ts ${slug} ${isHeaded ? "--headed" : "--headless"}${loginFlag} --clean-pass`;
+      const cleanArgs = ["tsx", "scripts/record.ts", slug, isHeaded ? "--headed" : "--headless"];
+      if (process.argv.includes("--login")) cleanArgs.push("--login");
+      cleanArgs.push("--clean-pass");
       try {
-        execSync(cleanCmd, { stdio: "inherit" });
+        const cleanRes = spawnSync(process.platform === "win32" ? "npx.cmd" : "npx", cleanArgs, {
+          stdio: "inherit",
+          shell: process.platform === "win32",
+        });
+        if (cleanRes.status !== 0) {
+          throw new Error(`exit code ${cleanRes.status}`);
+        }
         return;
       } catch (cleanErr: any) {
         console.warn(`[클린 재녹화 예외] 클린 패스 실행 중 오류 발생: ${cleanErr.message}. 1차 복구 녹화본을 기반으로 후가공을 진행합니다.`);
@@ -5209,6 +5296,10 @@ async function main() {
   for (const item of detectedSensitiveElements) {
     if (item.active) {
       item.endMs = Math.round(finalVideoDurationMs);
+      if (item.keyframes && item.keyframes.length > 0) {
+        const lastKf = item.keyframes[item.keyframes.length - 1];
+        item.keyframes.push({ ...lastKf, ms: Math.round(finalVideoDurationMs), visible: true });
+      }
     }
   }
   if (detectedSensitiveElements.length > 0) {
@@ -5268,7 +5359,10 @@ async function main() {
 // Auto-calibrate moments against video frames and generate edit plan
 try {
   console.log("\nCalibrating moments & building edit plan...");
-  execSync(`python scripts/calibrate-moments.py ${slug} --force`, { stdio: "inherit" });
+  const calRes = spawnSync("python", ["scripts/calibrate-moments.py", slug, "--force"], { stdio: "inherit" });
+  if (calRes.status !== 0) {
+    throw new Error(`calibrate-moments.py exited with ${calRes.status}`);
+  }
   try {
     fs.copyFileSync(momentsPath, path.join(dataDir, "moments.body.json"));
   } catch {}

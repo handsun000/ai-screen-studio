@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import * as fs from "fs";
 import * as path from "path";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import * as dotenv from "dotenv";
 import { recordAiUsage } from "./aiUsageTracker";
 import { generateAiContent, getGeminiApiKeys } from "./aiClient";
@@ -19,6 +19,7 @@ import type {
   TimeRegion,
 } from "../types";
 import { getConfig } from "./configManager";
+import { splitSelectorCandidates } from "./planSanitizer";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
 import { bakeOpeningSlideIntoRecording } from "./slideVideoComposer";
 
@@ -111,8 +112,7 @@ function extractCleanDomSummary(action?: BrowsePlanAction): string | undefined {
     }
   }
   if (action.selector) {
-    const selCandidates = action.selector
-      .split(",")
+    const selCandidates = splitSelectorCandidates(action.selector)
       .map((s) => s.trim())
       .filter(Boolean);
     if (selCandidates.length > 0) {
@@ -1088,9 +1088,10 @@ export function computeTimeRegionsAndSyncCues(
     cue.videoEndMs = vEndMs;
 
     const rawGapMs = Math.max(100, vEndMs - vStartMs);
-    const audioDurMs = Math.round(Number(cue.audioDurationMs) || 0);
+    const isSilentCue = !String(cue.text || "").trim();
+    const audioDurMs = isSilentCue ? 0 : Math.round(Number(cue.audioDurationMs) || 0);
     const speechPadMs = i === nCues - 1 ? 260 : 180;
-    const minSpeechWindowMs = audioDurMs > 0 ? audioDurMs + speechPadMs : 400;
+    const minSpeechWindowMs = isSilentCue ? 100 : (audioDurMs > 0 ? audioDurMs + speechPadMs : 400);
 
     // 오프닝 슬라이드가 이미 영상 앞단에 합성된 경우(bakedIntroDurationMs > 0) 첫 번째 오프닝 구간(i === 0 또는 앞단 통합 슬라이드)은
     // 슬라이드 영상 길이가 이미 음성 길이에 맞춰 생성되었으므로 절대로 추가 홀드(⏸ 구간 늘리기)를 발생시키지 않습니다.
@@ -1124,7 +1125,7 @@ export function computeTimeRegionsAndSyncCues(
     const deltaFrames = compFrames - rawFrames;
 
     cue.startMs = Math.round((compCursorF / fps) * 1000);
-    const cueDurForSub = audioDurMs > 0 ? audioDurMs : Math.min(compGapMs, 2500);
+    const cueDurForSub = isSilentCue ? Math.min(compGapMs, 400) : (audioDurMs > 0 ? audioDurMs : Math.min(compGapMs, 2500));
     cue.endMs = cue.startMs + cueDurForSub;
     cue.compStartMs = cue.startMs;
     cue.compEndMs = cue.endMs;
@@ -1145,7 +1146,21 @@ export function computeTimeRegionsAndSyncCues(
         : Math.min(Math.max(2, Math.round(0.08 * fps)), Math.max(1, Math.floor(rawFrames / 4)));
       let holdVStart = vStartF;
       let holdVEnd = Math.min(vEndF, vStartF + holdRawF);
-      if (!isIntro) {
+      if (
+        !isIntro &&
+        typeof cue.holdStartVideoMs === "number" &&
+        typeof cue.holdEndVideoMs === "number" &&
+        cue.holdEndVideoMs > cue.holdStartVideoMs &&
+        cue.holdStartVideoMs >= vStartMs &&
+        cue.holdEndVideoMs <= vEndMs
+      ) {
+        holdVStart = Math.max(vStartF, msToRawF(cue.holdStartVideoMs));
+        holdVEnd = Math.min(vEndF, Math.max(holdVStart + 1, msToRawF(cue.holdEndVideoMs)));
+      } else if (!isIntro && (isSilentCue || Boolean(cue.holdAtStart))) {
+        const startHoldSpanF = Math.min(Math.max(2, Math.round(0.05 * fps)), Math.max(1, rawFrames));
+        holdVStart = vStartF;
+        holdVEnd = Math.min(vEndF, vStartF + startHoldSpanF);
+      } else if (!isIntro) {
         const tailGlideF = Math.min(Math.round(0.45 * fps), Math.max(0, rawFrames - holdRawF - 2));
         holdVEnd = vEndF - tailGlideF;
         holdVStart = Math.max(vStartF, holdVEnd - holdRawF);
@@ -1223,16 +1238,30 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
     narration.pitch = STYLE_DEFAULT_PITCH[narration.style] || "+0Hz";
   }
   narration.cues = (narration.cues || [])
-    .filter((c) => c && typeof c.text === "string" && c.text.trim().length > 0)
-    .map((c, idx) => ({
-      ...c,
-      id: idx + 1,
-      startMs: Math.max(0, Math.round(Number(c.startMs) || 0)),
-      endMs: Math.max(Math.round(Number(c.startMs) || 0) + 500, Math.round(Number(c.endMs) || 2000)),
-      videoStartMs: c.videoStartMs !== undefined ? Math.max(0, Math.round(Number(c.videoStartMs) || 0)) : Math.max(0, Math.round(Number(c.startMs) || 0)),
-      extraHoldMs: Math.round(Number(c.extraHoldMs) || 0),
-      text: c.text.trim(),
-    }));
+    .filter((c) => {
+      if (!c) return false;
+      const hasText = typeof c.text === "string" && c.text.trim().length > 0;
+      const hasHold = Math.round(Number(c.extraHoldMs) || 0) !== 0 || Boolean(c.holdAtStart) || typeof c.holdStartVideoMs === "number";
+      return hasText || hasHold;
+    })
+    .map((c, idx) => {
+      const cleanText = String(c.text || "").trim();
+      const mapped = {
+        ...c,
+        id: idx + 1,
+        startMs: Math.max(0, Math.round(Number(c.startMs) || 0)),
+        endMs: Math.max(Math.round(Number(c.startMs) || 0) + 500, Math.round(Number(c.endMs) || 2000)),
+        videoStartMs: c.videoStartMs !== undefined ? Math.max(0, Math.round(Number(c.videoStartMs) || 0)) : Math.max(0, Math.round(Number(c.startMs) || 0)),
+        extraHoldMs: Math.round(Number(c.extraHoldMs) || 0),
+        text: cleanText,
+      };
+      if (!cleanText) {
+        delete mapped.audioFile;
+        delete mapped.audioDurationMs;
+        delete (mapped as any)._ttsSig;
+      }
+      return mapped;
+    });
 
   const existingDisk = getNarration(slug);
   const showIntroToc =
@@ -1314,7 +1343,9 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
           rawTotalMs = Math.round((rawF / fps) * 1000);
         }
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn(`[Narration] edit-plan.json 읽기 경고 (${slug}):`, err?.message || err);
+    }
   }
 
   if (fs.existsSync(momentsPath)) {
@@ -1323,7 +1354,9 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
       if (mData?.metadata?.totalDurationMs && mData.metadata.totalDurationMs > 0) {
         rawTotalMs = Math.round(mData.metadata.totalDurationMs);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn(`[Narration] moments.json 읽기 경고 (${slug}):`, err?.message || err);
+    }
   }
 
   const bakedIntroMs = narration.introBakedIntoVideo ? Math.round(Number(narration.bakedIntroDurationMs) || 0) : 0;
@@ -1345,7 +1378,9 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
       editPlan.timeRegions = timeRegions;
       editPlan.narration = narration;
       fs.writeFileSync(editPlanPath, JSON.stringify(editPlan, null, 2), "utf-8");
-    } catch {}
+    } catch (err: any) {
+      console.warn(`[Narration] edit-plan.json 저장 경고 (${slug}):`, err?.message || err);
+    }
   }
 
   return narration;
@@ -1357,7 +1392,7 @@ export function synthesizeNarrationAudio(
   rate?: string,
   pitch?: string
 ): NarrationFile | null {
-  const args = ["scripts/synthesize-tts.py", slug];
+  const args = ["scripts/synthesize-tts.py", slug, "--tts-only"];
   if (voice) args.push("--voice", voice);
   if (rate) args.push("--rate", rate);
   if (pitch) args.push("--pitch", pitch);
@@ -1371,7 +1406,43 @@ export function synthesizeNarrationAudio(
     console.warn(`[Narration TTS] synthesize-tts.py 오류:`, res.stderr || res.stdout);
   }
 
-  return getNarration(slug);
+  const latest = getNarration(slug);
+  if (!latest) return null;
+  return saveNarrationFile(slug, latest);
+}
+
+export async function synthesizeNarrationAudioAsync(
+  slug: string,
+  voice?: string,
+  rate?: string,
+  pitch?: string
+): Promise<NarrationFile | null> {
+  const args = ["scripts/synthesize-tts.py", slug, "--tts-only"];
+  if (voice) args.push("--voice", voice);
+  if (rate) args.push("--rate", rate);
+  if (pitch) args.push("--pitch", pitch);
+
+  const res = await new Promise<{ status: number; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn("python", args, { cwd: ROOT_DIR, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr?.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", (err) => resolve({ status: -1, stdout, stderr: err.message }));
+    child.on("close", (code) => resolve({ status: code ?? 1, stdout, stderr }));
+  });
+
+  if (res.status !== 0) {
+    console.warn(`[Narration TTS] synthesize-tts.py 오류:`, res.stderr || res.stdout);
+  }
+
+  const latest = getNarration(slug);
+  if (!latest) return null;
+  return saveNarrationFile(slug, latest);
 }
 
 export function ensurePublicNarrationAssets(slug: string): void {

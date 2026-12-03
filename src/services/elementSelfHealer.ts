@@ -16,6 +16,7 @@ export type SelfHealResolutionType =
   | "INSERT_BEFORE"
   | "REPLACE_STEPS"
   | "SKIP_AND_PRUNE"
+  | "WAIT_AND_RETRY"
   | "ABORT";
 
 export interface SelfHealResult {
@@ -25,6 +26,7 @@ export interface SelfHealResult {
   sourceSelector?: string;
   targetSelector?: string;
   iframe?: string | null;
+  waitMs?: number;
   prerequisiteActions?: BrowsePlanAction[];
   replacementActions?: BrowsePlanAction[];
   confidence: number;
@@ -119,8 +121,8 @@ function prioritizeSelfHealCandidates(
         score += 35;
       }
       if (
-        /저장|상신|기안|등록|작성|확인|검색|선택|신청|추가|결재|반려|승인|보내기|발송|예약|펼침|전체메뉴|로그아웃/.test(
-          `${c.text || ""} ${c.title || ""} ${c.onclick || ""}`
+        /저장|상신|기안|등록|작성|확인|검색|선택|신청|추가|결재|반려|승인|보내기|발송|예약|펼침|전체메뉴|로그아웃|새로고침|재조회|갱신|조회|오늘|일정|메일|결재/.test(
+          `${c.text || ""} ${c.title || ""} ${c.onclick || ""} ${c.className || ""}`
         )
       ) {
         score += 50;
@@ -209,9 +211,9 @@ export async function extractLiveCandidates(
         }
       }
 
-      // Query visible interactive elements (including approval flow slots & template cards)
+      // Query visible interactive elements (including approval flow slots, refresh controls, & template cards)
       const query =
-        "button, a, input, select, textarea, [contenteditable='true'], [contenteditable=''], .note-editable, .ce-paragraph, div[role='textbox'], [role='button'], .dynatree-node, .dynatree-checkbox, .dynatree-title, .dynatree-expander, .fancytree-node, .fancytree-expander, .fancytree-title, [class*='expander'], [class*='tree-title'], [class*='node-title'], .fc-event, .fc-title, .fc-content, [class*='fc-event'], [class*='fc-daygrid'], .app_work_box, div.app_flow, td[id^='af_'], div[id^='af_'], label, li[class*='item'], li[class*='depth'], li.aw_li, div[onclick], span[onclick]";
+        "button, a, input, select, textarea, [contenteditable='true'], [contenteditable=''], .note-editable, .ce-paragraph, div[role='textbox'], [role='button'], [role='tab'], [title*='새로고침'], [aria-label*='새로고침'], [class*='rfsh'], [class*='refresh'], .dynatree-node, .dynatree-checkbox, .dynatree-title, .dynatree-expander, .fancytree-node, .fancytree-expander, .fancytree-title, [class*='expander'], [class*='tree-title'], [class*='node-title'], .fc-event, .fc-title, .fc-content, [class*='fc-event'], [class*='fc-daygrid'], .app_work_box, div.app_flow, td[id^='af_'], div[id^='af_'], label, li[class*='item'], li[class*='depth'], li.aw_li, div[onclick], span[onclick]";
       const elements = Array.from(document.querySelectorAll(query));
 
       for (const el of elements) {
@@ -544,7 +546,7 @@ Your job is to inspect the **Live Screenshot**, **Live Interactive DOM Candidate
 
 ---
 
-### [1] 5-Mode Scenario Adjustment Matrix (\`resolutionType\`)
+### [1] 6-Mode Scenario Adjustment Matrix (\`resolutionType\`)
 
 Analyze WHY Step #${stepIndex} failed by comparing the Live Screenshot + DOM against the Scenario Timeline, and select **exact ONE** \`resolutionType\`:
 
@@ -552,9 +554,10 @@ Analyze WHY Step #${stepIndex} failed by comparing the Live Screenshot + DOM aga
    - The intended button/input/node IS currently visible in the Screenshot & DOM candidates, and only the CSS/Playwright selector (or \`iframe\`, \`sourceSelector\`, \`targetSelector\`) was inaccurate.
    - Return \`"success": true, "resolutionType": "PATCH_SELECTOR", "selector": "..."\` (and \`"sourceSelector"\` / \`"targetSelector"\` if \`action.type === "dragAndDrop"\`).
 
-2. **\`"INSERT_BEFORE"\` (Target is Hidden Because a Prerequisite Step was Missed)**:
+2. **\`"INSERT_BEFORE"\` (Target is Hidden Because a Prerequisite or Async Refresh Step is Needed)**:
    - The target element for Step #${stepIndex} is NOT on screen yet because an intermediate UI action must happen first!
    - **Common Cases**:
+     • **Async Backend Creation / AI Assistant Completed, But Main List or Calendar Needs Re-query**: If previous steps submitted/sent an AI assistant prompt or created an item and the live screenshot shows completion (e.g., AI chat says \`"일정을 등록했습니다"\`, \`"완료"\`, \`"등록"\`, or a created link) while the main list/calendar still shows stale data, DO NOT ABORT! Insert clicking an in-page **refresh/re-query control** (e.g. \`.btn_rfsh:visible\`, \`button[title*='새로고침']:visible\`, active layer/tab button like \`button#scheduleLayerBtn:visible\`) + \`{"type": "wait", "ms": 2000, "description": "목록/캘린더 재조회 대기"}\`! (NEVER assume top-level browser reload — use actual visible UI buttons/links in candidates.)
      • Trying to click a GNB module link (e.g., \`일정관리\`, \`전자결재\`, \`자원예약\`) while the Portal All-Menu Drawer (\`button.btn_svc_open:visible\`) is still closed -> Insert \`[{"type": "click", "selector": "button.btn_svc_open:visible", "description": "포탈 전체메뉴 열기"}, {"type": "wait", "ms": 1200, "description": "전체메뉴 서랍 열림 대기"}]\`!
      • Trying to type the title (\`#eapDocReg_docSubject\`, \`#subject\`) in Electronic Approval (\`eap\`) while still on the Template Selection screen (\`#eapWorkSelect_workList\`) -> Insert clicking the inner **[작성]** button (\`{"type": "click", "selector": "ul.aw_ul li.aw_li button.btn_write:visible, .app_work_box button.btn_write:visible", "description": "양식 카드 내 작성 버튼 클릭"}, {"type": "wait", "ms": 3000, "description": "기안 작성 폼 로드 대기"}\` — NEVER click \`a._his\` as it only toggles history)!
      • Trying to select a child folder/node in a Dynatree modal while the parent folder is collapsed -> Insert clicking the tree expander (\`.ui-dialog:visible #docSelect_expandTree:visible, .ui-dialog:visible .btn_fopn:visible, .ui-dialog:visible .dynatree-expander:visible\`) + \`wait: 800\`!
@@ -569,8 +572,12 @@ Analyze WHY Step #${stepIndex} failed by comparing the Live Screenshot + DOM aga
    - Looking at the Screenshot, DOM, and \`Next Steps\`, the UI has **ALREADY advanced past Step #${stepIndex}** (e.g., Step #${stepIndex} tries to click a modal \`[확인]\` button, but the modal is already closed and Step #${stepIndex + 1}'s target is already visible on screen), OR Step #${stepIndex} targets a non-mandatory sub-option (e.g., 보존기간, 공개범위, 태그) that does not exist on this specific form.
    - Return \`"success": true, "resolutionType": "SKIP_AND_PRUNE", "selector": ""\`.
 
-5. **\`"ABORT"\` (Target Genuinely Cannot Be Found or Reached)**:
-   - If the user requested a specific named item (e.g., \`'테스트'\`, \`'김철수'\`, specific document title) that does NOT exist on screen and cannot be revealed by any prerequisite button on screen, DO NOT pick a random \`:first-child\` item to fake success!
+5. **\`"WAIT_AND_RETRY"\` (Async Operation / AI Processing / Loading Spinner Currently In Progress)**:
+   - The screenshot shows an active loading spinner, skeleton UI, progress status (e.g., \`"계획 실행 중..."\`, \`"계획 수립 중..."\`, \`"생성 중..."\`, \`"처리 중..."\`), or stop-generation button indicating the prior step's async response is not finished yet!
+   - Return \`"success": true, "resolutionType": "WAIT_AND_RETRY", "waitMs": 8000, "selector": ""\` (set \`waitMs\` between 3000 and 15000).
+
+6. **\`"ABORT"\` (Target Genuinely Cannot Be Found or Reached)**:
+   - If the user requested a specific named item (e.g., \`'테스트'\`, \`'김철수'\`, specific document title) that does NOT exist on screen, no async work is in progress, and no refresh/prerequisite button on screen can reveal it, DO NOT pick a random \`:first-child\` item to fake success!
    - Return \`"success": false, "resolutionType": "ABORT", "selector": ""\`.
 
 ---
@@ -637,10 +644,11 @@ ${JSON.stringify(candidates, null, 2)}
 Cross-examine the attached **Live Screenshot**, the **Scenario Timeline**, and the **Live Interactive DOM Candidates**.
 Determine whether to:
 1) \`PATCH_SELECTOR\` (target is visible on screen now),
-2) \`INSERT_BEFORE\` (insert 1~2 missing prerequisite actions like opening a drawer/modal/template before this step),
+2) \`INSERT_BEFORE\` (insert 1~2 missing prerequisite or list/calendar refresh actions before this step),
 3) \`REPLACE_STEPS\` (split this step into 2~3 concrete steps),
-4) \`SKIP_AND_PRUNE\` (this step is already completed or is an unrequested non-existent sub-option), or
-5) \`ABORT\` (\`"success": false\` if a specifically named target genuinely does not exist).
+4) \`SKIP_AND_PRUNE\` (this step is already completed or is an unrequested non-existent sub-option),
+5) \`WAIT_AND_RETRY\` (async AI task/loading is still running — wait \`waitMs\` before retrying), or
+6) \`ABORT\` (\`"success": false\` if a specifically named target genuinely does not exist).
 `;
 
   const configuredModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
@@ -755,6 +763,23 @@ Determine whether to:
               iframe: null,
               confidence: 0,
               reason: parsed.reason || "화면에 요소가 존재하지 않음",
+            };
+          }
+
+          // Handle WAIT_AND_RETRY
+          if (resolutionType === "WAIT_AND_RETRY") {
+            const waitMs = Math.max(2500, Math.min(20000, Number(parsed.waitMs) || 7000));
+            console.log(
+              `  [⏳ AI 시나리오 조정 - WAIT_AND_RETRY] 비동기/로딩 작업 진행 중 감지 -> ${waitMs}ms 대기 후 재탐색합니다: ${parsed.reason}`
+            );
+            return {
+              success: true,
+              resolutionType: "WAIT_AND_RETRY",
+              selector: parsed.selector || action.selector || "",
+              iframe: parsed.iframe ?? action.iframe ?? null,
+              waitMs,
+              confidence: parsed.confidence || 0.92,
+              reason: parsed.reason || "비동기 작업 완료 대기 후 재시도",
             };
           }
 

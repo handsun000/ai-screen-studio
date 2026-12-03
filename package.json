@@ -1,6 +1,6 @@
 {
   "name": "screen-demo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open-source screen recording post-production. Automatic zoom-to-click camera animations, sound effects, and polished output powered by Remotion.",
   "license": "MIT",
   "main": "scripts/desktop-main.cjs",
@@ -21,6 +21,8 @@
     "test:cli": "tsx scripts/test-cli-installer.ts",
     "test:blur": "tsx scripts/test-blur-pipeline.ts",
     "test:scroll": "tsx scripts/test-scroll-capture.ts",
+    "test:merge": "tsx scripts/test-merge-modes.ts",
+    "test:core": "tsx scripts/test-core-safety.ts",
     "build:exe": "tsx scripts/bundle-resources.ts && tsx scripts/verify-packaged-pipeline.ts && electron-builder --win"
   },
   "dependencies": {

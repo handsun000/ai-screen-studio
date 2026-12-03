@@ -1,10 +1,19 @@
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { chromium } from "playwright";
-import type { IntroTocConfig, MomentsFile, NarrationFile, SiteBrandProfile } from "../types";
+import type { BlurRegion, IntroTocConfig, MomentsFile, NarrationFile, SiteBrandProfile } from "../types";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
 import { computeTimeRegionsAndSyncCues, saveNarrationFile } from "./narrationService";
+import {
+  computeGopWindow,
+  probeVideoGopInfo,
+  probeVideoStreamFrames,
+  runFfmpegAsync,
+  spliceVideoWithGopCopy,
+  type DirtyFrameRange,
+} from "./partialBlurRenderer";
 import { linkOrCopyFileSafe, replaceFileSafeWithNewInode } from "./storageOptimizerService";
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
@@ -739,7 +748,7 @@ export async function renderSlideHtmlToPng(
   }
 }
 
-export function encodeSlidePngToMp4(options: {
+export interface EncodeSlideMp4Options {
   pngPath: string;
   outMp4Path: string;
   durationSec: number;
@@ -747,11 +756,16 @@ export function encodeSlidePngToMp4(options: {
   height: number;
   fps: number;
   audioMp3Path?: string;
-}): void {
-  const { pngPath, outMp4Path, durationSec, width, height, fps, audioMp3Path } = options;
+  pixFmt?: string;
+  videoTrackTimescale?: number;
+}
+
+function buildSlideMp4EncodeArgs(options: EncodeSlideMp4Options): string[] {
+  const { pngPath, outMp4Path, durationSec, width, height, fps, audioMp3Path, pixFmt, videoTrackTimescale } = options;
   const dur = Math.max(1.5, Number(durationSec) || 4.5).toFixed(3);
   const w = Math.floor(width / 2) * 2;
   const h = Math.floor(height / 2) * 2;
+  const targetPixFmt = pixFmt === "yuvj420p" ? "yuvj420p" : "yuv420p";
 
   const hasAudioFile = Boolean(audioMp3Path && fs.existsSync(audioMp3Path));
 
@@ -760,7 +774,7 @@ export function encodeSlidePngToMp4(options: {
     args.push("-i", audioMp3Path);
     args.push(
       "-filter_complex",
-      `[0:v]scale=${w}:${h},fps=${fps},format=yuv420p[v];[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${dur}[a]`,
+      `[0:v]scale=${w}:${h},fps=${fps},format=${targetPixFmt}[v];[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${dur}[a]`,
       "-map",
       "[v]",
       "-map",
@@ -775,7 +789,7 @@ export function encodeSlidePngToMp4(options: {
       "-i",
       "anullsrc=channel_layout=stereo:sample_rate=48000",
       "-vf",
-      `scale=${w}:${h},fps=${fps},format=yuv420p`,
+      `scale=${w}:${h},fps=${fps},format=${targetPixFmt}`,
       "-map",
       "0:v:0",
       "-map",
@@ -793,7 +807,10 @@ export function encodeSlidePngToMp4(options: {
     "-crf",
     "18",
     "-pix_fmt",
-    "yuv420p",
+    targetPixFmt,
+    ...(videoTrackTimescale && videoTrackTimescale > 0
+      ? ["-video_track_timescale", String(Math.round(videoTrackTimescale))]
+      : []),
     "-c:a",
     "aac",
     "-b:a",
@@ -804,11 +821,34 @@ export function encodeSlidePngToMp4(options: {
     "+faststart",
     outMp4Path
   );
+  return args;
+}
 
+export function encodeSlidePngToMp4(options: EncodeSlideMp4Options): void {
+  const args = buildSlideMp4EncodeArgs(options);
   const res = spawnSync("ffmpeg", args, { encoding: "utf-8" });
-  if (res.status !== 0 || !fs.existsSync(outMp4Path)) {
+  if (res.status !== 0 || !fs.existsSync(options.outMp4Path)) {
     throw new Error(`오프닝 슬라이드 비디오 인코딩 실패: ${res.stderr || "알 수 없는 오류"}`);
   }
+}
+
+export function encodeSlidePngToMp4Async(options: EncodeSlideMp4Options): Promise<void> {
+  const args = buildSlideMp4EncodeArgs(options);
+  return new Promise((resolve, reject) => {
+    const child = spawn("ffmpeg", args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr?.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", (err) => reject(new Error(`오프닝 슬라이드 비디오 인코딩 실패: ${err.message}`)));
+    child.on("close", (code) => {
+      if (code !== 0 || !fs.existsSync(options.outMp4Path)) {
+        reject(new Error(`오프닝 슬라이드 비디오 인코딩 실패: ${stderr || "알 수 없는 오류"}`));
+      } else {
+        resolve();
+      }
+    });
+  });
 }
 
 function probeVideoMetaQuick(mp4Path: string): {
@@ -931,44 +971,48 @@ export async function bakeOpeningSlideIntoRecording(
   const prevBakedMs = isUnshiftedCues ? 0 : Number(narration.bakedIntroDurationMs || 0);
 
   // 만약 사용자가 구간 잘라내기(cutVideoSegment)로 recording.mp4 / moments.json을 편집한 상태라면,
-  // 구버전 미편집 recording.body.mp4가 편집본을 덮어쓰지 않도록 현재 편집된 본문 구간(prevBakedMs 이후)으로 동기화
+  // .body_sync_needed 마커 또는 실제 길이 불일치 시에만 1회 본문(recording.body.mp4)으로 동기화
+  // (기존 recording.orig.mp4 존재 여부 체크로 매 대본 저장마다 전체 재인코딩되던 병목 제거)
+  const bodySyncFlagPath = path.join(sDir, ".body_sync_needed");
+  const hasSyncMarker = fs.existsSync(bodySyncFlagPath);
   if (narration.introBakedIntoVideo && prevBakedMs > 500) {
-    const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
     const recProbe = probeVideoMetaQuick(recMp4Path);
     const bodyProbe = probeVideoMetaQuick(bodyMp4Path);
-    const hasCutBackup = fs.existsSync(path.join(sDir, "recording.orig.mp4"));
+    const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
     const bodyDurationMismatch = Math.abs(recProbe.durationSec - prevBakedSec - bodyProbe.durationSec) > 0.35;
 
-    if ((hasCutBackup || bodyDurationMismatch) && recProbe.durationSec > prevBakedSec + 1.0) {
+    if ((hasSyncMarker || bodyDurationMismatch) && recProbe.durationSec > prevBakedSec + 1.0) {
       const tmpBodyPath = path.join(sDir, "recording.body.sync_tmp.mp4");
-      const ffSync = spawnSync(
-        "ffmpeg",
-        [
-          "-y",
-          "-v",
-          "error",
-          "-ss",
-          prevBakedSec.toFixed(3),
-          "-i",
-          recMp4Path,
-          "-c:v",
-          "libx264",
-          "-preset",
-          "veryfast",
-          "-crf",
-          "18",
-          "-pix_fmt",
-          "yuv420p",
-          ...(recProbe.hasAudio ? ["-c:a", "aac", "-b:a", "192k"] : ["-an"]),
-          "-movflags",
-          "+faststart",
-          tmpBodyPath,
-        ],
-        { encoding: "utf-8" }
-      );
-      if (ffSync.status === 0 && fs.existsSync(tmpBodyPath)) {
+      const ffSyncArgs = [
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        prevBakedSec.toFixed(3),
+        "-i",
+        recMp4Path,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        ...(recProbe.hasAudio ? ["-c:a", "aac", "-b:a", "192k"] : ["-an"]),
+        "-movflags",
+        "+faststart",
+        tmpBodyPath,
+      ];
+      const ffSyncStatus = await new Promise<number>((resolve) => {
+        const ch = spawn("ffmpeg", ffSyncArgs, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        ch.on("error", () => resolve(1));
+        ch.on("close", (code) => resolve(code ?? 1));
+      });
+      if (ffSyncStatus === 0 && fs.existsSync(tmpBodyPath)) {
         try {
           replaceFileSafeWithNewInode(tmpBodyPath, bodyMp4Path);
+          if (fs.existsSync(bodySyncFlagPath)) fs.unlinkSync(bodySyncFlagPath);
         } catch {}
       }
       try {
@@ -990,6 +1034,10 @@ export async function bakeOpeningSlideIntoRecording(
             })),
         };
         fs.writeFileSync(bodyMomentsPath, JSON.stringify(syncedBodyMoments, null, 2), "utf-8");
+      } catch {}
+    } else if (hasSyncMarker) {
+      try {
+        fs.unlinkSync(bodySyncFlagPath);
       } catch {}
     }
   }
@@ -1286,6 +1334,45 @@ export interface RenderedBaseMeta {
     compEndFrame: number;
     speed: number;
   }>;
+  /** Partial-render cache metadata when only blurRegions changed */
+  nonBlurSignature?: string;
+  blurRegionsSnapshot?: BlurRegion[];
+  /** Signature of narration/timeRegions baked into output/<slug>.mp4 */
+  outputNarrationSignature?: string;
+}
+
+export function computeOutputNarrationSignature(
+  narration: NarrationFile | null | undefined,
+  editPlan: any,
+  fps?: number
+): string {
+  const payload = {
+    fps: fps || editPlan?.fps || 30,
+    totalDurationFrames: editPlan?.totalDurationFrames || 0,
+    timeRegions: editPlan?.timeRegions || [],
+    enabled: narration?.enabled !== false,
+    showSubtitles: narration?.showSubtitles !== false,
+    showIntroToc: narration?.showIntroToc !== false,
+    introBakedIntoVideo: Boolean(narration?.introBakedIntoVideo),
+    bakedIntroDurationMs: Number(narration?.bakedIntroDurationMs || 0),
+    voice: narration?.voice || "",
+    rate: narration?.rate || "",
+    pitch: narration?.pitch || "",
+    introToc: narration?.introToc || null,
+    siteBrand: narration?.siteBrand || null,
+    cues: Array.isArray(narration?.cues)
+      ? narration.cues.map((c) => ({
+          id: c.id,
+          text: c.text,
+          audioFile: c.audioFile,
+          compStartMs: c.compStartMs,
+          compEndMs: c.compEndMs,
+          startMs: c.startMs,
+          endMs: c.endMs,
+        }))
+      : [],
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
 }
 
 async function renderSubtitleStripsBatch(
@@ -2338,7 +2425,8 @@ async function fastApplyMergedScenarioNarration(
  * (Remotion 전체 재렌더링 없이 output/<slug>.mp4 즉시 갱신)
  */
 export async function fastApplyNarrationToRenderedMp4(
-  slug: string
+  slug: string,
+  options?: { onProgress?: (ratio: number) => void }
 ): Promise<{ updated: boolean; durationSec?: number; filePath?: string }> {
   const sDir = path.join(DATA_DIR, slug);
   const narrationPath = path.join(sDir, "narration.json");
@@ -2681,14 +2769,29 @@ export async function fastApplyNarrationToRenderedMp4(
       tmpOutPath,
     ];
 
-    const ffRes = spawnSync("ffmpeg", ffArgs, { encoding: "utf-8" });
-    if (ffRes.status !== 0 || !fs.existsSync(tmpOutPath)) {
-      console.error(`[FastRenderUpdate] FFmpeg 오류 (${slug}):`, ffRes.stderr);
+    try {
+      await runFfmpegAsync(ffArgs, {
+        totalDurationMs: estTotalSec * 1000,
+        onProgress: options?.onProgress,
+      });
+    } catch (ffErr: any) {
+      console.error(`[FastRenderUpdate] FFmpeg 오류 (${slug}):`, ffErr?.message || ffErr);
+      return { updated: false };
+    }
+    if (!fs.existsSync(tmpOutPath)) {
       return { updated: false };
     }
 
     try {
       replaceFileSafeWithNewInode(tmpOutPath, outMp4Path);
+    } catch {}
+
+    try {
+      const updatedMeta: RenderedBaseMeta = {
+        ...baseMeta,
+        outputNarrationSignature: computeOutputNarrationSignature(narration, editPlan, fps),
+      };
+      fs.writeFileSync(baseJsonPath, JSON.stringify(updatedMeta, null, 2), "utf-8");
     } catch {}
 
     const finalMeta = probeVideoMetaQuick(outMp4Path);
@@ -2703,5 +2806,268 @@ export async function fastApplyNarrationToRenderedMp4(
         if (fs.existsSync(tf)) fs.unlinkSync(tf);
       } catch {}
     }
+  }
+}
+
+/**
+ * 나레이션·자막·오프닝 슬라이드 변경 없이 블러 영역만 일부 프레임 수정되었을 때,
+ * 기존 output/<slug>.mp4 의 무변경 앞뒤 구간을 `-c:v copy` / `-c:a copy` 로 보존하고
+ * 변경된 GOP 구간만 rendered.base.mp4 + 해당 구간 자막 스트립으로 1~2초 내 초고속 패치합니다.
+ */
+export async function fastApplyPartialBlurToOutputMp4(params: {
+  slug: string;
+  dirtyRanges: DirtyFrameRange[];
+  onProgress?: (ratio: number, message?: string) => void;
+}): Promise<{ updated: boolean; mode?: "gop-splice"; durationSec?: number; filePath?: string }> {
+  const { slug, dirtyRanges, onProgress } = params;
+  if (!dirtyRanges || dirtyRanges.length === 0) {
+    return { updated: false };
+  }
+
+  const sDir = path.join(DATA_DIR, slug);
+  const narrationPath = path.join(sDir, "narration.json");
+  const bpPath = path.join(sDir, "browse-plan.json");
+  const baseMp4Path = path.join(sDir, "rendered.base.mp4");
+  const baseJsonPath = path.join(sDir, "rendered.base.json");
+  const editPlanPath = path.join(sDir, "edit-plan.json");
+  const outMp4Path = path.join(ROOT_DIR, "output", `${slug}.mp4`);
+
+  if (
+    !fs.existsSync(outMp4Path) ||
+    !fs.existsSync(baseMp4Path) ||
+    !fs.existsSync(baseJsonPath) ||
+    !fs.existsSync(narrationPath)
+  ) {
+    return { updated: false };
+  }
+
+  try {
+    const nObj = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+    if (Array.isArray(nObj?.mergedFromSlugs) && nObj.mergedFromSlugs.length > 0) {
+      return { updated: false };
+    }
+    if (fs.existsSync(bpPath)) {
+      const bpObj = JSON.parse(fs.readFileSync(bpPath, "utf-8"));
+      if (Array.isArray(bpObj?.mergedFromSlugs) && bpObj.mergedFromSlugs.length > 0) {
+        return { updated: false };
+      }
+    }
+  } catch {}
+
+  const baseMeta: RenderedBaseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+  const narration: NarrationFile = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+  const editPlan: any = fs.existsSync(editPlanPath)
+    ? JSON.parse(fs.readFileSync(editPlanPath, "utf-8"))
+    : null;
+
+  const fps = baseMeta.fps || 30;
+  const expectedNarSig = computeOutputNarrationSignature(narration, editPlan, fps);
+  if (!baseMeta.outputNarrationSignature || baseMeta.outputNarrationSignature !== expectedNarSig) {
+    return { updated: false };
+  }
+
+  const outGop = probeVideoGopInfo(outMp4Path);
+  const baseGop = probeVideoGopInfo(baseMp4Path);
+  const totalFrames = Number(baseMeta.totalDurationFrames || 0);
+  if (
+    !outGop ||
+    !baseGop ||
+    totalFrames <= 0 ||
+    outGop.frameCount !== totalFrames ||
+    baseGop.frameCount !== totalFrames
+  ) {
+    return { updated: false };
+  }
+
+  const gopWin = computeGopWindow(outGop.keyframes, totalFrames, dirtyRanges);
+  if (!gopWin) {
+    return { updated: false };
+  }
+
+  const bakedIntroMs =
+    narration.introBakedIntoVideo !== false ? Number(narration.bakedIntroDurationMs || 0) : 0;
+  const hasIntroSlide =
+    narration.introBakedIntoVideo !== false &&
+    narration.showIntroToc !== false &&
+    narration.introToc?.enabled !== false &&
+    Boolean(narration.introToc);
+  if (hasIntroSlide && bakedIntroMs > 0 && (gopWin.kPrevFrame / fps) * 1000 < bakedIntroMs - 40) {
+    return { updated: false };
+  }
+
+  const workDir = path.join(sDir, `.gop-out-${Date.now()}`);
+  const tempFiles: string[] = [];
+  try {
+    fs.mkdirSync(workDir, { recursive: true });
+    onProgress?.(0.1, "최종 MP4 키프레임 구간 정밀 패치 준비 중...");
+
+    const W = Math.floor((outGop.width || 1920) / 2) * 2;
+    const H = Math.floor((outGop.height || 1080) / 2) * 2;
+    const stripHeight = 180;
+    const midFramesCount = gopWin.kNextFrame - gopWin.kPrevFrame;
+    const kPrevSec = gopWin.kPrevFrame / fps;
+    const kNextSec = gopWin.kNextFrame / fps;
+
+    // Locate base keyframe <= kPrevFrame so FFmpeg seeks accurately in rendered.base.mp4
+    let baseKey = baseGop.keyframes[0];
+    for (const k of baseGop.keyframes) {
+      if (k.frameIndex <= gopWin.kPrevFrame) {
+        baseKey = k;
+      } else {
+        break;
+      }
+    }
+    const relStartInBase = gopWin.kPrevFrame - baseKey.frameIndex;
+    const relEndInBase = gopWin.kNextFrame - baseKey.frameIndex;
+
+    // Render subtitle strips ONLY for cues overlapping [kPrevSec, kNextSec]
+    const cues = Array.isArray(narration.cues) ? narration.cues : [];
+    const showSubtitles = narration.showSubtitles !== false;
+    const overlappingCues =
+      showSubtitles && cues.length > 0
+        ? cues
+            .map((c, idx) => ({
+              index: idx,
+              text: String(c.text || "").trim(),
+              startSec: Number(((c.compStartMs ?? c.startMs ?? 0) / 1000).toFixed(2)),
+              endSec: Number(((c.compEndMs ?? c.endMs ?? 2500) / 1000).toFixed(2)),
+            }))
+            .filter(
+              (c) =>
+                c.text.length > 0 &&
+                c.endSec > c.startSec + 0.1 &&
+                c.endSec > kPrevSec - 0.05 &&
+                c.startSec < kNextSec + 0.05
+            )
+        : [];
+
+    const outPixFmt = outGop.pixFmt === "yuvj420p" ? "yuvj420p" : "yuv420p";
+    const inputArgs: string[] = [
+      "-y",
+      "-v",
+      "error",
+      "-ss",
+      baseKey.ptsTimeSec.toFixed(6),
+      "-i",
+      baseMp4Path,
+    ];
+    let nextInputIdx = 1;
+    const filterParts: string[] = [
+      `[0:v]trim=start_frame=${relStartInBase}:end_frame=${relEndInBase},setpts=PTS-STARTPTS,fps=${fps},scale=${W}:${H},setsar=1,format=${outPixFmt}[v_mid_0]`,
+    ];
+    let currentLabel = "[v_mid_0]";
+
+    if (overlappingCues.length > 0) {
+      const stripMap = await renderSubtitleStripsBatch(
+        overlappingCues.map((c) => ({ index: c.index, text: c.text })),
+        workDir,
+        W,
+        stripHeight
+      );
+      overlappingCues.forEach((sub, idx) => {
+        const pngPath = stripMap.get(sub.index);
+        if (pngPath && fs.existsSync(pngPath)) {
+          tempFiles.push(pngPath);
+          const inIdx = nextInputIdx++;
+          inputArgs.push("-i", pngPath);
+          const subStartRel = Math.max(0, sub.startSec - kPrevSec);
+          const subEndRel = Math.max(subStartRel + 0.05, Math.min(kNextSec - kPrevSec + 0.1, sub.endSec - kPrevSec));
+          const yPos = Math.max(0, H - stripHeight);
+          const nextLbl = `[v_mid_sub_${idx}]`;
+          filterParts.push(
+            `${currentLabel}[${inIdx}:v]overlay=0:${yPos}:enable='between(t,${subStartRel.toFixed(3)},${subEndRel.toFixed(3)})'${nextLbl}`
+          );
+          currentLabel = nextLbl;
+        }
+      });
+    }
+
+    const midOutPath = path.join(workDir, "mid_out.mp4");
+    await runFfmpegAsync(
+      [
+        ...inputArgs,
+        "-filter_complex",
+        filterParts.join(";"),
+        "-map",
+        currentLabel,
+        "-frames:v",
+        String(midFramesCount),
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        outPixFmt,
+        "-video_track_timescale",
+        String(outGop.timescale),
+        midOutPath,
+      ],
+      {
+        totalDurationMs: (midFramesCount / fps) * 1000,
+        onProgress: (r) => onProgress?.(0.2 + r * 0.45),
+      }
+    );
+
+    onProgress?.(0.7, "무변경 구간 & 기존 오디오 트랙 무재인코딩(-c copy) 결합 중...");
+    const stitchedVidPath = path.join(workDir, "stitched_vid.mp4");
+    await spliceVideoWithGopCopy({
+      srcMp4Path: outMp4Path,
+      midVideoPath: midOutPath,
+      gopWin,
+      totalFrames,
+      outVideoPath: stitchedVidPath,
+      workDir: path.join(workDir, "concat"),
+    });
+
+    const tmpFinalOut = path.join(ROOT_DIR, "output", `${slug}_fast_tmp.mp4`);
+    tempFiles.push(tmpFinalOut);
+    await runFfmpegAsync([
+      "-y",
+      "-v",
+      "error",
+      "-i",
+      stitchedVidPath,
+      "-i",
+      outMp4Path,
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0?",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      tmpFinalOut,
+    ]);
+
+    const verifiedOut = probeVideoStreamFrames(tmpFinalOut);
+    if (!verifiedOut || verifiedOut.frameCount !== totalFrames) {
+      return { updated: false };
+    }
+
+    replaceFileSafeWithNewInode(tmpFinalOut, outMp4Path);
+    onProgress?.(1, "초고속 부분 패치 완료");
+    const finalMeta = probeVideoMetaQuick(outMp4Path);
+    return {
+      updated: true,
+      mode: "gop-splice",
+      durationSec: finalMeta.durationSec,
+      filePath: outMp4Path,
+    };
+  } catch (err: any) {
+    console.warn(`[FastPartialBlurOut] ${slug} GOP 패치 폴백:`, err?.message || err);
+    return { updated: false };
+  } finally {
+    for (const tf of tempFiles) {
+      try {
+        if (fs.existsSync(tf)) fs.unlinkSync(tf);
+      } catch {}
+    }
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    } catch {}
   }
 }

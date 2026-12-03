@@ -29,12 +29,10 @@ export interface StudioConfig {
   customModel: string;
 }
 
-export const DEFAULT_GROUPWARE_PROJECTS = [
-  "C:/dev/IdeaProjects/bc2026/bc2026_gw",
-  "C:/dev/IdeaProjects/bc2026/bc2026_iam",
-  "C:/dev/IdeaProjects/unison/unison_gw",
-  "C:/dev/IdeaProjects/unison/unison_iam",
-];
+export const DEFAULT_GROUPWARE_PROJECTS: string[] = (process.env.GROUPWARE_PROJECT_PATHS || "")
+  .split(",")
+  .map((p) => p.trim())
+  .filter(Boolean);
 
 export function getDiscoveredGroupwareProjects(): string[] {
   return DEFAULT_GROUPWARE_PROJECTS.filter((p) => fs.existsSync(p));

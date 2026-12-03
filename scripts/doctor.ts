@@ -207,7 +207,15 @@ async function runDoctor() {
   // index.html <-> style.css <-> app.js 핵심 ID 정합성 확인
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "index.html"), "utf-8");
   const styleCss = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "style.css"), "utf-8");
-  const appJs = fs.readFileSync(appJsPath, "utf-8");
+  const modulesDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const moduleSources = fs.existsSync(modulesDir)
+    ? fs
+        .readdirSync(modulesDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modulesDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const appJs = fs.readFileSync(appJsPath, "utf-8") + "\n" + moduleSources;
   const criticalIds = [
     "scenario-cards-container",
     "scenario-domain-chips",

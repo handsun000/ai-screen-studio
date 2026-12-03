@@ -15,7 +15,7 @@ import { sanitizeBrowsePlan } from "./planSanitizer";
 export interface RecordedRawEvent {
   seq: number;
   timestamp: number;
-  kind: "click" | "rightclick" | "dblclick" | "hover" | "type" | "dragAndDrop" | "select" | "scroll" | "upload";
+  kind: "click" | "rightclick" | "dblclick" | "hover" | "type" | "dragAndDrop" | "select" | "scroll" | "upload" | "closePopup";
   deltaY?: number;
   selector: string;
   sourceSelector?: string;
@@ -25,6 +25,7 @@ export interface RecordedRawEvent {
   tagName: string;
   label: string;
   text?: string;
+  inputMode?: "type" | "paste";
   filePath?: string;
   pressEnter?: boolean;
   editorParaIndex?: number;
@@ -68,6 +69,7 @@ export class ActionRecorderService {
   private capturedWindowBounds?: WindowBounds;
   private statusMessage = "대기 중";
   private eventListeners = new Set<(status: RecorderSessionStatus) => void>();
+  private closingPopupPages = new WeakSet<Page>();
 
   public getActivePage(): Page | null {
     if (!this.context) return null;
@@ -89,6 +91,93 @@ export class ActionRecorderService {
   public onStatusChange(listener: (status: RecorderSessionStatus) => void): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
+  }
+
+  private formatEventStatusLabel(evt: RecordedRawEvent): string {
+    const icon =
+      evt.kind === "click"
+        ? "💧 클릭"
+        : evt.kind === "dblclick"
+        ? "🖱️ 더블클릭"
+        : evt.kind === "rightclick"
+        ? "🖱️ 우클릭"
+        : evt.kind === "hover"
+        ? "🖱️ 호버"
+        : evt.kind === "type"
+        ? "⌨️ 입력"
+        : evt.kind === "dragAndDrop"
+        ? "✊ 드래그앤드롭"
+        : evt.kind === "upload"
+        ? "📎 파일 첨부"
+        : evt.kind === "scroll"
+        ? "📜 스크롤"
+        : evt.kind === "closePopup"
+        ? "🪟 팝업 닫기"
+        : "🖱️ 동작";
+    const typeSuffix =
+      evt.kind === "type"
+        ? ` (${evt.text ? `'${evt.text.replace(/\n/g, "↵")}'` : "⌫ 내용 지우기"}${evt.pressEnter ? " + ⏎엔터" : ""})`
+        : evt.kind === "upload"
+        ? evt.text && !evt.label.includes(evt.text)
+          ? ` ('${evt.text}')`
+          : ""
+        : evt.text
+        ? ` ('${evt.text}')`
+        : "";
+    return `${icon} #${evt.seq}: ${evt.label}${typeSuffix}`;
+  }
+
+  private async syncHudLastStepOnActivePages() {
+    if (!this.context) return;
+    const last = this.events[this.events.length - 1];
+    const displayText = last
+      ? `#${last.seq} ${last.label}${last.text ? ` ('${last.text.slice(0, 18)}')` : ""}`
+      : "원하는 버튼 클릭·타이핑·드래그를 진행하세요";
+    for (const p of this.context.pages()) {
+      if (p.isClosed()) continue;
+      await p
+        .evaluate((txt) => {
+          const el = document.getElementById("__sd_hud_last_step");
+          if (el) el.textContent = txt;
+        }, displayText)
+        .catch(() => {});
+    }
+  }
+
+  public undoLastEvent(): { removed: RecordedRawEvent | null; eventsCount: number; status: RecorderSessionStatus } {
+    if (this.events.length === 0) {
+      this.statusMessage = "취소할 이전 동작이 없습니다.";
+      this.notifyListeners();
+      return { removed: null, eventsCount: 0, status: this.getStatus() };
+    }
+    const removed = this.events.pop() || null;
+    this.events.forEach((ev, idx) => {
+      ev.seq = idx + 1;
+    });
+    const last = this.events[this.events.length - 1];
+    this.statusMessage = removed
+      ? `↩️ 방금 동작 취소됨 ('${removed.label}') · 현재 ${this.events.length}개${last ? ` (최근: #${last.seq} ${last.label})` : ""}`
+      : this.statusMessage;
+    console.log(`[Live Action Recorder] ${this.statusMessage}`);
+    this.notifyListeners();
+    void this.syncHudLastStepOnActivePages();
+    return { removed, eventsCount: this.events.length, status: this.getStatus() };
+  }
+
+  public removeEventBySeq(seq: number): { removed: RecordedRawEvent | null; eventsCount: number; status: RecorderSessionStatus } {
+    const idx = this.events.findIndex((e) => e.seq === seq);
+    if (idx < 0) {
+      return { removed: null, eventsCount: this.events.length, status: this.getStatus() };
+    }
+    const [removed] = this.events.splice(idx, 1);
+    this.events.forEach((ev, i) => {
+      ev.seq = i + 1;
+    });
+    this.statusMessage = `🗑️ #${seq} 동작 삭제됨 ('${removed.label}') · 남은 ${this.events.length}개`;
+    console.log(`[Live Action Recorder] ${this.statusMessage}`);
+    this.notifyListeners();
+    void this.syncHudLastStepOnActivePages();
+    return { removed, eventsCount: this.events.length, status: this.getStatus() };
   }
 
   private notifyListeners() {
@@ -170,6 +259,7 @@ export class ActionRecorderService {
         last.tagName = raw.tagName;
         last.selector = raw.selector;
         last.text = raw.text;
+        if (raw.inputMode) last.inputMode = raw.inputMode;
         last.pressEnter = raw.pressEnter;
         last.editorParaIndex = raw.editorParaIndex;
         last.editorInsertNewline = raw.editorInsertNewline;
@@ -186,8 +276,17 @@ export class ActionRecorderService {
 
       // If multiple type events on the same selector & paragraph happen consecutively:
       // - if the previous one was already submitted via Enter with the exact same text (e.g. blur/flush firing after Enter), ignore the duplicate
-      // - otherwise update with the latest final text
-      const isSameEditorPara = (last.editorParaIndex ?? -1) === (raw.editorParaIndex ?? -1);
+      // - otherwise update with the latest final text (including when an initial editorParaIndex=0 flush is followed by a revised full-editor snapshot)
+      const lastTxt = String(last.text || "").trim();
+      const rawTxt = String(raw.text || "").trim();
+      const isFullSnapshotRevision =
+        rawTxt.length > 0 &&
+        lastTxt.length >= 6 &&
+        (rawTxt.startsWith(lastTxt.slice(0, Math.min(20, lastTxt.length))) ||
+          lastTxt.startsWith(rawTxt.slice(0, Math.min(20, rawTxt.length)))) &&
+        (raw.editorParaIndex === undefined || last.editorParaIndex === undefined);
+      const isSameEditorPara =
+        (last.editorParaIndex ?? -1) === (raw.editorParaIndex ?? -1) || isFullSnapshotRevision;
       if (raw.kind === "type" && last.kind === "type" && isSameField && isSameEditorPara) {
         if (last.pressEnter && (raw.text || "") === (last.text || "") && now - last.timestamp < 3000) {
           return;
@@ -195,6 +294,7 @@ export class ActionRecorderService {
         if (!last.pressEnter) {
           last.selector = raw.selector;
           last.text = raw.text;
+          if (raw.inputMode) last.inputMode = raw.inputMode;
           last.pressEnter = raw.pressEnter;
           last.editorParaIndex = raw.editorParaIndex;
           last.editorInsertNewline = raw.editorInsertNewline;
@@ -288,13 +388,17 @@ export class ActionRecorderService {
         return;
       }
 
-      // If user double-clicked an element (e.g. tree node folder or list row), upgrade the preceding single click on the same selector into a dblclick!
+      // If user double-clicked an element (e.g. messenger user row, tree node folder, or list row), upgrade the preceding single click on the same element into a dblclick!
+      const rawBaseLabel = (raw.label || "").replace(/\s*(?:클릭|더블클릭)$/, "");
+      const lastBaseLabel = (last.label || "").replace(/\s*(?:클릭|더블클릭)$/, "");
       if (
         raw.kind === "dblclick" &&
         last.kind === "click" &&
-        now - last.timestamp < 700 &&
+        now - last.timestamp < 800 &&
+        (last.iframe || "") === (raw.iframe || "") &&
         (last.selector === raw.selector ||
-          last.selector.split(",")[0].trim() === raw.selector.split(",")[0].trim())
+          last.selector.split(",")[0].trim() === raw.selector.split(",")[0].trim() ||
+          (rawBaseLabel.length >= 2 && rawBaseLabel === lastBaseLabel))
       ) {
         last.kind = "dblclick";
         last.label = raw.label;
@@ -325,35 +429,7 @@ export class ActionRecorderService {
     };
     this.events.push(evt);
 
-    const icon =
-      evt.kind === "click"
-        ? "💧 클릭"
-        : evt.kind === "dblclick"
-        ? "🖱️ 더블클릭"
-        : evt.kind === "rightclick"
-        ? "🖱️ 우클릭"
-        : evt.kind === "hover"
-        ? "🖱️ 호버"
-        : evt.kind === "type"
-        ? "⌨️ 입력"
-        : evt.kind === "dragAndDrop"
-        ? "✊ 드래그앤드롭"
-        : evt.kind === "upload"
-        ? "📎 파일 첨부"
-        : evt.kind === "scroll"
-        ? "📜 스크롤"
-        : "🖱️ 동작";
-    const typeSuffix =
-      evt.kind === "type"
-        ? ` (${evt.text ? `'${evt.text.replace(/\n/g, "↵")}'` : "⌫ 내용 지우기"}${evt.pressEnter ? " + ⏎엔터" : ""})`
-        : evt.kind === "upload"
-        ? evt.text && !evt.label.includes(evt.text)
-          ? ` ('${evt.text}')`
-          : ""
-        : evt.text
-        ? ` ('${evt.text}')`
-        : "";
-    this.statusMessage = `${icon} #${evt.seq}: ${evt.label}${typeSuffix}`;
+    this.statusMessage = this.formatEventStatusLabel(evt);
     console.log(`[Live Action Recorder] ${this.statusMessage} -> ${evt.selector}${evt.iframe ? ` [iframe: ${evt.iframe}]` : ""}`);
     this.notifyListeners();
   }
@@ -371,7 +447,10 @@ export class ActionRecorderService {
     }
 
     const config = getConfig();
-    const rawUrl = (options?.url || config.targetBaseUrl || "http://gwdev.apple21.co.kr/").trim();
+    const rawUrl = (options?.url || config.targetBaseUrl || "").trim();
+    if (!rawUrl) {
+      throw new Error("접속 대상 서비스 URL이 설정되지 않았습니다. 대시보드 상단에서 대상 URL을 먼저 입력·저장해주세요.");
+    }
     const normalizedUrl = normalizeTargetUrl(rawUrl);
 
     const entryUrl = normalizedUrl;
@@ -415,8 +494,36 @@ export class ActionRecorderService {
         console.log(`[Live Action Recorder] 브라우저 알림창 자동 수락: "${dialog.message()}"`);
         await dialog.accept().catch(() => {});
       });
+      p.on("domcontentloaded", () => {
+        p.evaluate(injectedScriptContent).catch(() => {});
+      });
       p.on("framenavigated", (frame) => {
         frame.evaluate(injectedScriptContent).catch(() => {});
+      });
+      p.on("close", () => {
+        if (
+          this.active &&
+          this.mainPage &&
+          !this.mainPage.isClosed() &&
+          p !== this.mainPage &&
+          !this.closingPopupPages.has(p)
+        ) {
+          const last = this.events[this.events.length - 1];
+          const justRecordedClosePopup =
+            last && last.kind === "closePopup" && Date.now() - last.timestamp < 1000;
+          if (!justRecordedClosePopup) {
+            this.recordRawEvent({
+              kind: "closePopup",
+              selector: "",
+              tagName: "window",
+              label: "열린 팝업 창 닫고 부모 창으로 복귀",
+              pageUrl: p.url() || "",
+              inModal: false,
+            });
+          }
+          void this.mainPage.bringToFront().catch(() => {});
+          void this.syncHudLastStepOnActivePages();
+        }
       });
     });
 
@@ -487,8 +594,22 @@ export class ActionRecorderService {
       }
     );
 
+    await this.context.exposeBinding("__screenDemoUndoLastEvent", async () => {
+      return this.undoLastEvent();
+    });
+
+    await this.context.exposeBinding("__screenDemoIsChildPopupPage", (source) => {
+      const callerPage = source?.page;
+      return Boolean(
+        callerPage &&
+        this.mainPage &&
+        callerPage !== this.mainPage &&
+        !this.mainPage.isClosed()
+      );
+    });
+
     await this.context.exposeBinding("__screenDemoFinishSession", async (source, mode?: string) => {
-      if (!this.active) return;
+      if (!this.active) return { handled: false };
       const callerPage = source?.page;
       const isChildPopupPage = Boolean(
         callerPage &&
@@ -498,35 +619,64 @@ export class ActionRecorderService {
       );
 
       // If the user clicked the HUD button inside a child popup window (while the main window is still open),
-      // close ONLY the popup window and return focus to the main window so they can continue the scenario!
+      // record a closePopup step, close ONLY the popup window, and return focus to the main window!
       if ((mode === "close_popup" || isChildPopupPage) && mode !== "force_finish" && callerPage) {
-        console.log(`[Live Action Recorder] 팝업 창에서 완료/닫기 버튼 클릭 감지 -> 팝업 창만 닫고 부모 메인 창으로 시범을 이어갑니다.`);
-        await callerPage
-          .evaluate(() => {
-            const w = window as any;
-            if (w.top && Array.isArray(w.top.__sdFlushCallbacks)) {
-              for (const fn of w.top.__sdFlushCallbacks) {
-                try {
-                  fn();
-                } catch {}
+        console.log(`[Live Action Recorder] 팝업 창에서 완료/닫기 버튼 클릭 감지 -> 팝업 닫기 동작 기록 후 부모 메인 창으로 시범을 이어갑니다.`);
+        if (isChildPopupPage) {
+          this.closingPopupPages.add(callerPage);
+          const last = this.events[this.events.length - 1];
+          const justRecordedClosePopup =
+            last && last.kind === "closePopup" && Date.now() - last.timestamp < 1000;
+          if (!justRecordedClosePopup) {
+            this.recordRawEvent({
+              kind: "closePopup",
+              selector: "",
+              tagName: "window",
+              label: "열린 팝업 창 닫고 부모 창으로 복귀",
+              pageUrl: callerPage.url() || "",
+              inModal: false,
+            });
+          }
+        }
+        await Promise.race([
+          callerPage
+            .evaluate(() => {
+              const w = window as any;
+              if (w.top && Array.isArray(w.top.__sdFlushCallbacks)) {
+                for (const fn of w.top.__sdFlushCallbacks) {
+                  try {
+                    fn();
+                  } catch {}
+                }
               }
-            }
-            window.onbeforeunload = null;
-          })
-          .catch(() => {});
-        await callerPage.close().catch(() => {});
+              window.onbeforeunload = null;
+            })
+            .catch(() => {}),
+          new Promise((r) => setTimeout(r, 800)),
+        ]);
+        await Promise.race([
+          callerPage.close().catch(() => {}),
+          new Promise((r) => setTimeout(r, 1500)),
+        ]);
+        if (!callerPage.isClosed()) {
+          await callerPage.evaluate(() => {
+            try { window.close(); } catch {}
+          }).catch(() => {});
+        }
         if (this.mainPage && !this.mainPage.isClosed()) {
           await this.mainPage.bringToFront().catch(() => {});
         }
         this.statusMessage = "🪟 팝업 창을 닫고 부모 창으로 복귀했습니다. 부모 창에서 후속 시범을 진행한 뒤 우측 하단 [✅ 시범 완료]를 눌러주세요.";
         this.notifyListeners();
-        return;
+        void this.syncHudLastStepOnActivePages();
+        return { handled: true, closedPopup: true };
       }
 
       console.log(`[Live Action Recorder] 사용자가 메인 브라우저 HUD에서 [시범 완료] 버튼을 클릭했습니다.`);
       this.finishedByBrowserHud = true;
       this.notifyListeners();
       await this.stopRecordingSession(true);
+      return { handled: true, finished: true };
     });
 
     // Inject Eyedropper + Action Listener into every frame (top window + nested iframes)
@@ -589,7 +739,8 @@ export class ActionRecorderService {
   }> {
     const capturedEvents = this.active ? await this.stopRecordingSession(true) : [...this.events];
     this.finishedByBrowserHud = false;
-    const targetBaseUrl = this.targetUrl || getConfig().targetBaseUrl || "http://gwdev.apple21.co.kr/";
+    const firstNavUrl = capturedEvents.find((e) => e.pageUrl && /^https?:\/\//i.test(e.pageUrl))?.pageUrl || "";
+    const targetBaseUrl = this.targetUrl || getConfig().targetBaseUrl || firstNavUrl;
 
     // Preserve 100% of user-demonstrated events (including initial login steps if the user demonstrated logging in)
     const effectiveEvents = capturedEvents;
@@ -764,9 +915,26 @@ export function getInjectedEyedropperScript(): string {
   let lastTypedValue = "";
   let lastTypedHadDeletion = false;
   let lastTypedPressEnter = false;
+  let lastTypedIsProxy = false;
+  let lastObservedDomValue = "";
+  let proxyCommittedBuffer = "";
+  let proxyComposingText = "";
+  let isProxyComposing = false;
+  let lastCompositionEndTime = 0;
+  let lastCompositionEndData = "";
+  let proxySelectAllPending = false;
+  let lastProxyKeydownDeleteAt = 0;
+  let lastProxyPasteTime = 0;
+  let lastProxyPasteData = "";
+  let lastNonProxyInputTime = 0;
+  let lastNonProxyPasteTime = 0;
+  let lastNonProxyPasteTarget = null;
+  let lastTypedInputMode = "";
   let lastFlushedElement = null;
   let lastFlushedValue = "";
   let lastFlushedTime = 0;
+  let lastKeydownEnterTime = 0;
+  let lastKeydownEnterEl = null;
   let lastEditorBaselineElement = null;
   let lastEditorBaselineParas = null;
   let lastEditorClickedParaIndex = undefined;
@@ -2048,12 +2216,26 @@ export function getInjectedEyedropperScript(): string {
 
   function getEditorParagraphs(editorEl) {
     const nodes = getEditorParagraphNodes(editorEl);
-    if (nodes.length > 0) {
+    const hasLooseDirectText =
+      editorEl &&
+      editorEl.childNodes &&
+      Array.from(editorEl.childNodes).some(function(ch) {
+        return (
+          ch &&
+          (ch.nodeType === 3 || (ch.tagName && ch.tagName.toLowerCase() === "span")) &&
+          String(ch.textContent || "").replace(/\\u200B/g, "").trim().length > 0
+        );
+      });
+    if (nodes.length > 0 && !hasLooseDirectText) {
       return nodes.map(function(p) {
         return normalizeEditorLine(p.innerText !== undefined ? p.innerText : p.textContent);
       });
     }
-    const raw = normalizeEditorLine(editorEl.innerText !== undefined ? editorEl.innerText : editorEl.textContent);
+    const raw = String(editorEl.innerText !== undefined ? editorEl.innerText : editorEl.textContent || "")
+      .replace(/\\u200B/g, "")
+      .replace(/\\u00a0/g, " ")
+      .replace(/\\r\\n/g, "\\n")
+      .replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, "");
     return raw ? raw.split("\\n") : [""];
   }
 
@@ -2261,9 +2443,30 @@ export function getInjectedEyedropperScript(): string {
     return rawStr.replace(/\\u200B/g, "").replace(/\\r\\n/g, "\\n").replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, "");
   }
 
+  // Universally detect hidden/micro IME proxy inputs (WebHWP #ImeWrapper_Elm, canvas editors, etc.)
+  function isHiddenImeProxyInput(el) {
+    if (!el || !el.tagName) return false;
+    const tag = (el.tagName || "").toLowerCase();
+    if (tag !== "input" && tag !== "textarea") return false;
+    const cls = (el.className && typeof el.className === "string" ? el.className : "").toLowerCase();
+    const id = (el.id || "").toLowerCase();
+    if (cls.includes("se-ime") || /imewrapper|ime[_-]?input|ime[_-]?proxy|texteventtarget/.test(id + " " + cls)) {
+      return true;
+    }
+    try {
+      const r = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      if (cs.opacity === "0" || r.width <= 6 || r.height <= 6 || r.right < 0 || r.bottom < 0) {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   // Universally detect compact single-line/prompt contenteditable inputs vs full-page rich document editors
   function isPromptOrSingleLineEditable(el) {
     if (!el || !el.tagName) return false;
+    if (isHiddenImeProxyInput(el)) return false;
     const cls = el.classList;
     if (
       cls &&
@@ -2288,16 +2491,29 @@ export function getInjectedEyedropperScript(): string {
     if (exceptEl && lastTypedElement === exceptEl) return;
     const el = lastTypedElement;
     const tag = (el.tagName || "input").toLowerCase();
+    const wasProxy = lastTypedIsProxy;
+    let rawVal = wasProxy ? (proxyCommittedBuffer + proxyComposingText) : (lastTypedValue || "");
+    const normalizedRaw = rawVal.replace(/\\r\\n/g, "\\n");
+    const hadTrailingNewline = wasProxy && /\\n$/.test(normalizedRaw);
     let val =
-      tag === "input"
-        ? (lastTypedValue || "").trim()
-        : (lastTypedValue || "").replace(/\\r\\n/g, "\\n").replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, "");
+      tag === "input" && !wasProxy
+        ? rawVal.trim()
+        : normalizedRaw.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, "");
     const hadDeletion = lastTypedHadDeletion;
-    const hadPressEnter = lastTypedPressEnter;
+    const hadPressEnter = lastTypedPressEnter || hadTrailingNewline;
+    const wasInputMode = lastTypedInputMode;
     lastTypedElement = null;
     lastTypedValue = "";
     lastTypedHadDeletion = false;
     lastTypedPressEnter = false;
+    lastTypedIsProxy = false;
+    lastTypedInputMode = "";
+    lastObservedDomValue = "";
+    proxyCommittedBuffer = "";
+    proxyComposingText = "";
+    isProxyComposing = false;
+    proxySelectAllPending = false;
+    lastProxyKeydownDeleteAt = 0;
 
     const isSeEditor = Boolean(el.classList && el.classList.contains("se-contents"));
     const isPromptEditable = isPromptOrSingleLineEditable(el);
@@ -2373,6 +2589,7 @@ export function getInjectedEyedropperScript(): string {
         tagName: tag,
         label,
         text: val,
+        inputMode: wasInputMode === "paste" ? "paste" : undefined,
         pressEnter: hadPressEnter || undefined,
         editorParaIndex,
         editorInsertNewline,
@@ -2451,7 +2668,8 @@ export function getInjectedEyedropperScript(): string {
 
     // 2. Top-window Floating Recorder HUD Bar
     if (isTopWindow && !document.getElementById("__sd_recorder_hud")) {
-      const isPopupWindow =
+      let resolvedIsPopupWindow =
+        Boolean(window.__sdKnownIsPopup) ||
         Boolean(window.opener && window.opener !== window) ||
         /[?&]newWindowYn=Y|Popup/i.test(location.href);
 
@@ -2478,15 +2696,14 @@ export function getInjectedEyedropperScript(): string {
         "transition: top 0.18s ease, bottom 0.18s ease, left 0.18s ease, right 0.18s ease, opacity 0.15s ease"
       ].join(";");
 
-      const btnBg = isPopupWindow
-        ? "linear-gradient(135deg, #3b82f6, #2563eb)"
-        : "linear-gradient(135deg, #10b981, #059669)";
-      const btnShadow = isPopupWindow
-        ? "0 4px 12px rgba(59,130,246,0.35)"
-        : "0 4px 12px rgba(16,185,129,0.35)";
-      const btnLabel = isPopupWindow
-        ? "🪟 팝업 닫기 (부모 창에서 시범 계속)"
-        : "✅ 시범 완료 (AI 시나리오 변환)";
+      const getHudThemeForPopup = (isPop) => ({
+        bg: isPop ? "linear-gradient(135deg, #3b82f6, #2563eb)" : "linear-gradient(135deg, #10b981, #059669)",
+        shadow: isPop ? "0 4px 12px rgba(59,130,246,0.35)" : "0 4px 12px rgba(16,185,129,0.35)",
+        label: isPop ? "🪟 팝업 닫기 (부모 창에서 시범 계속)" : "✅ 시범 완료 (AI 시나리오 변환)",
+        modeText: isPop ? "🪟 팝업 동작 감지 중 (하단 투과됨)" : "💧 스포이드 감지 중 (텍스트 영역 클릭 투과)"
+      });
+
+      const initTheme = getHudThemeForPopup(resolvedIsPopupWindow);
 
       // Status text area has pointer-events:none so any button behind the text can be clicked directly through it!
       // Interactive controls container has pointer-events:auto + position cycle [⇅] + minimize [➖] + drag support.
@@ -2494,26 +2711,49 @@ export function getInjectedEyedropperScript(): string {
         <div id="__sd_hud_status_wrap" style="display:flex; align-items:center; gap:8px; pointer-events:none;">
           <span style="width:9px; height:9px; border-radius:50%; background:#ef4444; display:inline-block; box-shadow:0 0 10px #ef4444;"></span>
           <div>
-            <div style="font-size:11px; font-weight:700; color:#38bdf8;">\${isPopupWindow ? "🪟 팝업 동작 감지 중 (하단 투과됨)" : "💧 스포이드 감지 중 (텍스트 영역 클릭 투과)"}</div>
+            <div id="__sd_hud_mode_title" style="font-size:11px; font-weight:700; color:#38bdf8;">\${initTheme.modeText}</div>
             <div id="__sd_hud_last_step" style="font-size:11px; color:#cbd5e1; max-width:230px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               원하는 버튼 클릭·타이핑·드래그를 진행하세요
             </div>
           </div>
         </div>
         <div id="__sd_hud_ctrl_wrap" style="display:flex; align-items:center; gap:6px; pointer-events:auto;">
+          <button id="__sd_btn_undo" type="button" title="방금 잘못 클릭·입력한 마지막 동작 1개를 즉시 취소합니다" style="background:rgba(245,158,11,0.18); color:#fde68a; border:1px solid rgba(245,158,11,0.45); border-radius:6px; padding:6px 8px; font-size:11px; font-weight:700; cursor:pointer; line-height:1; white-space:nowrap;">
+            ↩️ 취소
+          </button>
           <button id="__sd_btn_move" type="button" title="HUD 위치 이동 (클릭 시 모서리 전환 / 드래그하여 자유 이동)" style="background:rgba(51,65,85,0.9); color:#e2e8f0; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:11px; font-weight:700; cursor:grab; line-height:1;">
             ⇅ 위치
           </button>
           <button id="__sd_btn_min" type="button" title="상태창 접기/펼치기" style="background:rgba(51,65,85,0.9); color:#e2e8f0; border:1px solid #475569; border-radius:6px; padding:6px 7px; font-size:11px; font-weight:700; cursor:pointer; line-height:1;">
             ➖
           </button>
-          <button id="__sd_btn_finish" type="button" style="background:\${btnBg}; color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; font-weight:700; cursor:pointer; box-shadow:\${btnShadow}; white-space:nowrap;">
-            \${btnLabel}
+          <button id="__sd_btn_finish" type="button" style="background:\${initTheme.bg}; color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; font-weight:700; cursor:pointer; box-shadow:\${initTheme.shadow}; white-space:nowrap;">
+            \${initTheme.label}
           </button>
         </div>
       \`;
 
       document.body.appendChild(hud);
+
+      const applyPopupHudMode = (isPop) => {
+        resolvedIsPopupWindow = Boolean(isPop);
+        window.__sdKnownIsPopup = resolvedIsPopupWindow;
+        const theme = getHudThemeForPopup(resolvedIsPopupWindow);
+        const modeTitleEl = document.getElementById("__sd_hud_mode_title");
+        const finBtnEl = document.getElementById("__sd_btn_finish");
+        if (modeTitleEl) modeTitleEl.textContent = theme.modeText;
+        if (finBtnEl && !finBtnEl.disabled) {
+          finBtnEl.style.background = theme.bg;
+          finBtnEl.style.boxShadow = theme.shadow;
+          finBtnEl.textContent = theme.label;
+        }
+      };
+
+      if (typeof window.__screenDemoIsChildPopupPage === "function") {
+        window.__screenDemoIsChildPopupPage().then(function(isChild) {
+          if (isChild) applyPopupHudMode(true);
+        }).catch(function() {});
+      }
 
       const dockPresets = [
         { top: "auto", bottom: "16px", left: "auto", right: "16px", transform: "none" },
@@ -2533,6 +2773,17 @@ export function getInjectedEyedropperScript(): string {
         hud.style.transform = p.transform;
       }
       applyHudDock(window.__sdHudDockIdx);
+
+      const undoBtn = document.getElementById("__sd_btn_undo");
+      if (undoBtn) {
+        undoBtn.addEventListener("click", function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof window.__screenDemoUndoLastEvent === "function") {
+            window.__screenDemoUndoLastEvent().catch(function() {});
+          }
+        }, true);
+      }
 
       const moveBtn = document.getElementById("__sd_btn_move");
       if (moveBtn) {
@@ -2607,14 +2858,55 @@ export function getInjectedEyedropperScript(): string {
 
       const finishBtn = document.getElementById("__sd_btn_finish");
       if (finishBtn) {
-        finishBtn.addEventListener("click", function(e) {
+        finishBtn.addEventListener("click", async function(e) {
           e.preventDefault();
           e.stopPropagation();
           flushAllFrames();
-          finishBtn.textContent = isPopupWindow ? "⏳ 팝업 닫는 중..." : "⏳ 시나리오 변환 중...";
+          let isPopNow = Boolean(window.__sdKnownIsPopup || resolvedIsPopupWindow);
+          if (!isPopNow && typeof window.__screenDemoIsChildPopupPage === "function") {
+            try {
+              isPopNow = Boolean(await Promise.race([
+                window.__screenDemoIsChildPopupPage(),
+                new Promise(function(r) { setTimeout(function() { r(false); }, 400); })
+              ]));
+              if (isPopNow) applyPopupHudMode(true);
+            } catch (err) {}
+          }
+          finishBtn.textContent = isPopNow ? "⏳ 팝업 닫는 중..." : "⏳ 시나리오 변환 중...";
           finishBtn.disabled = true;
+
+          const failsafeTimer = setTimeout(function() {
+            if (isPopNow) {
+              try { window.close(); } catch (err) {}
+            }
+            if (!window.closed) {
+              finishBtn.disabled = false;
+              const t = getHudThemeForPopup(isPopNow);
+              finishBtn.textContent = t.label;
+            }
+          }, 3500);
+
           if (typeof window.__screenDemoFinishSession === "function") {
-            window.__screenDemoFinishSession(isPopupWindow ? "close_popup" : "finish");
+            try {
+              await window.__screenDemoFinishSession(isPopNow ? "close_popup" : "finish");
+              clearTimeout(failsafeTimer);
+            } catch (err) {
+              clearTimeout(failsafeTimer);
+              if (isPopNow) {
+                try { window.close(); } catch (e2) {}
+              }
+              finishBtn.disabled = false;
+              const t = getHudThemeForPopup(isPopNow);
+              finishBtn.textContent = t.label;
+            }
+          } else {
+            clearTimeout(failsafeTimer);
+            if (isPopNow) {
+              try { window.close(); } catch (err) {}
+            }
+            finishBtn.disabled = false;
+            const t = getHudThemeForPopup(isPopNow);
+            finishBtn.textContent = t.label;
           }
         }, true);
       }
@@ -2945,7 +3237,47 @@ export function getInjectedEyedropperScript(): string {
     badge.style.left = badgeLeft + "px";
   }, true);
 
-  // Capture typing on input / textarea / contenteditable / Synap Editor (.se-contents & .se-ime)
+  let proxyNewlineCommittedForKeydown = false;
+
+  // Capture typing on input / textarea / contenteditable / Synap Editor (.se-contents & .se-ime) / Hidden IME Proxies
+  function handleProxyComposition(e) {
+    const rawTarget = e && e.target;
+    if (!rawTarget || (rawTarget.closest && rawTarget.closest("#__sd_recorder_hud"))) return;
+    if (!isHiddenImeProxyInput(rawTarget) && !(lastTypedIsProxy && lastTypedElement === rawTarget)) return;
+
+    if (e.type === "compositionstart") {
+      if (lastTypedElement && lastTypedElement !== rawTarget) {
+        flushPendingType();
+      }
+      if (proxySelectAllPending) {
+        proxyCommittedBuffer = "";
+        proxySelectAllPending = false;
+      }
+      lastTypedElement = rawTarget;
+      lastTypedIsProxy = true;
+      isProxyComposing = true;
+      proxyComposingText = "";
+    } else if (e.type === "compositionupdate") {
+      if (lastTypedElement === rawTarget && lastTypedIsProxy) {
+        proxyComposingText = String(e.data || "");
+      }
+    } else if (e.type === "compositionend") {
+      if (lastTypedElement === rawTarget && lastTypedIsProxy) {
+        const committed = String(e.data || proxyComposingText || "");
+        if (committed) {
+          proxyCommittedBuffer += committed;
+          lastCompositionEndData = committed;
+          lastCompositionEndTime = Date.now();
+        }
+        proxyComposingText = "";
+        isProxyComposing = false;
+      }
+    }
+  }
+  window.addEventListener("compositionstart", handleProxyComposition, true);
+  window.addEventListener("compositionupdate", handleProxyComposition, true);
+  window.addEventListener("compositionend", handleProxyComposition, true);
+
   function trackTypedElement(e) {
     const rawTarget = e && e.target;
     if (!rawTarget || (rawTarget.closest && rawTarget.closest("#__sd_recorder_hud"))) return;
@@ -2960,9 +3292,24 @@ export function getInjectedEyedropperScript(): string {
     const tag = (t.tagName || "").toLowerCase();
     const isSeEditor = Boolean(t.classList && t.classList.contains("se-contents"));
     const isEditable = t.isContentEditable || isSeEditor || (tag === "body" && !isTopWindow);
+    const isProxyTarget = isHiddenImeProxyInput(t) || (lastTypedIsProxy && lastTypedElement === t);
 
     if (e && e.type === "keyup") {
       const k = e.key || "";
+      if (isProxyTarget) {
+        if ((k === "Enter" || e.keyCode === 13) && !e.shiftKey) {
+          if (lastTypedElement === t && !proxyNewlineCommittedForKeydown) {
+            if (proxyComposingText) {
+              proxyCommittedBuffer += proxyComposingText;
+              proxyComposingText = "";
+              isProxyComposing = false;
+            }
+            proxyCommittedBuffer += "\\n";
+          }
+          proxyNewlineCommittedForKeydown = false;
+        }
+        return;
+      }
       // Korean IME Enter handling: when the user presses Enter while the last Hangul character is still composing,
       // keydown fires with e.key === "Process" (keyCode 229) and keyup fires with e.key === "Enter" (keyCode 13).
       if ((k === "Enter" || e.keyCode === 13) && !e.shiftKey && (tag === "input" || isPromptOrSingleLineEditable(t))) {
@@ -2975,7 +3322,9 @@ export function getInjectedEyedropperScript(): string {
           }
           return;
         }
-        if (!lastTypedElement && lastFlushedElement === t && Date.now() - lastFlushedTime < 800 && lastFlushedValue) {
+        // Only treat keyup(Enter) as a deferred IME commit if keydown did NOT already fire Enter for this element
+        const recentlyFlushedByKeydownEnter = lastKeydownEnterEl === t && Date.now() - lastKeydownEnterTime < 800;
+        if (!recentlyFlushedByKeydownEnter && !lastTypedElement && lastFlushedElement === t && Date.now() - lastFlushedTime < 800 && lastFlushedValue) {
           lastTypedElement = t;
           lastTypedValue = lastFlushedValue;
           lastTypedPressEnter = true;
@@ -3020,10 +3369,106 @@ export function getInjectedEyedropperScript(): string {
             e.key === "Delete" ||
             (e.inputType && String(e.inputType).indexOf("delete") === 0))
       );
+
+      if (isProxyTarget) {
+        if (lastTypedElement && lastTypedElement !== t) {
+          flushPendingType();
+        }
+        lastTypedElement = t;
+        lastTypedIsProxy = true;
+        if (e && e.type === "input") {
+          const inputType = String(e.inputType || "");
+          if (e.isComposing) {
+            if (proxySelectAllPending) {
+              proxyCommittedBuffer = "";
+              proxySelectAllPending = false;
+            }
+            proxyComposingText = typeof e.data === "string" ? e.data : readEditableValue(t, rawTarget, false);
+          } else if (isDeletion) {
+            const recentlyHandledInKeydown = Date.now() - lastProxyKeydownDeleteAt < 40;
+            if (!recentlyHandledInKeydown) {
+              if (proxySelectAllPending) {
+                proxyCommittedBuffer = "";
+                proxyComposingText = "";
+                proxySelectAllPending = false;
+              } else if (proxyComposingText) {
+                proxyComposingText = proxyComposingText.slice(0, -1);
+              } else if (proxyCommittedBuffer.length > 0) {
+                proxyCommittedBuffer = proxyCommittedBuffer.slice(0, -1);
+              }
+            }
+            if (!proxyCommittedBuffer && !proxyComposingText) {
+              lastTypedHadDeletion = true;
+            }
+          } else if (inputType === "insertCompositionText" || inputType === "insertFromComposition") {
+            const dataStr = typeof e.data === "string" ? e.data : "";
+            const dupFromCompEnd = Date.now() - lastCompositionEndTime < 45 && dataStr === lastCompositionEndData;
+            if (dataStr && !dupFromCompEnd) {
+              if (proxySelectAllPending) {
+                proxyCommittedBuffer = "";
+                proxySelectAllPending = false;
+              }
+              proxyCommittedBuffer += dataStr;
+              lastTypedHadDeletion = false;
+            }
+          } else {
+            const chunk = typeof e.data === "string" ? e.data : readEditableValue(t, rawTarget, false);
+            const dupFromCompEnd =
+              chunk &&
+              Date.now() - lastCompositionEndTime < 45 &&
+              chunk === lastCompositionEndData &&
+              proxyCommittedBuffer.endsWith(chunk);
+            const dupFromPaste =
+              Date.now() - lastProxyPasteTime < 80 &&
+              (inputType === "insertFromPaste" ||
+                (chunk && (chunk === lastProxyPasteData || lastProxyPasteData.indexOf(chunk) !== -1)));
+            if (chunk && !dupFromCompEnd && !dupFromPaste) {
+              if (proxySelectAllPending) {
+                proxyCommittedBuffer = "";
+                proxySelectAllPending = false;
+              }
+              proxyCommittedBuffer += chunk;
+              lastTypedHadDeletion = false;
+            }
+          }
+          lastTypedValue = proxyCommittedBuffer + proxyComposingText;
+          try {
+            const topDoc = window.top.document;
+            const hudStep = topDoc.getElementById("__sd_hud_last_step");
+            if (hudStep) {
+              const lbl = buildHumanLabel(t);
+              hudStep.textContent = lastTypedValue
+                ? "최근 감지: ⌨️ " + lbl + " 입력 중: '" + lastTypedValue.replace(/\\n/g, "↵").slice(-20) + "'"
+                : "최근 감지: ⌨️ " + lbl + " 내용 지움(⌫ 백스페이스)";
+            }
+          } catch (err) {}
+        }
+        return;
+      }
+
       if (isDeletion) {
         lastTypedHadDeletion = true;
       }
       const newVal = readEditableValue(t, rawTarget, isDeletion);
+      // Dynamic consumer detection: if non-empty input was suddenly emptied on non-delete text input, upgrade to proxy mode
+      if (
+        e &&
+        e.type === "input" &&
+        !isDeletion &&
+        !isEditable &&
+        lastTypedElement === t &&
+        lastObservedDomValue &&
+        !newVal &&
+        typeof e.data === "string" &&
+        e.data.length > 0
+      ) {
+        lastTypedIsProxy = true;
+        proxyCommittedBuffer = lastObservedDomValue + e.data;
+        proxyComposingText = "";
+        lastTypedValue = proxyCommittedBuffer;
+        lastObservedDomValue = "";
+        return;
+      }
       // Never arm or overwrite lastTypedValue with an empty string unless the user explicitly pressed Backspace/Delete!
       // (Prevents programmatic input clearing after Enter/Send or non-character keyup from wiping out typed text or recording a bogus Backspace step)
       if (!isDeletion && !newVal) {
@@ -3033,11 +3478,25 @@ export function getInjectedEyedropperScript(): string {
       if (t === lastFlushedElement && newVal === lastFlushedValue && !isDeletion) {
         return;
       }
+      if (e && e.type === "input") {
+        lastNonProxyInputTime = Date.now();
+      }
       if (lastTypedElement && lastTypedElement !== t) {
         flushPendingType();
       }
+      if (
+        e &&
+        e.type === "input" &&
+        lastNonProxyPasteTarget === t &&
+        Date.now() - lastNonProxyPasteTime < 250
+      ) {
+        lastTypedInputMode = "paste";
+      } else if (e && e.type === "input" && lastTypedElement !== t) {
+        lastTypedInputMode = "";
+      }
       lastTypedElement = t;
       lastTypedValue = newVal;
+      lastObservedDomValue = newVal;
 
       try {
         const topDoc = window.top.document;
@@ -3054,6 +3513,99 @@ export function getInjectedEyedropperScript(): string {
   }
   window.addEventListener("input", trackTypedElement, true);
   window.addEventListener("keyup", trackTypedElement, true);
+
+  // Capture Ctrl+V / clipboard paste even on canvas/proxy editors that consume paste events without firing DOM input
+  window.addEventListener("paste", function(e) {
+    if (!e || !e.clipboardData) return;
+    const rawTarget = e.target;
+    if (rawTarget && rawTarget.closest && rawTarget.closest("#__sd_recorder_hud")) return;
+    const rawClip = e.clipboardData.getData("text/plain") || "";
+    if (!rawClip) return;
+    const clipText = String(rawClip).replace(/\\r\\n/g, "\\n");
+
+    let t = rawTarget;
+    if (t && t.classList && t.classList.contains("se-ime")) {
+      const seRoot = t.closest(".se-main, .se-container, .editor_area, td, body") || document;
+      const seCanvas = seRoot.querySelector && seRoot.querySelector("div.se-contents, [role='textbox'].se-contents");
+      if (seCanvas) t = seCanvas;
+    } else if (t && t.closest && t.closest("div.se-contents, [role='textbox'].se-contents")) {
+      t = t.closest("div.se-contents, [role='textbox'].se-contents");
+    }
+
+    const isStrictlyEditable = function(node) {
+      if (!node || !node.tagName) return false;
+      const nt = (node.tagName || "").toLowerCase();
+      return (
+        nt === "input" ||
+        nt === "textarea" ||
+        Boolean(node.isContentEditable) ||
+        Boolean(node.classList && node.classList.contains("se-contents"))
+      );
+    };
+
+    if (!isStrictlyEditable(t)) {
+      const active = document.activeElement;
+      if (isStrictlyEditable(active)) {
+        t = active;
+      } else {
+        const inputs = document.querySelectorAll("input, textarea");
+        for (let i = 0; i < inputs.length; i++) {
+          if (isHiddenImeProxyInput(inputs[i])) {
+            t = inputs[i];
+            break;
+          }
+        }
+      }
+    }
+    if (!isStrictlyEditable(t) && !(!isTopWindow && t && (t.tagName || "").toLowerCase() === "body")) return;
+
+    const isProxyTarget = isHiddenImeProxyInput(t) || (lastTypedIsProxy && lastTypedElement === t);
+    if (isProxyTarget) {
+      if (lastTypedElement && lastTypedElement !== t) {
+        flushPendingType();
+      }
+      if (proxySelectAllPending) {
+        proxyCommittedBuffer = "";
+        proxySelectAllPending = false;
+      }
+      lastTypedElement = t;
+      lastTypedIsProxy = true;
+      lastTypedInputMode = "paste";
+      proxyCommittedBuffer += clipText;
+      lastTypedValue = proxyCommittedBuffer + proxyComposingText;
+      lastTypedHadDeletion = false;
+      lastProxyPasteTime = Date.now();
+      lastProxyPasteData = clipText;
+      try {
+        const topDoc = window.top.document;
+        const hudStep = topDoc.getElementById("__sd_hud_last_step");
+        if (hudStep) {
+          const lbl = buildHumanLabel(t);
+          hudStep.textContent = "최근 감지: 📋 " + lbl + " 붙여넣기: '" + clipText.replace(/\\n/g, "↵").slice(0, 20) + "'";
+        }
+      } catch (err) {}
+      return;
+    }
+
+    const pasteAt = Date.now();
+    lastNonProxyPasteTime = pasteAt;
+    lastNonProxyPasteTarget = t;
+    if (lastTypedElement === t) {
+      lastTypedInputMode = "paste";
+    }
+    const prevVal = readEditableValue(t, rawTarget, false);
+    setTimeout(function() {
+      // Only fall back to clipboard text if the target handled paste natively/via preventDefault without emitting a DOM input event
+      if (lastNonProxyInputTime >= pasteAt) return;
+      if (lastTypedElement && lastTypedElement !== t) {
+        flushPendingType();
+      }
+      lastTypedElement = t;
+      lastTypedInputMode = "paste";
+      lastTypedValue = prevVal ? (prevVal + clipText) : clipText;
+      lastObservedDomValue = lastTypedValue;
+    }, 60);
+  }, true);
 
   function saveAndRecordUploadedFiles(fileList, targetEl) {
     const files = fileList ? Array.from(fileList) : [];
@@ -3557,18 +4109,58 @@ export function getInjectedEyedropperScript(): string {
     }
   }, true);
 
-  // Capture double-clicks on tree folders / list items (e.g. .dynatree-title, .fancytree-title, li.nt_li, tr.lst_tr)
+  // Universally capture double-clicks on list rows, messenger/org items, cards, and tree nodes
+  // while excluding text-selection in inputs/editors and single-action buttons/navigation links
   window.addEventListener("dblclick", function(e) {
     if (!e || e.isTrusted === false) return;
     const rawTarget = e.target;
     if (!rawTarget || (rawTarget.closest && rawTarget.closest("#__sd_recorder_hud"))) return;
-    const treeOrRow =
+    if (
       rawTarget.closest &&
-      rawTarget.closest("a.dynatree-title, .fancytree-title, li.nt_li, tr.lst_tr, .usr_item, .card_item");
-    if (!treeOrRow) return;
-    const el = resolveInteractiveElement(rawTarget) || treeOrRow;
+      rawTarget.closest("input, textarea, select, option, [contenteditable='true'], [contenteditable=''], div.se-contents, [role='textbox'], .ProseMirror, .bn-editor")
+    ) {
+      return;
+    }
+
+    const el = resolveInteractiveElement(rawTarget) || rawTarget;
     if (!el || !el.tagName) return;
     const tag = el.tagName.toLowerCase();
+    if (
+      tag === "html" ||
+      tag === "body" ||
+      tag === "input" ||
+      tag === "textarea" ||
+      tag === "select" ||
+      tag === "option" ||
+      tag === "label" ||
+      tag === "button" ||
+      tag === "video" ||
+      tag === "audio"
+    ) {
+      return;
+    }
+    const role = (el.getAttribute && el.getAttribute("role")) || "";
+    if (role === "button" || role === "checkbox" || role === "radio" || role === "textbox") return;
+    if (tag === "a") {
+      const href = (el.getAttribute && el.getAttribute("href")) || "";
+      const isTreeAnchor = Boolean(el.classList && (el.classList.contains("dynatree-title") || el.classList.contains("fancytree-title")));
+      const isPseudoHref = !href || href === "#" || href.indexOf("javascript:") === 0;
+      if (!isTreeAnchor && !isPseudoHref) return;
+    }
+    try {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (
+        r &&
+        (tag === "div" || tag === "section" || tag === "article" || tag === "main" || tag === "aside" || tag === "form" || tag === "header" || tag === "nav") &&
+        r.width > window.innerWidth * 0.85 &&
+        r.height > window.innerHeight * 0.45 &&
+        !el.getAttribute("onclick") &&
+        !role
+      ) {
+        return;
+      }
+    } catch (err) {}
+
     const selector = buildRobustSelector(el);
     const label = buildHumanLabel(el);
     const targetHtml = extractTargetHtml(el);
@@ -3739,6 +4331,29 @@ export function getInjectedEyedropperScript(): string {
     const isPromptEditable = isPromptOrSingleLineEditable(t);
     const isInputField = tag === "input" || tag === "textarea" || isEditable;
 
+    const isProxyTarget = isHiddenImeProxyInput(t) || (lastTypedIsProxy && lastTypedElement === t);
+
+    if (isProxyTarget) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.code === "KeyA" || (e.key || "").toLowerCase() === "a") {
+          proxySelectAllPending = true;
+          return;
+        }
+        if ((e.code === "KeyX" || (e.key || "").toLowerCase() === "x") && proxySelectAllPending) {
+          proxyCommittedBuffer = "";
+          proxyComposingText = "";
+          isProxyComposing = false;
+          proxySelectAllPending = false;
+          lastTypedValue = "";
+          lastTypedHadDeletion = true;
+          lastProxyKeydownDeleteAt = Date.now();
+          return;
+        }
+      } else if (/^Arrow|^Home|^End|^Page|^Escape$/.test(e.key || "")) {
+        proxySelectAllPending = false;
+      }
+    }
+
     if (isEditable && !isPromptEditable && lastTypedElement !== t && lastEditorBaselineElement !== t) {
       lastEditorBaselineElement = t;
       lastEditorBaselineParas = getEditorParagraphs(t);
@@ -3762,6 +4377,45 @@ export function getInjectedEyedropperScript(): string {
         flushPendingType();
       }
       lastTypedElement = t;
+      if (isProxyTarget) {
+        lastTypedIsProxy = true;
+        const domHasVal = Boolean(rawTarget && rawTarget.value !== undefined && String(rawTarget.value).length > 0);
+        if (proxySelectAllPending) {
+          proxyCommittedBuffer = "";
+          proxyComposingText = "";
+          isProxyComposing = false;
+          proxySelectAllPending = false;
+          lastTypedValue = "";
+          lastTypedHadDeletion = true;
+          lastProxyKeydownDeleteAt = Date.now();
+        } else if (!domHasVal && !isProxyComposing) {
+          // Proxy input value is already empty after the editor consumed prior chars,
+          // so browser does not fire 'input(deleteContentBackward)' — trim buffer directly here.
+          if (e.key === "Backspace") {
+            if (e.ctrlKey || e.metaKey) {
+              proxyCommittedBuffer = proxyCommittedBuffer.replace(/[^\\s\\n]+[ \\t]*$|\\n$/, "");
+            } else if (proxyCommittedBuffer.length > 0) {
+              proxyCommittedBuffer = proxyCommittedBuffer.slice(0, -1);
+            }
+          }
+          lastTypedValue = proxyCommittedBuffer;
+          lastProxyKeydownDeleteAt = Date.now();
+          if (!proxyCommittedBuffer) {
+            lastTypedHadDeletion = true;
+          }
+        }
+        try {
+          const topDoc = window.top.document;
+          const hudStep = topDoc.getElementById("__sd_hud_last_step");
+          if (hudStep) {
+            const lbl = buildHumanLabel(t);
+            hudStep.textContent = lastTypedValue
+              ? "최근 감지: ⌨️ " + lbl + " 입력 중: '" + lastTypedValue.replace(/\\n/g, "↵").slice(-20) + "'"
+              : "최근 감지: ⌨️ " + lbl + " 내용 지움(⌫ 백스페이스)";
+          }
+        } catch (err) {}
+        return;
+      }
       lastTypedHadDeletion = true;
       setTimeout(function() {
         if (lastTypedElement === t) {
@@ -3772,6 +4426,20 @@ export function getInjectedEyedropperScript(): string {
     }
 
     if ((e.key === "Enter" || e.keyCode === 13) && !e.shiftKey) {
+      if (isProxyTarget) {
+        if (lastTypedElement && lastTypedElement !== t) {
+          flushPendingType();
+        }
+        lastTypedElement = t;
+        lastTypedIsProxy = true;
+        if (!e.isComposing && !isProxyComposing) {
+          proxyCommittedBuffer += "\\n";
+          proxyNewlineCommittedForKeydown = true;
+        } else {
+          proxyNewlineCommittedForKeydown = false;
+        }
+        return;
+      }
       // Flush on Enter for single-line <input> and prompt/chat contenteditable fields (e.g. AI Chat mentiony-content)
       // even if Korean IME composition is active (e.isComposing), because chat/search handlers often submit & clear DOM on Enter keydown!
       // For multi-line <textarea>/rich editors (.se-contents, .ProseMirror), Enter inserts a newline.
@@ -3799,6 +4467,8 @@ export function getInjectedEyedropperScript(): string {
         }
         if (lastTypedValue) {
           lastTypedPressEnter = true;
+          lastKeydownEnterEl = t;
+          lastKeydownEnterTime = Date.now();
           flushPendingType();
         }
       }
@@ -3806,6 +4476,38 @@ export function getInjectedEyedropperScript(): string {
   }, true);
 })();
 `;
+}
+
+/**
+ * Computes smart post-action wait duration by combining transition heuristics
+ * with the actual dwell time the user waited before the next recorded interaction.
+ */
+export function computeSmartPostClickWaitMs(
+  ev: RecordedRawEvent,
+  nextEv: RecordedRawEvent | undefined,
+  isHeavyTransition: boolean,
+  paceMultiplier: number
+): { ms: number; isAsyncWait: boolean } {
+  const scale = (v: number) => Math.round((v * paceMultiplier) / 100) * 100;
+  const baselineMs = scale(isHeavyTransition ? 1600 : 1000);
+  const label = String(ev.label || "");
+  const isAsyncTrigger =
+    /보내기|전송|실행|생성|요청|분석|조회|새로고침|저장|상신|발송|결재|등록|승인|완료|제출/.test(label) ||
+    Boolean(ev.pressEnter);
+
+  if (nextEv && Number.isFinite(ev.timestamp) && Number.isFinite(nextEv.timestamp)) {
+    const rawGapMs = nextEv.timestamp - ev.timestamp;
+    if (rawGapMs >= 3000) {
+      const capMs = isAsyncTrigger ? 25000 : 8000;
+      const factor = isAsyncTrigger ? 0.9 : 0.65;
+      const observedMs = Math.min(capMs, Math.round((rawGapMs * factor) / 100) * 100);
+      if (observedMs > baselineMs) {
+        return { ms: observedMs, isAsyncWait: isAsyncTrigger || observedMs >= 3000 };
+      }
+    }
+  }
+
+  return { ms: baselineMs, isAsyncWait: false };
 }
 
 /**
@@ -3892,6 +4594,7 @@ export async function refineRecordedEventsIntoPlan(
         selector: ev.selector,
         iframe: ev.iframe,
         text: ev.text,
+        ...(ev.inputMode === "paste" ? { inputMode: "paste" as const } : {}),
         ...(ev.pressEnter ? { pressEnter: true } : {}),
         ...(ev.editorParaIndex !== undefined ? { editorParaIndex: ev.editorParaIndex } : {}),
         ...(ev.editorInsertNewline ? { editorInsertNewline: true } : {}),
@@ -3979,6 +4682,19 @@ export async function refineRecordedEventsIntoPlan(
         ms: scaleMs(600),
         description: "스크롤 후 화면 렌더링 안정화 대기",
       });
+    } else if (ev.kind === "closePopup") {
+      const desc = ev.label || "열린 팝업 창 닫고 부모 창으로 복귀";
+      promptSteps.push(desc);
+      actions.push({
+        type: "closePopup",
+        description: desc,
+        recordedByEyedropper: true,
+      });
+      actions.push({
+        type: "wait",
+        ms: scaleMs(600),
+        description: "부모 창 복귀 후 화면 안정화 대기",
+      });
     } else {
       // If a native <select> was clicked to open the dropdown and immediately followed by selecting an option (change event),
       // skip the bare opening click so Playwright directly executes selectOption(...) on the <select>.
@@ -4000,14 +4716,24 @@ export async function refineRecordedEventsIntoPlan(
         targetHtml: ev.targetHtml,
       });
 
-      // Determine smart wait duration based on whether this click opens a modal, navigates, or submits
+      // Determine smart wait duration based on transition type AND actual observed user dwell time
       const isHeavyTransition =
         /작성|등록|상신|저장|발송|결재분류|결재선|검색|전자결재|일정관리|자원예약|문서관리|게시판|공지사항|전자우편|받은메일|사내쪽지|쪽지쓰기|메일\s*쓰기|위키|스마트워크|주소록|조직도|확인/.test(ev.label) ||
         Boolean(ev.targetHtml && /GwMainMenu\.fn\.goPage|GwMainMenu\.fn\.openDropMenu/i.test(ev.targetHtml));
+      const { ms: smartWaitMs, isAsyncWait } = computeSmartPostClickWaitMs(
+        ev,
+        events[i + 1],
+        isHeavyTransition,
+        paceMultiplier
+      );
       actions.push({
         type: "wait",
-        ms: scaleMs(isHeavyTransition ? 1600 : 1000),
-        description: isHeavyTransition ? `${ev.label} 클릭 후 화면/팝업 전환 대기` : `${ev.label} 반응 대기`,
+        ms: smartWaitMs,
+        description: isAsyncWait
+          ? `${ev.label} 후 비동기 응답/처리 완료 대기`
+          : isHeavyTransition
+          ? `${ev.label} 클릭 후 화면/팝업 전환 대기`
+          : `${ev.label} 반응 대기`,
       });
     }
   }

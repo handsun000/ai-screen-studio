@@ -306,6 +306,7 @@ async def process_narration(
     override_voice: str | None = None,
     override_rate: str | None = None,
     override_pitch: str | None = None,
+    tts_only: bool = False,
 ):
     scenario_dir = DATA_DIR / slug
     narration_path = scenario_dir / "narration.json"
@@ -375,6 +376,15 @@ async def process_narration(
             copy_file_safe_windows(mp3_path, pub_target, prefer_hardlink=True)
         cue["audioFile"] = rel_public
 
+    if tts_only:
+        with open(narration_path, "w", encoding="utf-8") as f:
+            json.dump(narration, f, indent=2, ensure_ascii=False)
+        print(
+            f"[TTS] Synthesized {len(cue_paths)} cues for '{slug}' "
+            f"(tts-only mode: voice={voice}, rate={base_rate}, pitch={base_pitch})"
+        )
+        return True
+
     # Determine raw video duration from moments.json or edit-plan.json
     raw_total_ms = 15000
     fps = 60
@@ -441,6 +451,7 @@ def main():
     voice = None
     rate = None
     pitch = None
+    tts_only = "--tts-only" in sys.argv
     for i, arg in enumerate(sys.argv):
         if arg == "--voice" and i + 1 < len(sys.argv):
             voice = sys.argv[i + 1]
@@ -449,7 +460,7 @@ def main():
         elif arg == "--pitch" and i + 1 < len(sys.argv):
             pitch = sys.argv[i + 1]
 
-    ok = asyncio.run(process_narration(slug, voice, rate, pitch))
+    ok = asyncio.run(process_narration(slug, voice, rate, pitch, tts_only=tts_only))
     sys.exit(0 if ok else 1)
 
 

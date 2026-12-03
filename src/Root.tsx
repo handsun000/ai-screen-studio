@@ -43,9 +43,15 @@ export const RemotionRoot: React.FC = () => {
           const dynamicEditPlan = (props?.editPlan as EditPlan | undefined) || FALLBACK_EDIT_PLAN;
           const targetFps = Math.max(1, Number(dynamicEditPlan.fps) || 30);
           const targetDurationFrames = Math.max(1, Math.round(Number(dynamicEditPlan.totalDurationFrames) || 300));
+          const rawWidth = Number((props as Record<string, unknown> | undefined)?.width);
+          const rawHeight = Number((props as Record<string, unknown> | undefined)?.height);
+          const targetWidth = Number.isFinite(rawWidth) && rawWidth >= 320 ? Math.floor(rawWidth / 2) * 2 : 1920;
+          const targetHeight = Number.isFinite(rawHeight) && rawHeight >= 240 ? Math.floor(rawHeight / 2) * 2 : 1080;
           return {
             fps: targetFps,
             durationInFrames: targetDurationFrames,
+            width: targetWidth,
+            height: targetHeight,
             props,
           };
         }}

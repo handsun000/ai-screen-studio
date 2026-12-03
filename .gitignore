@@ -76,6 +76,8 @@ data/**/frames/
 data/_uploads/
 data/ai-usage.json
 data/test-*/
+data/test/
+data/ai_gw_wk*/
 data/live-demo-*/
 data/merged-demo-*/
 data/visual-test-*/
