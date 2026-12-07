@@ -301,6 +301,18 @@
                   <button type="button" class="btn btn-sm btn-outline" id="btn-clear-merge-queue">초기화</button>
                   <button type="button" class="btn btn-sm btn-primary btn-glow" id="btn-execute-video-merge">🔗 순서대로 하나로 합치기</button>
                 </div>
+                <div class="studio-inline-progress-wrap hidden" id="video-merge-progress-wrap">
+                  <div class="studio-inline-progress-head">
+                    <span class="studio-inline-progress-text" id="video-merge-progress-text">⏳ 영상 병합 준비 중...</span>
+                    <div class="merge-progress-right">
+                      <span class="studio-inline-progress-pct" id="video-merge-progress-pct">0%</span>
+                      <button type="button" class="btn btn-sm btn-danger merge-stop-inline-btn hidden" id="btn-stop-video-merge" title="진행 중인 영상 병합을 즉시 중지합니다">⏹️ 중지</button>
+                    </div>
+                  </div>
+                  <div class="studio-inline-progress-bar">
+                    <div class="studio-inline-progress-fill" id="video-merge-progress-fill" style="width: 0%;"></div>
+                  </div>
+                </div>
               </div>
             </div>
 

@@ -205,20 +205,11 @@ function queryOllamaModelsDynamic(ollamaPath: string): CliModelOption[] {
   return DEFAULT_OLLAMA_MODELS;
 }
 
-const NAON_DEFAULT_MODEL_ID = "qwen3.8-27b";
+const NAON_DEFAULT_MODEL_ID = "qwen38-fn-NAON";
 
 const DEFAULT_NAONCODE_MODELS: CliModelOption[] = [
-  { id: "qwen3.8-27b", label: "Qwen 3.8 27B (NAON AI Gateway · 기본 추천)" },
-  { id: "qwen3.8-27b-NAON", label: "Qwen 3.8 27B NAON (사내 전용 게이트웨이)" },
-  { id: "qwen3.6:35b-NAON", label: "Qwen 3.6 35B NAON (사내 전용 게이트웨이)" },
-  { id: "qwen3.8-flash-openrouter", label: "Qwen 3.8 Flash (OpenRouter · 고속)" },
-  { id: "qwen3-30b-a3b", label: "Qwen 3 30B-A3B (NAON AI Gateway)" },
-  { id: "gemma-3-27b-it", label: "Gemma 3 27B IT (NAON AI Gateway)" },
-  { id: "deepseek-v4", label: "DeepSeek V4 (NAON AI Gateway · 추론)" },
-  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (NAON AI Gateway)" },
-  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (NAON AI Gateway)" },
-  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (NAON AI Gateway)" },
-  { id: "gpt-5", label: "GPT-5 (NAON AI Gateway)" },
+  { id: "qwen38-fn-NAON", label: "Qwen38-fn-NAON (NAON AI Gateway · 기본 추천)" },
+  { id: "deepseek-v4.1-flash-1017", label: "Deepseek-v4.1-flash-1017 (사내 전용 게이트웨이)" },
 ];
 
 function queryNaoncodeModelsDynamic(home: string): CliModelOption[] {
@@ -476,18 +467,18 @@ function killProcessTree(child: ChildProcess): void {
   if (!pid) {
     try {
       child.kill();
-    } catch {}
+    } catch { }
     return;
   }
   if (process.platform === "win32") {
     try {
       spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
       return;
-    } catch {}
+    } catch { }
   }
   try {
     child.kill("SIGKILL");
-  } catch {}
+  } catch { }
 }
 
 /**
@@ -514,7 +505,7 @@ function resolveCliLaunchSpec(
           };
         }
       }
-    } catch {}
+    } catch { }
     return { cmd: binaryPath, args, useShell: true };
   }
   return { cmd: binaryPath, args, useShell: false };
@@ -643,8 +634,7 @@ async function spawnAgyCli(
 
       reject(
         new Error(
-          `Antigravity CLI 오류 (exit ${code}): ${
-            errorDetail || stderrBuf.trim() || stdoutBuf.trim().slice(0, 300) || "응답이 비어있습니다."
+          `Antigravity CLI 오류 (exit ${code}): ${errorDetail || stderrBuf.trim() || stdoutBuf.trim().slice(0, 300) || "응답이 비어있습니다."
           }`
         )
       );
@@ -1091,9 +1081,9 @@ async function spawnNaoncodeCli(
   const trimmedModel = String(model || "").trim();
   const effectiveModel =
     trimmedModel &&
-    trimmedModel !== "default" &&
-    !trimmedModel.startsWith("gemini-3.8-") &&
-    !trimmedModel.startsWith("gemini-4-")
+      trimmedModel !== "default" &&
+      !trimmedModel.startsWith("gemini-3.8-") &&
+      !trimmedModel.startsWith("gemini-4-")
       ? trimmedModel
       : NAON_DEFAULT_MODEL_ID;
 
@@ -1153,10 +1143,10 @@ async function spawnNaoncodeCli(
       clearTimeout(timer);
       try {
         child.stdin.end();
-      } catch {}
+      } catch { }
       try {
         child.kill();
-      } catch {}
+      } catch { }
       let usage: any = undefined;
       if (usedTokens > 0) {
         const estOut = Math.max(1, Math.round(cleanedText.length / 3));
@@ -1202,7 +1192,7 @@ async function spawnNaoncodeCli(
               clearTimeout(timer);
               try {
                 child.kill();
-              } catch {}
+              } catch { }
               reject(new Error(`NAON CODE CLI 세션 생성 실패: ${errorDetail}`));
             }
             return;
@@ -1238,11 +1228,10 @@ async function spawnNaoncodeCli(
             clearTimeout(timer);
             try {
               child.kill();
-            } catch {}
+            } catch { }
             reject(
               new Error(
-                `NAON CODE CLI (naoncode) 오류: ${
-                  errorDetail || stderrBuf.trim() || "응답이 비어있습니다."
+                `NAON CODE CLI (naoncode) 오류: ${errorDetail || stderrBuf.trim() || "응답이 비어있습니다."
                 }`
               )
             );
@@ -1288,8 +1277,7 @@ async function spawnNaoncodeCli(
 
       reject(
         new Error(
-          `NAON CODE CLI (naoncode) 오류 (exit ${code}): ${
-            errorDetail || stderrBuf.trim() || stdoutAll.trim().slice(0, 300) || "응답이 비어있습니다."
+          `NAON CODE CLI (naoncode) 오류 (exit ${code}): ${errorDetail || stderrBuf.trim() || stdoutAll.trim().slice(0, 300) || "응답이 비어있습니다."
           }`
         )
       );
@@ -1320,7 +1308,7 @@ function stageImagesForCli(imagesBase64?: Array<{ mimeType: string; data: string
   cleanup: () => void;
 } {
   if (!Array.isArray(imagesBase64) || imagesBase64.length === 0) {
-    return { tempDir: null, imagePaths: [], cleanup: () => {} };
+    return { tempDir: null, imagePaths: [], cleanup: () => { } };
   }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "sd-cli-vision-"));
   const imagePaths: string[] = [];
@@ -1330,7 +1318,7 @@ function stageImagesForCli(imagesBase64?: Array<{ mimeType: string; data: string
     try {
       fs.writeFileSync(filePath, Buffer.from(img.data, "base64"));
       imagePaths.push(filePath);
-    } catch {}
+    } catch { }
   });
   return {
     tempDir,
@@ -1338,7 +1326,7 @@ function stageImagesForCli(imagesBase64?: Array<{ mimeType: string; data: string
     cleanup: () => {
       try {
         fs.rmSync(tempDir, { recursive: true, force: true });
-      } catch {}
+      } catch { }
     },
   };
 }
@@ -1382,8 +1370,8 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
   const imageInstruction =
     staged.imagePaths.length > 0
       ? `\n\n[Attached Visual Frame File(s) — MUST inspect visually using file/image tools]\n${staged.imagePaths
-          .map((p, idx) => `- Image #${idx + 1}: ${p}`)
-          .join("\n")}\n`
+        .map((p, idx) => `- Image #${idx + 1}: ${p}`)
+        .join("\n")}\n`
       : "";
   const fullPrompt = buildCliPromptString(options) + imageInstruction;
   let lastError: any = null;
@@ -1406,8 +1394,7 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
 
       try {
         console.log(
-          `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli})${
-            staged.imagePaths.length > 0 ? ` · 이미지 ${staged.imagePaths.length}장 첨부` : ""
+          `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli})${staged.imagePaths.length > 0 ? ` · 이미지 ${staged.imagePaths.length}장 첨부` : ""
           }`
         );
         let res: { text: string; usage?: any };

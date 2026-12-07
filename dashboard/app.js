@@ -110,6 +110,9 @@ let activeRenderTask = null;
 let renderQueueList = [];
 let lastCompletedRenderTask = null;
 let renderDockDismissedTaskId = null;
+let activeMergeProgressState = null;
+let mergeDockDismissed = false;
+let lastDockActivityKind = "render"; // "render" | "merge"
 
 const backgroundRenderDock = document.getElementById("background-render-dock");
 const renderDockTitle = document.getElementById("render-dock-title");
@@ -522,17 +525,8 @@ async function openAiUsageModal() {
         name: "NAON CODE CLI (naoncode)",
         installed: true,
         models: [
-          { id: "qwen3.8-27b", label: "Qwen 3.8 27B (NAON AI Gateway · 기본 추천)" },
-          { id: "qwen3.8-27b-NAON", label: "Qwen 3.8 27B NAON (사내 전용 게이트웨이)" },
-          { id: "qwen3.6:35b-NAON", label: "Qwen 3.6 35B NAON (사내 전용 게이트웨이)" },
-          { id: "qwen3.8-flash-openrouter", label: "Qwen 3.8 Flash (OpenRouter · 고속)" },
-          { id: "qwen3-30b-a3b", label: "Qwen 3 30B-A3B (NAON AI Gateway)" },
-          { id: "gemma-3-27b-it", label: "Gemma 3 27B IT (NAON AI Gateway)" },
-          { id: "deepseek-v4", label: "DeepSeek V4 (NAON AI Gateway · 추론)" },
-          { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (NAON AI Gateway)" },
-          { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (NAON AI Gateway)" },
-          { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (NAON AI Gateway)" },
-          { id: "gpt-5", label: "GPT-5 (NAON AI Gateway)" },
+          { id: "qwen38-fn-NAON", label: "Qwen38-fn-NAON (NAON AI Gateway · 기본 추천)" },
+          { id: "deepseek-v4.1-flash-1017", label: "Deepseek-v4.1-flash-1017 (사내 전용 게이트웨이)" },
         ],
       },
       {
@@ -649,19 +643,19 @@ async function openAiUsageModal() {
       history.length === 0
         ? `<tr><td colspan="5" style="padding:20px 12px;text-align:center;color:var(--text-3);">아직 기록된 AI 호출 내역이 없습니다.<br><span style="font-size:11.5px;">(스포이드 동작 감지는 AI를 호출하지 않아 요금이 발생하지 않습니다.)</span></td></tr>`
         : history
-            .map((item) => {
-              const dt = new Date(item.timestamp);
-              const timeStr = isNaN(dt.getTime())
-                ? item.timestamp
-                : `${String(dt.getMonth() + 1).padStart(2, "0")}/${String(dt.getDate()).padStart(2, "0")} ${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}:${String(dt.getSeconds()).padStart(2, "0")}`;
-              const isCliCall = item.mode === "cli" || String(item.model || "").startsWith("[CLI]");
-              const costCellHtml = isCliCall
-                ? `<span style="color:var(--ok);font-weight:700;" title="로컬 CLI 로그인 세션 호출 (API 요금 ₩0)">₩0 (CLI)</span>`
-                : `₩${Number(item.costKrw || 0).toFixed(2)} <span style="color:var(--text-3);font-weight:400;">($${Number(item.costUsd || 0).toFixed(4)})</span>`;
-              const totalTokStr = Number(item.totalTokens || 0).toLocaleString();
-              const promptTokStr = Number(item.promptTokens || 0).toLocaleString();
-              const outTokStr = Number(item.outputTokens || 0).toLocaleString();
-              return `
+          .map((item) => {
+            const dt = new Date(item.timestamp);
+            const timeStr = isNaN(dt.getTime())
+              ? item.timestamp
+              : `${String(dt.getMonth() + 1).padStart(2, "0")}/${String(dt.getDate()).padStart(2, "0")} ${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}:${String(dt.getSeconds()).padStart(2, "0")}`;
+            const isCliCall = item.mode === "cli" || String(item.model || "").startsWith("[CLI]");
+            const costCellHtml = isCliCall
+              ? `<span style="color:var(--ok);font-weight:700;" title="로컬 CLI 로그인 세션 호출 (API 요금 ₩0)">₩0 (CLI)</span>`
+              : `₩${Number(item.costKrw || 0).toFixed(2)} <span style="color:var(--text-3);font-weight:400;">($${Number(item.costUsd || 0).toFixed(4)})</span>`;
+            const totalTokStr = Number(item.totalTokens || 0).toLocaleString();
+            const promptTokStr = Number(item.promptTokens || 0).toLocaleString();
+            const outTokStr = Number(item.outputTokens || 0).toLocaleString();
+            return `
                 <tr style="border-bottom:1px solid var(--stroke);">
                   <td style="padding:6px 8px;color:var(--text-3);font-family:var(--font-mono);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${timeStr}">${timeStr}</td>
                   <td style="padding:6px 8px;color:var(--text);font-weight:600;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${item.feature}">${item.feature}</td>
@@ -673,8 +667,8 @@ async function openAiUsageModal() {
                     ${costCellHtml}
                   </td>
                 </tr>`;
-            })
-            .join("");
+          })
+          .join("");
 
     overlay.innerHTML = `
       <div class="fluent-dialog-card ai-usage-modal-card" style="max-width:780px;width:94vw;" role="dialog" aria-modal="true">
@@ -1271,7 +1265,7 @@ const collapsedDomainGroups = new Set(
 function saveCollapsedDomainGroups() {
   try {
     localStorage.setItem("screen_demo_collapsed_domains", JSON.stringify(Array.from(collapsedDomainGroups)));
-  } catch {}
+  } catch { }
 }
 
 function buildDomainSummaryGroups(list) {
@@ -1415,11 +1409,10 @@ function renderScenarioList() {
     headerEl.innerHTML = `
       <div class="domain-group-left">
         <span class="domain-group-color-bar" style="background:${escapeHtmlAttr(group.primaryColor || "#0068FF")};"></span>
-        ${
-          group.logoUrl
-            ? `<img class="domain-group-logo" src="${escapeHtmlAttr(group.logoUrl)}" alt="${escapeHtmlAttr(group.siteName)}" onerror="this.style.display='none'" />`
-            : ""
-        }
+        ${group.logoUrl
+        ? `<img class="domain-group-logo" src="${escapeHtmlAttr(group.logoUrl)}" alt="${escapeHtmlAttr(group.siteName)}" onerror="this.style.display='none'" />`
+        : ""
+      }
         <span class="domain-group-title">${escapeHtmlAttr(group.siteName)}</span>
         ${hostDisplay ? `<span class="domain-group-host">${escapeHtmlAttr(hostDisplay)}</span>` : ""}
       </div>
@@ -1462,12 +1455,12 @@ function renderScenarioList() {
       const statusBadgeHtml = isActivelyRendering
         ? `<span class="status-tag status-tag-rendering" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 최종 MP4 렌더링 진행 중 (${activeRenderTask.fps || 30}fps)">⏳ 렌더링 ${activeRenderTask.progress || 0}%</span>`
         : isQueuedForRender
-        ? `<span class="status-tag status-tag-queued" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 렌더링 대기열 등록됨">🕒 대기 중</span>`
-        : s.hasRenderedVideo
-        ? '<span class="status-tag status-tag-rendered" title="줌/커서 합성 최종 MP4 완료">✨ 최종본</span>'
-        : s.hasVideo
-        ? '<span class="status-tag status-tag-raw" title="원본 브라우저 녹화 완료">📹 녹화됨</span>'
-        : '<span class="status-tag status-tag-empty">녹화 전</span>';
+          ? `<span class="status-tag status-tag-queued" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 렌더링 대기열 등록됨">🕒 대기 중</span>`
+          : s.hasRenderedVideo
+            ? '<span class="status-tag status-tag-rendered" title="줌/커서 합성 최종 MP4 완료">✨ 최종본</span>'
+            : s.hasVideo
+              ? '<span class="status-tag status-tag-raw" title="원본 브라우저 녹화 완료">📹 녹화됨</span>'
+              : '<span class="status-tag status-tag-empty">녹화 전</span>';
 
       const mergedBadgeHtml =
         Array.isArray(s.mergedFromSlugs) && s.mergedFromSlugs.length > 0
@@ -1478,11 +1471,10 @@ function renderScenarioList() {
       if (queueIdx >= 0) item.classList.add("in-merge-queue");
       const mergeBtnHtml =
         s.hasRenderedVideo || s.hasVideo
-          ? `<button type="button" class="btn-card-merge ${queueIdx >= 0 ? "in-queue" : ""}" title="${
-              queueIdx >= 0
-                ? `현재 합치기 목록 #${queueIdx + 1}번에 담겨 있습니다 (클릭 시 해제)`
-                : "이 영상을 통합 목차(Master Contents) 슬라이드가 포함된 합치기 목록에 추가합니다"
-            }">${queueIdx >= 0 ? `✓ 합치기 #${queueIdx + 1}` : "🔗 합치기+"}</button>`
+          ? `<button type="button" class="btn-card-merge ${queueIdx >= 0 ? "in-queue" : ""}" title="${queueIdx >= 0
+            ? `현재 합치기 목록 #${queueIdx + 1}번에 담겨 있습니다 (클릭 시 해제)`
+            : "이 영상을 통합 목차(Master Contents) 슬라이드가 포함된 합치기 목록에 추가합니다"
+          }">${queueIdx >= 0 ? `✓ 합치기 #${queueIdx + 1}` : "🔗 합치기+"}</button>`
           : "";
 
       item.innerHTML = `
@@ -1705,9 +1697,8 @@ function renderMergeQueueUI() {
       </div>
       <div class="merge-queue-actions">
         <button type="button" class="btn-merge-step btn-merge-up" title="위로 이동" ${idx === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="btn-merge-step btn-merge-down" title="아래로 이동" ${
-          idx === videoMergeQueue.length - 1 ? "disabled" : ""
-        }>↓</button>
+        <button type="button" class="btn-merge-step btn-merge-down" title="아래로 이동" ${idx === videoMergeQueue.length - 1 ? "disabled" : ""
+      }>↓</button>
         <button type="button" class="btn-merge-step btn-merge-remove" title="목록에서 제거">✕</button>
       </div>
     `;
@@ -1717,6 +1708,22 @@ function renderMergeQueueUI() {
     row.querySelector(".btn-merge-remove")?.addEventListener("click", () => removeMergeQueueItem(idx));
     listEl.appendChild(row);
   });
+}
+
+async function handleStopVideoMerge() {
+  const stopBtn = document.getElementById("btn-stop-video-merge");
+  if (stopBtn) stopBtn.disabled = true;
+  if (btnStopRenderDock && activeMergeProgressState?.status === "running") {
+    btnStopRenderDock.disabled = true;
+  }
+  try {
+    await fetch("/api/video-edit/merge/stop", { method: "POST" });
+  } catch (err) {
+    console.error("영상 병합 중지 오류:", err);
+  } finally {
+    if (stopBtn) stopBtn.disabled = false;
+    if (btnStopRenderDock) btnStopRenderDock.disabled = false;
+  }
 }
 
 async function handleExecuteVideoMerge() {
@@ -1740,6 +1747,19 @@ async function handleExecuteVideoMerge() {
         : "⏳ 전체 통합 대목차 슬라이드·음성 생성 및 영상 병합 중...";
   }
 
+  mergeDockDismissed = false;
+  lastDockActivityKind = "merge";
+  activeMergeProgressState = {
+    slug: outputSlug || "merged-demo",
+    percent: 3,
+    stage: "영상 병합 준비 중...",
+    status: "running",
+    startTime: Date.now(),
+    done: false,
+  };
+  startStudioInlineProgress("video-merge", "영상 병합 준비 중...");
+  updateRenderUI(false);
+
   try {
     const res = await fetch("/api/video-edit/merge", {
       method: "POST",
@@ -1752,6 +1772,10 @@ async function handleExecuteVideoMerge() {
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
+      if (data.stopped) {
+        stopStudioInlineProgress("video-merge", false);
+        return;
+      }
       throw new Error(data.error || "영상 합치기 실패");
     }
 
@@ -1779,7 +1803,7 @@ async function loadScenarioIntoEditor(slug, switchToEditorTab = true) {
       if (!res.ok) throw new Error("시나리오 로드 실패");
       details = await res.json();
       scenarioDetailsCache[slug] = details;
-    loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+      loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
     }
     if (details && details.browsePlan) {
       currentPlan = JSON.parse(JSON.stringify(details.browsePlan));
@@ -1856,7 +1880,7 @@ async function selectScenario(slug, preferMode = null) {
       if (renderRes.ok) {
         renderInfo = await renderRes.json();
       }
-    } catch {}
+    } catch { }
 
     unappliedNarrationState.slug = slug;
     unappliedNarrationState.dirty = false;
@@ -1880,9 +1904,8 @@ async function selectScenario(slug, preferMode = null) {
     }
 
     if (playerMeta) {
-      playerMeta.textContent = `전체 액션 ${actions.length}개 (핵심 조작 ${coreActionsCount}개) · 카메라 줌 ${zoomCount}구간${
-        durationSec ? ` · 총 길이 ${durationSec}초` : ""
-      }`;
+      playerMeta.textContent = `전체 액션 ${actions.length}개 (핵심 조작 ${coreActionsCount}개) · 카메라 줌 ${zoomCount}구간${durationSec ? ` · 총 길이 ${durationSec}초` : ""
+        }`;
     }
 
     if (btnDownloadVideo) {
@@ -1931,7 +1954,7 @@ async function refreshScenarioRenderInfo(slug = selectedScenario) {
       }
       return info;
     }
-  } catch {}
+  } catch { }
   return null;
 }
 
@@ -2032,8 +2055,8 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
   const mergedSlugs = Array.isArray(narration?.mergedFromSlugs)
     ? narration.mergedFromSlugs
     : Array.isArray(d.browsePlan?.mergedFromSlugs)
-    ? d.browsePlan.mergedFromSlugs
-    : [];
+      ? d.browsePlan.mergedFromSlugs
+      : [];
   const isMergedScenario = mergedSlugs.length > 0;
   const hasUnsynthesized =
     Boolean(rInfo.hasUnsynthesizedCues) ||
@@ -2090,8 +2113,7 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
       activeRenderTask.slug === slug
     ) {
       badges.push(
-        `<span class="status-tag status-tag-rendering" id="player-live-render-badge">⏳ 렌더링 ${
-          activeRenderTask.progress || 0
+        `<span class="status-tag status-tag-rendering" id="player-live-render-badge">⏳ 렌더링 ${activeRenderTask.progress || 0
         }% (${activeRenderTask.fps || 30}fps)</span>`
       );
     } else if (Array.isArray(renderQueueList) && renderQueueList.some((q) => q && q.slug === slug)) {
@@ -2105,15 +2127,15 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
     btnModeRaw.textContent = isMergedScenario
       ? "📹 병합 마스터 원본"
       : hasTts && narration?.enabled !== false
-      ? "📹 원본 녹화본 (실시간 TTS·홀드)"
-      : "📹 원본 브라우저 녹화본";
+        ? "📹 원본 녹화본 (실시간 TTS·홀드)"
+        : "📹 원본 브라우저 녹화본";
   }
   if (btnModeRendered) {
     btnModeRendered.textContent = isMergedScenario
       ? "✨ 챕터 병합 최종본"
       : rInfo.exists || d.hasRenderedVideo
-      ? "✨ 줌/커서 합성 최종본"
-      : "✨ 줌/커서 합성 최종본 (미생성)";
+        ? "✨ 줌/커서 합성 최종본"
+        : "✨ 줌/커서 합성 최종본 (미생성)";
   }
 
   if (videoModeBadge) {
@@ -2270,7 +2292,7 @@ function stopRealtimeHoldAndAudio(preserveCompletedProgress = false) {
   if (activePreviewAudio) {
     try {
       activePreviewAudio.pause();
-    } catch {}
+    } catch { }
     activePreviewAudio = null;
   }
   const badgeEl = document.getElementById("live-timewarp-badge");
@@ -2549,10 +2571,10 @@ function syncScenarioTimelineInMemory(details) {
     momentsDurMs > 0
       ? momentsDurMs
       : rawFrames > 0
-      ? Math.round((rawFrames / fps) * 1000)
-      : videoPlayer && videoPlayer.duration
-      ? Math.round(videoPlayer.duration * 1000)
-      : 15000;
+        ? Math.round((rawFrames / fps) * 1000)
+        : videoPlayer && videoPlayer.duration
+          ? Math.round(videoPlayer.duration * 1000)
+          : 15000;
 
   const bakedIntroDurationMs = narration.introBakedIntoVideo ? Number(narration.bakedIntroDurationMs || 0) : 0;
   const synced = computeTimeRegionsAndSyncCuesJS(
@@ -3285,12 +3307,17 @@ const studioInlineProgressTimers = {};
 
 function getStudioProgressEls(jobType) {
   const prefix =
-    jobType === "video-cut" || jobType === "video-extend" ? "video-cut-progress" : "narration-save-progress";
+    jobType === "video-cut" || jobType === "video-extend"
+      ? "video-cut-progress"
+      : jobType === "video-merge"
+      ? "video-merge-progress"
+      : "narration-save-progress";
   return {
     wrap: document.getElementById(`${prefix}-wrap`),
     text: document.getElementById(`${prefix}-text`),
     pct: document.getElementById(`${prefix}-pct`),
     fill: document.getElementById(`${prefix}-fill`),
+    stopBtn: jobType === "video-merge" ? document.getElementById("btn-stop-video-merge") : null,
   };
 }
 
@@ -3299,12 +3326,16 @@ function startStudioInlineProgress(jobType, initialStage = "준비 중...") {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
   }
-  const { wrap, text, pct, fill } = getStudioProgressEls(jobType);
+  const { wrap, text, pct, fill, stopBtn } = getStudioProgressEls(jobType);
   if (!wrap) return;
   wrap.classList.remove("hidden");
   if (text) text.textContent = initialStage;
   if (pct) pct.textContent = "5%";
   if (fill) fill.style.width = "5%";
+  if (stopBtn) {
+    stopBtn.classList.remove("hidden");
+    stopBtn.disabled = false;
+  }
 }
 
 function updateStudioInlineProgress(jobType, percent, stage, done = false) {
@@ -3313,29 +3344,33 @@ function updateStudioInlineProgress(jobType, percent, stage, done = false) {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
   }
-  const { wrap, text, pct, fill } = getStudioProgressEls(jobType);
+  const { wrap, text, pct, fill, stopBtn } = getStudioProgressEls(jobType);
   if (!wrap) return;
   wrap.classList.remove("hidden");
   const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
   if (stage && text) text.textContent = stage;
   if (pct) pct.textContent = `${clamped}%`;
   if (fill) fill.style.width = `${clamped}%`;
+  if (stopBtn) {
+    stopBtn.classList.toggle("hidden", Boolean(done));
+  }
   if (done) {
     studioInlineProgressTimers[jobType] = setTimeout(() => {
       wrap.classList.add("hidden");
       delete studioInlineProgressTimers[jobType];
-    }, 1800);
+    }, 2200);
   }
 }
 
 function stopStudioInlineProgress(jobType, completed = false) {
   if (!jobType) return;
-  const { wrap } = getStudioProgressEls(jobType);
+  const { wrap, stopBtn } = getStudioProgressEls(jobType);
   if (!wrap) return;
   if (completed) {
     updateStudioInlineProgress(jobType, 100, null, true);
     return;
   }
+  if (stopBtn) stopBtn.classList.add("hidden");
   if (studioInlineProgressTimers[jobType]) {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
@@ -3654,9 +3689,8 @@ function renderTimelineVisual(details) {
   if (timelineStats) {
     const stretchNote =
       Math.abs(deltaSec) >= 0.1
-        ? ` · 원본 ${(rawFrames / fps).toFixed(1)}s ➔ 싱크 ${(totalFrames / fps).toFixed(1)}s (${
-            deltaSec > 0 ? `+${deltaSec.toFixed(1)}s 연장` : `${deltaSec.toFixed(1)}s 단축`
-          })`
+        ? ` · 원본 ${(rawFrames / fps).toFixed(1)}s ➔ 싱크 ${(totalFrames / fps).toFixed(1)}s (${deltaSec > 0 ? `+${deltaSec.toFixed(1)}s 연장` : `${deltaSec.toFixed(1)}s 단축`
+        })`
         : ` (${(totalFrames / fps).toFixed(1)}s)`;
     timelineStats.textContent = `줌 ${segments.length}구간 · 동작 ${interactiveMoments.length}회 · 나레이션 ${cues.length}구간${stretchNote}`;
   }
@@ -3773,8 +3807,8 @@ function renderTimelineVisual(details) {
       (cue.effectiveDeltaMs || 0) >= 100
         ? ` [구간 +${((cue.effectiveDeltaMs || 0) / 1000).toFixed(1)}s 연장]`
         : (cue.effectiveDeltaMs || 0) <= -100
-        ? ` [구간 ${((cue.effectiveDeltaMs || 0) / 1000).toFixed(1)}s 단축]`
-        : "";
+          ? ` [구간 ${((cue.effectiveDeltaMs || 0) / 1000).toFixed(1)}s 단축]`
+          : "";
     nBlock.title = `🎙️ [대본 #${idx + 1}] "${cue.text || ""}" (${(startMs / 1000).toFixed(1)}s ~ ${(
       endMs / 1000
     ).toFixed(1)}s)${deltaLabel}\n👉 클릭 시 해당 시점 이동 및 하단 대본 줄로 점프`;
@@ -4087,10 +4121,10 @@ function updateVideoPlaybackSync() {
     const isMergedAllAudioInVideo = isMergedScenario && !videoPlayer.muted;
     const isBakedIntroAudioInVideo = Boolean(
       isMergedAllAudioInVideo ||
-        (narration?.introBakedIntoVideo &&
-          speakingCue &&
-          (speakingCue.id === 1 || speakingCue.isIntro) &&
-          !videoPlayer.muted)
+      (narration?.introBakedIntoVideo &&
+        speakingCue &&
+        (speakingCue.id === 1 || speakingCue.isIntro) &&
+        !videoPlayer.muted)
     );
 
     if (
@@ -4109,7 +4143,7 @@ function updateVideoPlaybackSync() {
         if (activePreviewAudio) {
           try {
             activePreviewAudio.pause();
-          } catch {}
+          } catch { }
         }
         const audioFileName = speakingCue.audioFile.split("/").pop();
         const url = `/api/narration/audio/${selectedScenario}/${audioFileName}`;
@@ -4119,7 +4153,7 @@ function updateVideoPlaybackSync() {
         if (offsetSec > 0.25) {
           activePreviewAudio.currentTime = offsetSec;
         }
-        activePreviewAudio.play().catch(() => {});
+        activePreviewAudio.play().catch(() => { });
       }
     }
   } else {
@@ -4327,9 +4361,9 @@ function extractSmartTitleFromOpening(openingText, fallbackSlug) {
       return v;
     }
   }
-  const cleanSlug = String(fallbackSlug || "그룹웨어 업무 매뉴얼").replace(/[-_]+/g, " ").trim();
+  const cleanSlug = String(fallbackSlug || "주요 기능 매뉴얼").replace(/[-_]+/g, " ").trim();
   return /^live\s+demo\s+\d+$/i.test(cleanSlug) || /^[a-z0-9\s]+$/i.test(cleanSlug)
-    ? "그룹웨어 주요 기능 사용 매뉴얼"
+    ? "주요 기능 사용 매뉴얼"
     : cleanSlug;
 }
 
@@ -4432,8 +4466,8 @@ function stripVersionAndConversationalTextJS(raw) {
     .trim();
 }
 
-function formatLeftCoverHeadingJS(rawBadge) {
-  const clean = stripVersionAndConversationalTextJS(rawBadge || "그룹웨어 사용 매뉴얼");
+function formatLeftCoverHeadingJS(rawBadge, siteName) {
+  const clean = stripVersionAndConversationalTextJS(rawBadge || "시스템 사용 매뉴얼");
   if (!clean || clean === "그룹웨어 교육 가이드" || clean === "그룹웨어 사용 매뉴얼") {
     return { line1: "그룹웨어", line2: "사용 매뉴얼" };
   }
@@ -4441,7 +4475,7 @@ function formatLeftCoverHeadingJS(rawBadge) {
   if (words.length >= 2) {
     return { line1: words[0], line2: words.slice(1).join(" ") };
   }
-  return { line1: "그룹웨어", line2: clean };
+  return { line1: siteName || clean, line2: siteName && siteName !== clean ? clean : "사용 매뉴얼" };
 }
 
 function deriveDefaultIntroToc(narration) {
@@ -4461,9 +4495,10 @@ function deriveDefaultIntroToc(narration) {
     });
   }
   const summary = `${title}의 주요 메뉴 구성과 활용 방법을 안내합니다.`;
+  const brandBadge = stripVersionAndConversationalTextJS(narration?.siteBrand?.manualBadge || "");
   return {
     enabled: narration?.showIntroToc !== false,
-    badge: "그룹웨어 사용 매뉴얼",
+    badge: brandBadge || "사용 매뉴얼",
     title,
     summary,
     items,
@@ -4479,30 +4514,32 @@ function getEffectiveIntroToc(narration) {
   const items =
     Array.isArray(raw.items) && raw.items.length > 0
       ? raw.items.slice(0, 8).map((it, idx) => {
-          const cleanT = stripVersionAndConversationalTextJS(it?.title || "");
-          const cleanD = stripVersionAndConversationalTextJS(
-            it?.description || fallback.items[idx]?.description || ""
-          );
-          const isShortTitleInDesc = !cleanT && cleanD && cleanD.length <= 36 && !/[.!?]$/.test(cleanD);
-          return {
-            title: isShortTitleInDesc
-              ? cleanD
-              : !cleanT || /^단계\s*\d+$|^주요\s*단계\s*\d*$/.test(cleanT)
+        const cleanT = stripVersionAndConversationalTextJS(it?.title || "");
+        const cleanD = stripVersionAndConversationalTextJS(
+          it?.description || fallback.items[idx]?.description || ""
+        );
+        const isShortTitleInDesc = !cleanT && cleanD && cleanD.length <= 36 && !/[.!?]$/.test(cleanD);
+        return {
+          title: isShortTitleInDesc
+            ? cleanD
+            : !cleanT || /^단계\s*\d+$|^주요\s*단계\s*\d*$/.test(cleanT)
               ? extractSmartStepTitleFromCueText(cleanD, idx)
               : cleanT,
-            description: isShortTitleInDesc
-              ? `${cleanD}의 주요 기능과 사용 절차를 안내합니다.`
-              : cleanD,
-          };
-        })
+          description: isShortTitleInDesc
+            ? `${cleanD}의 주요 기능과 사용 절차를 안내합니다.`
+            : cleanD,
+        };
+      })
       : fallback.items;
 
-  const cleanBadge = stripVersionAndConversationalTextJS(raw.badge || fallback.badge || "그룹웨어 사용 매뉴얼");
+  const cleanBadge = stripVersionAndConversationalTextJS(
+    raw.badge || narration?.siteBrand?.manualBadge || fallback.badge || "사용 매뉴얼"
+  );
   const cleanSummary = stripVersionAndConversationalTextJS(raw.summary || "");
 
   return {
     enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : fallback.enabled,
-    badge: cleanBadge === "그룹웨어 교육 가이드" ? "그룹웨어 사용 매뉴얼" : cleanBadge || "그룹웨어 사용 매뉴얼",
+    badge: cleanBadge === "그룹웨어 교육 가이드" ? "그룹웨어 사용 매뉴얼" : cleanBadge || "사용 매뉴얼",
     title: !rawTitle || isGenericDemoSlug ? fallback.title : rawTitle,
     summary: cleanSummary || fallback.summary,
     items,
@@ -4520,10 +4557,10 @@ function renderLiveIntroTocOverlay(overlayEl, narration) {
   const primaryColor = siteBrand.primaryColor || "#0068ff";
   const secondaryColor = siteBrand.secondaryColor || "#0047b3";
   const accentColor = siteBrand.accentColor || "#0bb4fa";
-  const siteName = siteBrand.siteName || "그룹웨어";
+  const siteName = siteBrand.siteName || "웹 서비스";
   const logoUrl = siteBrand.logoUrl || "";
 
-  const coverHeading = formatLeftCoverHeadingJS(toc.badge || siteBrand.manualBadge);
+  const coverHeading = formatLeftCoverHeadingJS(toc.badge || siteBrand.manualBadge, siteName);
   const cleanSubtitle = stripVersionAndConversationalTextJS(toc.summary);
 
   const rowsHtml = (toc.items || [])
@@ -4540,25 +4577,24 @@ function renderLiveIntroTocOverlay(overlayEl, narration) {
       return `
       <div style="display:flex;align-items:center;gap:14px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 18px;box-shadow:0 4px 14px rgba(15,41,66,0.05);">
         <div style="min-width:32px;height:32px;border-radius:8px;background:${escapeHtmlAttr(
-          primaryColor
-        )}14;border:1px solid ${escapeHtmlAttr(
+        primaryColor
+      )}14;border:1px solid ${escapeHtmlAttr(
         primaryColor
       )}45;display:flex;align-items:center;justify-content:center;font-size:13.5px;font-weight:800;color:${escapeHtmlAttr(
         primaryColor
       )};flex-shrink:0;">${String(idx + 1).padStart(2, "0")}</div>
         <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:0;">
-          ${
-            hasDistinctTitle
-              ? `<span style="font-size:15.5px;font-weight:700;color:#0f2942;letter-spacing:-0.02em;line-height:1.28;word-break:keep-all;">${escapeHtmlAttr(
-                  rawTitle
-                )}</span>
+          ${hasDistinctTitle
+          ? `<span style="font-size:15.5px;font-weight:700;color:#0f2942;letter-spacing:-0.02em;line-height:1.28;word-break:keep-all;">${escapeHtmlAttr(
+            rawTitle
+          )}</span>
                  <span style="font-size:13px;font-weight:500;color:#475569;letter-spacing:-0.015em;line-height:1.38;word-break:keep-all;">${escapeHtmlAttr(
-                   rawDesc
-                 )}</span>`
-              : `<span style="font-size:14.5px;font-weight:600;color:#1e293b;letter-spacing:-0.02em;line-height:1.38;word-break:keep-all;">${escapeHtmlAttr(
-                  rawDesc || rawTitle
-                )}</span>`
-          }
+            rawDesc
+          )}</span>`
+          : `<span style="font-size:14.5px;font-weight:600;color:#1e293b;letter-spacing:-0.02em;line-height:1.38;word-break:keep-all;">${escapeHtmlAttr(
+            rawDesc || rawTitle
+          )}</span>`
+        }
         </div>
       </div>`;
     })
@@ -4567,36 +4603,34 @@ function renderLiveIntroTocOverlay(overlayEl, narration) {
   overlayEl.innerHTML = `
     <div style="width:100%;height:100%;background:#f4f7fc;display:flex;flex-direction:column;justify-content:center;padding:28px 48px 28px 48px;position:relative;overflow:hidden;">
       <div style="position:absolute;top:0;left:0;right:0;height:5px;background:linear-gradient(90deg,${escapeHtmlAttr(
-        primaryColor
-      )} 0%,${escapeHtmlAttr(accentColor)} 100%);"></div>
+    primaryColor
+  )} 0%,${escapeHtmlAttr(accentColor)} 100%);"></div>
       <button type="button" id="btn-close-live-toc-preview" title="플레이어 미리보기에서 오프닝 슬라이드를 닫습니다" style="position:absolute;top:10px;right:12px;pointer-events:auto;background:rgba(15,41,66,0.08);border:1px solid rgba(15,41,66,0.16);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:600;color:#334155;cursor:pointer;z-index:5;">✕ 미리보기 닫기</button>
       <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:14px;border-bottom:1.5px solid #dce5f2;">
         <div style="display:flex;flex-direction:column;gap:4px;">
           <div style="font-size:14.5px;font-weight:800;color:${escapeHtmlAttr(primaryColor)};letter-spacing:0.02em;text-transform:uppercase;">Contents</div>
           <div style="font-size:24px;font-weight:800;color:#0f2942;letter-spacing:-0.03em;line-height:1.24;word-break:keep-all;">${escapeHtmlAttr(
-            toc.title
-          )}</div>
-          ${
-            cleanSubtitle
-              ? `<div style="font-size:13px;font-weight:500;color:#475569;letter-spacing:-0.01em;line-height:1.38;margin-top:2px;word-break:keep-all;">${escapeHtmlAttr(
-                  cleanSubtitle
-                )}</div>`
-              : ""
-          }
+    toc.title
+  )}</div>
+          ${cleanSubtitle
+      ? `<div style="font-size:13px;font-weight:500;color:#475569;letter-spacing:-0.01em;line-height:1.38;margin-top:2px;word-break:keep-all;">${escapeHtmlAttr(
+        cleanSubtitle
+      )}</div>`
+      : ""
+    }
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
-          ${
-            logoUrl
-              ? `<img src="${escapeHtmlAttr(
-                  logoUrl
-                )}" alt="Site Logo" style="height:22px;max-width:140px;object-fit:contain;" />`
-              : `<span style="font-size:13px;font-weight:800;color:${escapeHtmlAttr(primaryColor)};">${escapeHtmlAttr(
-                  siteName
-                )}</span>`
-          }
+          ${logoUrl
+      ? `<img src="${escapeHtmlAttr(
+        logoUrl
+      )}" alt="Site Logo" style="height:22px;max-width:140px;object-fit:contain;" />`
+      : `<span style="font-size:13px;font-weight:800;color:${escapeHtmlAttr(primaryColor)};">${escapeHtmlAttr(
+        siteName
+      )}</span>`
+    }
           <span style="font-size:10px;font-weight:700;color:#475569;background:#e2e8f0;padding:2px 8px;border-radius:999px;">${escapeHtmlAttr(
-            toc.badge || siteBrand.manualBadge || "그룹웨어 사용 매뉴얼"
-          )}</span>
+      toc.badge || siteBrand.manualBadge || "사용 매뉴얼"
+    )}</span>
         </div>
       </div>
       <div style="margin-top:18px;display:flex;flex-direction:column;gap:11px;overflow-y:auto;">
@@ -4647,14 +4681,14 @@ function renderSiteBrandBar(details, narration) {
     narration?.introToc?.siteBrand || {
       hostKey: details?.hostKey || "default_site",
       originUrl: details?.browsePlan?.url || "",
-      siteName: details?.siteName || "그룹웨어",
-      manualBadge: narration?.introToc?.badge || "그룹웨어 사용 매뉴얼",
+      siteName: details?.siteName || "웹 서비스",
+      manualBadge: narration?.introToc?.badge || "사용 매뉴얼",
       primaryColor: details?.primaryColor || "#0068FF",
       logoUrl: details?.logoUrl || "",
     };
 
-  const siteName = brand.siteName || "그룹웨어";
-  const manualBadge = brand.manualBadge || narration?.introToc?.badge || "그룹웨어 사용 매뉴얼";
+  const siteName = brand.siteName || "웹 서비스";
+  const manualBadge = brand.manualBadge || narration?.introToc?.badge || "사용 매뉴얼";
   const primaryColor = /^#[0-9a-fA-F]{6}$/.test(String(brand.primaryColor || "").trim())
     ? String(brand.primaryColor).trim().toUpperCase()
     : "#0068FF";
@@ -4693,22 +4727,21 @@ function renderSiteBrandBar(details, narration) {
     <div class="site-brand-summary-row">
       <div class="site-brand-summary-left">
         <span class="site-brand-color-swatch" id="brand-summary-swatch" style="background:${escapeHtmlAttr(
-          primaryColor
-        )};" title="테마 대표 색상 (${escapeHtmlAttr(primaryColor)})"></span>
-        ${
-          logoUrl
-            ? `<img src="${escapeHtmlAttr(
-                logoUrl
-              )}" alt="Site Logo" class="site-brand-logo-thumb" onerror="this.style.display='none'" />`
-            : ""
-        }
+    primaryColor
+  )};" title="테마 대표 색상 (${escapeHtmlAttr(primaryColor)})"></span>
+        ${logoUrl
+      ? `<img src="${escapeHtmlAttr(
+        logoUrl
+      )}" alt="Site Logo" class="site-brand-logo-thumb" onerror="this.style.display='none'" />`
+      : ""
+    }
         <span class="site-brand-name-pill" id="brand-summary-name">${escapeHtmlAttr(siteName)}</span>
         <span class="site-brand-badge-pill" id="brand-summary-badge">${escapeHtmlAttr(manualBadge)}</span>
         <span class="site-brand-domain-pill" title="동일 상위 도메인(${escapeHtmlAttr(
-          baseDomain
-        )})을 공유하는 모든 서브도메인(예: gw / gwdev)과 시나리오에 브랜드 로고·테마 색상이 자동 상속됩니다">🌐 ${escapeHtmlAttr(
-    hostKey
-  )}${baseDomain && baseDomain !== hostKey ? ` (상위도메인 ${escapeHtmlAttr(baseDomain)} 자동상속)` : ""}</span>
+      baseDomain
+    )})을 공유하는 모든 서브도메인(예: gw / gwdev)과 시나리오에 브랜드 로고·테마 색상이 자동 상속됩니다">🌐 ${escapeHtmlAttr(
+      hostKey
+    )}${baseDomain && baseDomain !== hostKey ? ` (상위도메인 ${escapeHtmlAttr(baseDomain)} 자동상속)` : ""}</span>
         <span class="site-brand-hex-pill" id="brand-summary-hex">${escapeHtmlAttr(primaryColor)}</span>
       </div>
       <div style="display:inline-flex;align-items:center;gap:6px;">
@@ -4722,23 +4755,23 @@ function renderSiteBrandBar(details, narration) {
         <div class="site-brand-field-group">
           <label class="site-brand-field-label" for="brand-site-name-input">기관/사이트명</label>
           <input type="text" id="brand-site-name-input" value="${escapeHtmlAttr(
-            siteName
-          )}" placeholder="예: 부천대학교, 유니슨 그룹" style="width:165px;padding:5px 8px;font-size:12px;font-weight:700;" />
+      siteName
+    )}" placeholder="예: 부천대학교, 유니슨 그룹" style="width:165px;padding:5px 8px;font-size:12px;font-weight:700;" />
         </div>
         <div class="site-brand-field-group">
           <label class="site-brand-field-label" for="brand-manual-badge-input">매뉴얼 배지</label>
           <input type="text" id="brand-manual-badge-input" value="${escapeHtmlAttr(
-            manualBadge
-          )}" placeholder="예: 그룹웨어 사용 매뉴얼" style="width:190px;padding:5px 8px;font-size:12px;" />
+      manualBadge
+    )}" placeholder="예: 그룹웨어 사용 매뉴얼" style="width:190px;padding:5px 8px;font-size:12px;" />
         </div>
         <div class="site-brand-field-group">
           <label class="site-brand-field-label" for="brand-primary-color-picker">테마 색상</label>
           <input type="color" id="brand-primary-color-picker" value="${escapeHtmlAttr(
-            primaryColor
-          )}" style="width:30px;height:28px;padding:1px;border-radius:4px;border:1px solid var(--stroke);cursor:pointer;background:var(--card);" />
+      primaryColor
+    )}" style="width:30px;height:28px;padding:1px;border-radius:4px;border:1px solid var(--stroke);cursor:pointer;background:var(--card);" />
           <input type="text" id="brand-primary-color-hex" value="${escapeHtmlAttr(
-            primaryColor
-          )}" maxlength="7" style="width:82px;padding:5px 7px;font-size:12px;font-family:var(--font-mono);text-transform:uppercase;" />
+      primaryColor
+    )}" maxlength="7" style="width:82px;padding:5px 7px;font-size:12px;font-family:var(--font-mono);text-transform:uppercase;" />
           <div class="site-brand-color-presets" title="자주 쓰는 기관 테마 색상 빠른 선택">
             ${presetsHtml}
           </div>
@@ -4746,8 +4779,8 @@ function renderSiteBrandBar(details, narration) {
       </div>
       <div class="site-brand-actions-row">
         <label class="narration-check-pill" title="체크 시 같은 기관 상위 도메인(${escapeHtmlAttr(
-          baseDomain
-        )})을 사용하는 모든 시나리오와 서브도메인(gw / gwdev 등)에 동일 브랜드 설정을 일괄 적용합니다">
+      baseDomain
+    )})을 사용하는 모든 시나리오와 서브도메인(gw / gwdev 등)에 동일 브랜드 설정을 일괄 적용합니다">
           <input type="checkbox" id="brand-propagate-domain-toggle" checked />
           <span>🔗 상위 도메인(${escapeHtmlAttr(baseDomain)})의 모든 시나리오·서브도메인에 공통 적용</span>
         </label>
@@ -4944,14 +4977,14 @@ function renderIntroTocEditor(details, narration) {
       (item, idx) => `
       <div class="intro-toc-item-row" data-toc-idx="${idx}">
         <span style="font-size:11.5px;font-weight:800;color:#0078ff;font-family:var(--font-mono);min-width:26px;text-align:center;">${String(
-          idx + 1
-        ).padStart(2, "0")}</span>
+        idx + 1
+      ).padStart(2, "0")}</span>
         <input type="text" class="toc-item-title-input" value="${escapeHtmlAttr(
-          item.title || ""
-        )}" placeholder="소제목 (예: 웹·전용 앱 접속 및 로그인)" style="width:200px;padding:5px 8px;font-size:12px;font-weight:700;" />
+        item.title || ""
+      )}" placeholder="소제목 (예: 웹·전용 앱 접속 및 로그인)" style="width:200px;padding:5px 8px;font-size:12px;font-weight:700;" />
         <input type="text" class="toc-item-desc-input" value="${escapeHtmlAttr(
-          item.description || ""
-        )}" placeholder="목차 개요 (예: 웹 접속 방법과 PC·모바일 전용 앱의 설치 및 로그인 방법을 소개합니다.)" style="flex:1;min-width:220px;padding:5px 10px;font-size:12px;" />
+        item.description || ""
+      )}" placeholder="목차 개요 (예: 웹 접속 방법과 PC·모바일 전용 앱의 설치 및 로그인 방법을 소개합니다.)" style="flex:1;min-width:220px;padding:5px 10px;font-size:12px;" />
         <button type="button" class="btn btn-sm btn-outline btn-delete-toc-item" title="목차 항목 삭제" style="padding:3px 7px;font-size:11px;color:var(--fail);">✕</button>
       </div>`
     )
@@ -4961,13 +4994,11 @@ function renderIntroTocEditor(details, narration) {
     <div class="intro-toc-editor-header">
       <div class="intro-toc-editor-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>📑 사이트 맞춤형 마스터 오프닝 목차(Contents) 슬라이드 편집</span>
-        ${
-          isBaked
-            ? `<span class="status-tag status-tag-rendered" style="font-size:10.5px;padding:2px 7px;">✅ 녹화본 앞단 영상 합성 완료 (${bakedSec}s${
-                brandName ? ` · ${escapeHtmlAttr(brandName)}` : ""
-              })</span>`
-            : `<span class="status-tag status-tag-raw" style="font-size:10.5px;padding:2px 7px;">💡 [🎬 슬라이드 영상에 반영] 클릭 시 녹화본 앞단에 즉시 합성</span>`
-        }
+        ${isBaked
+      ? `<span class="status-tag status-tag-rendered" style="font-size:10.5px;padding:2px 7px;">✅ 녹화본 앞단 영상 합성 완료 (${bakedSec}s${brandName ? ` · ${escapeHtmlAttr(brandName)}` : ""
+      })</span>`
+      : `<span class="status-tag status-tag-raw" style="font-size:10.5px;padding:2px 7px;">💡 [🎬 슬라이드 영상에 반영] 클릭 시 녹화본 앞단에 즉시 합성</span>`
+    }
       </div>
       <div style="display:inline-flex;align-items:center;gap:6px;">
         <button type="button" class="btn btn-sm btn-outline" id="btn-bake-intro-toc" title="수정한 목차 슬라이드와 오프닝 음성을 녹화본(recording.mp4) 앞단에 1~2초 만에 즉시 재합성합니다" style="padding:3px 9px;font-size:11px;border-color:var(--accent);color:var(--accent);font-weight:700;">🎬 슬라이드 영상에 반영</button>
@@ -4977,14 +5008,14 @@ function renderIntroTocEditor(details, narration) {
     </div>
     <div class="intro-toc-meta-row">
       <input type="text" id="toc-badge-input" value="${escapeHtmlAttr(
-        toc.badge
-      )}" placeholder="좌측 표지 타이틀 (예: 그룹웨어 사용 매뉴얼)" title="슬라이드 좌측 표지 타이틀" style="width:170px;padding:5px 8px;font-size:12px;" />
+      toc.badge
+    )}" placeholder="좌측 표지 타이틀 (예: 그룹웨어 사용 매뉴얼)" title="슬라이드 좌측 표지 타이틀" style="width:170px;padding:5px 8px;font-size:12px;" />
       <input type="text" id="toc-title-input" value="${escapeHtmlAttr(
-        toc.title
-      )}" placeholder="교육 제목 (예: 그룹웨어 접속 및 기본 화면 안내)" title="Contents 슬라이드 메인 제목" style="width:280px;padding:5px 8px;font-size:12px;font-weight:700;" />
+      toc.title
+    )}" placeholder="교육 제목 (예: 그룹웨어 접속 및 기본 화면 안내)" title="Contents 슬라이드 메인 제목" style="width:280px;padding:5px 8px;font-size:12px;font-weight:700;" />
       <input type="text" id="toc-summary-input" value="${escapeHtmlAttr(
-        toc.summary
-      )}" placeholder="1줄 부제 (예: 그룹웨어 접속 및 기본 화면을 안내합니다.)" title="슬라이드 제목 하단 1줄 부제 (구어체 대본 금지)" style="flex:1;min-width:220px;padding:5px 8px;font-size:12px;" />
+      toc.summary
+    )}" placeholder="1줄 부제 (예: 그룹웨어 접속 및 기본 화면을 안내합니다.)" title="슬라이드 제목 하단 1줄 부제 (구어체 대본 금지)" style="flex:1;min-width:220px;padding:5px 8px;font-size:12px;" />
     </div>
     <div class="intro-toc-items-list" id="intro-toc-items-list">
       ${itemsHtml}
@@ -5113,8 +5144,8 @@ function extractDynamicMergedChapters(details, narration) {
   const moments = Array.isArray(details?.moments?.moments)
     ? details.moments.moments
     : Array.isArray(details?.moments)
-    ? details.moments
-    : [];
+      ? details.moments
+      : [];
 
   const chapterStartCueIndices = [Math.min(2, cues.length - 1)];
 
@@ -5185,8 +5216,8 @@ function extractDynamicMergedChapters(details, narration) {
       rawTocTitle && !/^(?:단계|주요\s*단계|챕터)\s*\d*$/.test(rawTocTitle)
         ? rawTocTitle
         : rawTocDesc && rawTocDesc.length <= 42
-        ? rawTocDesc
-        : "";
+          ? rawTocDesc
+          : "";
 
     if (!fullTitle && startCue?.text) {
       const mTitle = String(startCue.text)
@@ -5238,6 +5269,18 @@ async function handleRebuildMergedScenario(mergedSlugs) {
   if (typeof releaseVideoFileLock === "function") {
     await releaseVideoFileLock();
   }
+  mergeDockDismissed = false;
+  lastDockActivityKind = "merge";
+  activeMergeProgressState = {
+    slug: targetSlug,
+    percent: 3,
+    stage: "원본 챕터 병합 재빌드 준비 중...",
+    status: "running",
+    startTime: Date.now(),
+    done: false,
+  };
+  startStudioInlineProgress("video-merge", "원본 챕터 병합 재빌드 준비 중...");
+  updateRenderUI(false);
   try {
     const res = await fetch("/api/video-edit/merge", {
       method: "POST",
@@ -5248,7 +5291,13 @@ async function handleRebuildMergedScenario(mergedSlugs) {
       }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "병합 시나리오 재빌드 실패");
+    if (!res.ok) {
+      if (data.stopped) {
+        stopStudioInlineProgress("video-merge", false);
+        return;
+      }
+      throw new Error(data.error || "병합 시나리오 재빌드 실패");
+    }
     delete scenarioDetailsCache[targetSlug];
     await fetchScenarios();
     await selectScenario(targetSlug);
@@ -5458,7 +5507,7 @@ function renderNarrationStudio(details, focusIndex = null) {
 
     const isBridgeCue = Boolean(
       cue._isAutoBridgeCue ||
-        (idx >= 2 && /사용법에\s*대해\s*알아보겠습니다\.?$/.test(String(cue.text || "").trim()))
+      (idx >= 2 && /사용법에\s*대해\s*알아보겠습니다\.?$/.test(String(cue.text || "").trim()))
     );
     const isOpeningCue = isMergedScenario
       ? Boolean(idx <= 1 || chapterStartMap.has(idx))
@@ -5485,14 +5534,13 @@ function renderNarrationStudio(details, focusIndex = null) {
 
     row.innerHTML = `
       <span style="font-size: 0.78em; font-weight: 700; color: var(--accent); min-width: 24px; font-family: var(--font-mono);">#${idx + 1}</span>
-      ${
-        isBridgeCue
-          ? `<span class="status-tag status-tag-rendered" title="다음 챕터 세부 목차 슬라이드로 전환하는 브릿지 안내 멘트" style="font-size: 0.7em; padding: 2px 6px;">🔗 전환</span>`
-          : isOpeningCue
+      ${isBridgeCue
+        ? `<span class="status-tag status-tag-rendered" title="다음 챕터 세부 목차 슬라이드로 전환하는 브릿지 안내 멘트" style="font-size: 0.7em; padding: 2px 6px;">🔗 전환</span>`
+        : isOpeningCue
           ? `<span class="status-tag status-tag-eye" title="영상 시작 시 어떤 매뉴얼인지 안내하는 오프닝 소개 구간" style="font-size: 0.7em; padding: 2px 6px;">🎬 오프닝</span>`
           : isSilentCueRow
-          ? `<span class="status-tag status-tag-eye" title="음성·자막 없이 지정 시간(초)에서 화면만 정지 연장하는 무음 홀드 구간" style="font-size: 0.7em; padding: 2px 6px;">⏸️ 무음 홀드</span>`
-          : ""
+            ? `<span class="status-tag status-tag-eye" title="음성·자막 없이 지정 시간(초)에서 화면만 정지 연장하는 무음 홀드 구간" style="font-size: 0.7em; padding: 2px 6px;">⏸️ 무음 홀드</span>`
+            : ""
       }
       <input type="number" step="0.1" min="0" class="cue-start-input" value="${anchorSec}" title="원본 녹화 영상 기준 동작 시점(초) — 변경 시 시간순으로 자동 정렬 및 전체 싱크가 재계산됩니다"
         style="width: 54px; padding: 5px 4px; border-radius: 4px; font-size: 0.8em; text-align: center; font-family: var(--font-mono); flex-shrink: 0;" />
@@ -5501,11 +5549,10 @@ function renderNarrationStudio(details, focusIndex = null) {
         style="flex: 1 1 0%; min-width: 0; width: 100%; padding: 6px 10px; border-radius: 4px; font-size: 0.88em;" />
       <span class="cue-sync-badge-wrap" style="flex-shrink: 0;">${buildCueSyncBadgeHtml(cue)}</span>
       <div class="cue-row-primary-actions">
-        ${
-          audioFileName
-            ? `<button type="button" class="btn btn-sm btn-outline btn-play-cue" title="합성된 음성 미리듣기">▶</button>`
-            : ""
-        }
+        ${audioFileName
+        ? `<button type="button" class="btn btn-sm btn-outline btn-play-cue" title="합성된 음성 미리듣기">▶</button>`
+        : ""
+      }
         <button type="button" class="btn btn-sm btn-outline btn-delete-cue" title="구간 삭제">✕</button>
       </div>
       <div class="cue-floating-toolbar" title="구간 홀드(늘리기/줄이기) 및 앞·뒤 행 추가">
@@ -5513,11 +5560,10 @@ function renderNarrationStudio(details, focusIndex = null) {
           <button type="button" class="btn-cue-stretch stretch-minus" data-stretch="-500" title="구간 0.5초 줄이기 (대본 음성 길이 이하로는 줄어들지 않음)">-0.5s</button>
           <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="500" title="구간 0.5초 늘리기 (화면 홀드 연장)">+0.5s</button>
           <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="1000" title="구간 1.0초 늘리기 (화면 홀드 연장)">+1.0s</button>
-          ${
-            extraHoldMs !== 0
-              ? `<button type="button" class="btn-cue-stretch stretch-reset" data-stretch="reset" title="수동 늘리기/줄이기 초기화 (0.0s)">초기화</button>`
-              : ""
-          }
+          ${extraHoldMs !== 0
+        ? `<button type="button" class="btn-cue-stretch stretch-reset" data-stretch="reset" title="수동 늘리기/줄이기 초기화 (0.0s)">초기화</button>`
+        : ""
+      }
         </div>
         <span class="cue-floating-sep"></span>
         <button type="button" class="btn-cue-float-action btn-insert-cue-before" title="이 구간 바로 위(이전 시점)에 새 대본 구간 끼워넣기">+위 추가</button>
@@ -5727,8 +5773,8 @@ function collectNarrationFromUI(options = {}) {
     const estDurMs = !text
       ? 100
       : textUnchanged && prevCue.audioDurationMs
-      ? prevCue.audioDurationMs
-      : Math.max(1800, text.length * 145);
+        ? prevCue.audioDurationMs
+        : Math.max(1800, text.length * 145);
     const isAutoBridgeCue = row.dataset.isAutoBridgeCue === "true" || Boolean(prevCue._isAutoBridgeCue);
     rawCues.push({
       videoStartMs,
@@ -5958,10 +6004,10 @@ function handleAddNarrationCue() {
   const playheadMs =
     videoPlayer && Number.isFinite(videoPlayer.currentTime) && videoPlayer.currentTime > 0.1
       ? Math.round(
-          currentVideoMode === "rendered"
-            ? compTimeMsToVideoTimeMs(videoPlayer.currentTime * 1000, scenarioDetailsCache[selectedScenario]?.editPlan)
-            : videoPlayer.currentTime * 1000
-        )
+        currentVideoMode === "rendered"
+          ? compTimeMsToVideoTimeMs(videoPlayer.currentTime * 1000, scenarioDetailsCache[selectedScenario]?.editPlan)
+          : videoPlayer.currentTime * 1000
+      )
       : null;
 
   let nextStartMs;
@@ -6113,32 +6159,32 @@ function renderRecorderLiveEvents(status) {
         ev.kind === "click" || ev.kind === "rightclick"
           ? "var(--run)"
           : ev.kind === "type" || ev.kind === "selectOption"
-          ? "var(--accent)"
-          : ev.kind === "dragAndDrop" || ev.kind === "upload"
-          ? "var(--warn)"
-          : ev.kind === "scroll"
-          ? "var(--neutral)"
-          : "var(--ok)";
+            ? "var(--accent)"
+            : ev.kind === "dragAndDrop" || ev.kind === "upload"
+              ? "var(--warn)"
+              : ev.kind === "scroll"
+                ? "var(--neutral)"
+                : "var(--ok)";
       const kindLabel =
         ev.kind === "click"
           ? "💧 클릭"
           : ev.kind === "rightclick"
-          ? "🖱️ 우클릭"
-          : ev.kind === "hover"
-          ? "👆 호버"
-          : ev.kind === "type"
-          ? "⌨️ 입력"
-          : ev.kind === "selectOption"
-          ? "📋 선택"
-          : ev.kind === "upload"
-          ? "📎 첨부"
-          : ev.kind === "dragAndDrop"
-          ? "✊ 드래그"
-          : ev.kind === "scroll"
-          ? "📜 스크롤"
-          : ev.kind === "closePopup"
-          ? "🪟 팝업 닫기"
-          : "🖱️ 동작";
+            ? "🖱️ 우클릭"
+            : ev.kind === "hover"
+              ? "👆 호버"
+              : ev.kind === "type"
+                ? "⌨️ 입력"
+                : ev.kind === "selectOption"
+                  ? "📋 선택"
+                  : ev.kind === "upload"
+                    ? "📎 첨부"
+                    : ev.kind === "dragAndDrop"
+                      ? "✊ 드래그"
+                      : ev.kind === "scroll"
+                        ? "📜 스크롤"
+                        : ev.kind === "closePopup"
+                          ? "🪟 팝업 닫기"
+                          : "🖱️ 동작";
       const safeLabel = escapeHtmlAttr(ev.label || "");
       const safeText = ev.text ? ` <strong style="color:var(--accent);">'${escapeHtmlAttr(ev.text)}'</strong>` : "";
       const safeSel = escapeHtmlAttr(ev.selector || "");
@@ -6296,7 +6342,7 @@ async function cancelLiveDemoRecorder() {
   }
   const modalOverlay = document.getElementById("recorder-modal-overlay");
   if (modalOverlay) modalOverlay.classList.add("hidden");
-  await fetch("/api/recorder/cancel", { method: "POST" }).catch(() => {});
+  await fetch("/api/recorder/cancel", { method: "POST" }).catch(() => { });
 }
 
 // 10. Action Manipulation & Rendering
@@ -6554,7 +6600,7 @@ function renderActionCards() {
     const isMissingSelector =
       act.type === "dragAndDrop"
         ? (!act.sourceSelector || act.sourceSelector.trim() === "") ||
-          (!act.targetSelector || act.targetSelector.trim() === "")
+        (!act.targetSelector || act.targetSelector.trim() === "")
         : act.type !== "wait" && act.type !== "navigate" && act.type !== "closePopup" && (!act.selector || act.selector.trim() === "");
     if (isMissingSelector) {
       card.classList.add("needs-selector");
@@ -6844,1472 +6890,1591 @@ function resolveOrAutoGenerateSlug() {
 async function handleSavePlan(silent = false) {
   const isSilent = typeof silent === "boolean" ? silent : false;
   syncCardsToPlan();
-      if (!currentPlan || !Array.isArray(currentPlan.actions) || currentPlan.actions.length === 0) {
-        if (!isSilent) alert("저장할 액션 플랜이 없습니다. 먼저 스포이드로 시범을 보이거나 액션을 추가해주세요.");
-        return false;
-      }
-      const slug = resolveOrAutoGenerateSlug();
-      if (!slug) {
-        if (!isSilent) alert("시나리오 식별자(Slug)를 입력해주세요.");
-        return false;
-      }
+  if (!currentPlan || !Array.isArray(currentPlan.actions) || currentPlan.actions.length === 0) {
+    if (!isSilent) alert("저장할 액션 플랜이 없습니다. 먼저 스포이드로 시범을 보이거나 액션을 추가해주세요.");
+    return false;
+  }
+  const slug = resolveOrAutoGenerateSlug();
+  if (!slug) {
+    if (!isSilent) alert("시나리오 식별자(Slug)를 입력해주세요.");
+    return false;
+  }
 
-      try {
-        const res = await fetch("/api/scenarios/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ slug, plan: currentPlan }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          if (btnSavePlan) {
-            const originalText = btnSavePlan.textContent;
-            btnSavePlan.textContent = "✅ 플랜 저장 완료!";
-            btnSavePlan.style.background = "var(--ok)";
-            btnSavePlan.style.color = "#fff";
-            setTimeout(() => {
-              btnSavePlan.textContent = originalText || "💾 플랜 저장";
-              btnSavePlan.style.background = "";
-              btnSavePlan.style.color = "";
-            }, 2000);
-          }
-          if (!isSilent) {
-            alert(`'${slug}' 브라우징 플랜이 성공적으로 저장되었습니다!`);
-          }
-          fetchScenarios();
-          return true;
-        }
-      } catch (err) {
-        if (!isSilent) alert("저장 실패: " + err.message);
-        return false;
+  try {
+    const res = await fetch("/api/scenarios/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, plan: currentPlan }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      if (btnSavePlan) {
+        const originalText = btnSavePlan.textContent;
+        btnSavePlan.textContent = "✅ 플랜 저장 완료!";
+        btnSavePlan.style.background = "var(--ok)";
+        btnSavePlan.style.color = "#fff";
+        setTimeout(() => {
+          btnSavePlan.textContent = originalText || "💾 플랜 저장";
+          btnSavePlan.style.background = "";
+          btnSavePlan.style.color = "";
+        }, 2000);
       }
-      return false;
+      if (!isSilent) {
+        alert(`'${slug}' 브라우징 플랜이 성공적으로 저장되었습니다!`);
+      }
+      fetchScenarios();
+      return true;
     }
+  } catch (err) {
+    if (!isSilent) alert("저장 실패: " + err.message);
+    return false;
+  }
+  return false;
+}
 
 // 12. Run Pipeline (Record & Edit)
 async function handleRunPipeline() {
-      syncCardsToPlan();
-      const slug = resolveOrAutoGenerateSlug();
-      if (!slug) {
-        alert("녹화할 시나리오를 선택하거나 액션을 추가해주세요.");
+  syncCardsToPlan();
+  const slug = resolveOrAutoGenerateSlug();
+  if (!slug) {
+    alert("녹화할 시나리오를 선택하거나 액션을 추가해주세요.");
+    return;
+  }
+
+  // 1. Fetch latest server browse-plan to ensure we don't overwrite with stale memory state
+  try {
+    const checkRes = await fetch(`/api/scenarios/${slug}`);
+    if (checkRes.ok) {
+      const details = await checkRes.json();
+      if (details && details.browsePlan && (!currentPlan || !currentPlan.actions || currentPlan.actions.length === 0)) {
+        currentPlan = details.browsePlan;
+        renderActionCards();
+      }
+    }
+  } catch (syncErr) {
+    console.warn("Could not sync server plan before run:", syncErr);
+  }
+
+  // 1.5. Validate if any non-wait action is missing a selector
+  if (currentPlan && currentPlan.actions) {
+    const missingActions = currentPlan.actions
+      .map((a, i) => ({ act: a, index: i + 1 }))
+      .filter(({ act }) => {
+        if (act.type === "wait" || act.type === "navigate") return false;
+        if (act.type === "dragAndDrop" || (act.sourceSelector && act.targetSelector)) {
+          return (!act.sourceSelector || act.sourceSelector.trim() === "") ||
+            (!act.targetSelector || act.targetSelector.trim() === "");
+        }
+        return !act.selector || act.selector.trim() === "";
+      });
+
+    if (missingActions.length > 0) {
+      const summaryList = missingActions
+        .slice(0, 3)
+        .map(({ index, act }) => `• #${index} [${act.description || act.type}]`)
+        .join("\n");
+      const moreText = missingActions.length > 3 ? ` 외 ${missingActions.length - 3}개` : "";
+
+      const proceed = await showAppConfirm(
+        `⚠️ 다음 ${missingActions.length}개 액션의 셀렉터가 비어 있습니다:\n\n${summaryList}${moreText}\n\n셀렉터가 비어있어도 화면 텍스트로 자동 추론을 시도하지만, 직접 지정하는 것이 가장 정확합니다.\n\n이대로 계속 녹화를 진행하시겠습니까?`
+      );
+
+      if (!proceed) {
+        // Scroll to the first missing card and focus its selector input
+        const firstMissingIndex = missingActions[0].index - 1;
+        const targetCard = actionsList.querySelector(`[data-index="${firstMissingIndex}"]`);
+        if (targetCard) {
+          targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+          const selInput = targetCard.querySelector('[data-field="selector"], [data-field="sourceSelector"]');
+          if (selInput) {
+            setTimeout(() => selInput.focus(), 300);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  // 2. Save only if currentPlan is valid
+  if (currentPlan && currentPlan.actions && currentPlan.actions.length > 0) {
+    await handleSavePlan(true);
+  }
+
+  switchTab("tab-terminal");
+  appendTerminalLog(`🚀 '${slug}' 원클릭 자동 녹화 파이프라인 요청 중...`, "system-line");
+
+  try {
+    const res = await fetch("/api/scenarios/record", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug,
+        headed: headedToggle.checked,
+        login: loginToggle.checked,
+      }),
+    });
+
+    const data = await res.json();
+    if (!data.success) {
+      throw new Error(data.error);
+    }
+    terminalStatusText.textContent = `실행 중 (${slug})`;
+  } catch (err) {
+    appendTerminalLog(`❌ 파이프라인 시작 실패: ${err.message}`, "log-error");
+  }
+}
+
+// 12-2. Run Video Render (Scenario-Isolated Background Remotion Render)
+async function handleRenderVideo(targetSlug = null) {
+  const slug = targetSlug || slugInput.value.trim() || currentSlug || selectedScenario;
+  if (!slug) {
+    alert("렌더링할 시나리오를 선택하거나 Slug를 입력해주세요.");
+    return;
+  }
+
+  // Pre-check scenario details
+  const details = scenarioDetailsCache[slug];
+  if (details && !details.hasVideo) {
+    alert(`'${slug}' 시나리오의 원본 녹화 비디오가 없습니다.\n먼저 [브라우저 녹화 실행] 또는 [즉시 재녹화]로 녹화를 완료해주세요.`);
+    return;
+  }
+
+  const fps = renderFpsSelect && renderFpsSelect.value === "60" ? 60 : 30;
+  renderDockDismissedTaskId = null;
+
+  try {
+    const res = await fetch("/api/render/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, fps }),
+    });
+
+    const data = await res.json();
+    if (!data.success) {
+      throw new Error(data.error || "렌더링 요청 실패");
+    }
+
+    if (data.task && (data.task.status === "running" || !activeRenderTask)) {
+      activeRenderTask = data.task;
+    }
+    if (Array.isArray(data.queue)) {
+      renderQueueList = data.queue;
+    }
+    updateRenderUI(true);
+  } catch (err) {
+    alert(`❌ 백그라운드 렌더링 시작 실패: ${err.message}`);
+  }
+}
+
+async function handleStopRender(slug = null) {
+  try {
+    const res = await fetch("/api/render/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(slug ? { slug } : {}),
+    });
+    const data = await res.json();
+    activeRenderTask = data.task || null;
+    renderQueueList = Array.isArray(data.queue) ? data.queue : [];
+    updateRenderUI(true);
+  } catch (err) {
+    console.error("Failed to stop background render:", err);
+  }
+}
+
+function updateRenderUI(forceRebuildCards = false) {
+  const isRunning =
+    activeRenderTask && (activeRenderTask.status === "running" || activeRenderTask.status === "queued");
+
+  if (btnPlayerRender) {
+    if (isRunning && selectedScenario && activeRenderTask.slug === selectedScenario) {
+      const pct = Number(activeRenderTask.progress || 0);
+      btnPlayerRender.textContent = `⏳ 렌더링 중 (${pct}%)`;
+      btnPlayerRender.disabled = true;
+    } else if (
+      selectedScenario &&
+      Array.isArray(renderQueueList) &&
+      renderQueueList.some((q) => q && q.slug === selectedScenario)
+    ) {
+      btnPlayerRender.textContent = "🕒 렌더링 대기열 등록됨";
+      btnPlayerRender.disabled = true;
+    } else if (isRunning) {
+      btnPlayerRender.textContent = "🎞️ MP4 렌더링 (대기열)";
+      btnPlayerRender.disabled = false;
+    } else {
+      btnPlayerRender.textContent = "🎞️ MP4 렌더링";
+      btnPlayerRender.disabled = false;
+    }
+  }
+
+  if (forceRebuildCards) {
+    renderScenarioList();
+  } else if (isRunning && activeRenderTask.slug) {
+    const cardBadge = document.querySelector(
+      `.status-tag[data-render-badge="${CSS.escape(activeRenderTask.slug)}"]`
+    );
+    if (cardBadge) {
+      cardBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}%`;
+    }
+  }
+
+  const playerLiveBadge = document.getElementById("player-live-render-badge");
+  if (playerLiveBadge && isRunning && activeRenderTask.slug === selectedScenario) {
+    playerLiveBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}% (${activeRenderTask.fps || 30
+      }fps)`;
+  }
+
+  if (!backgroundRenderDock) return;
+
+  if (isRunning) {
+    lastDockActivityKind = "render";
+    backgroundRenderDock.classList.remove("hidden", "dock-completed", "dock-failed");
+    const pct = Math.min(100, Math.max(0, Number(activeRenderTask.progress || 0)));
+    if (renderDockTitle) renderDockTitle.textContent = "백그라운드 렌더링 진행 중";
+    if (renderDockSlug) renderDockSlug.textContent = activeRenderTask.slug || "-";
+    if (renderDockFps) renderDockFps.textContent = `${activeRenderTask.fps || 30}fps`;
+    if (renderDockQueue) {
+      const qLen = Array.isArray(renderQueueList) ? renderQueueList.length : 0;
+      renderDockQueue.textContent = `대기 ${qLen}`;
+      renderDockQueue.classList.toggle("hidden", qLen === 0);
+    }
+    if (renderDockProgressFill) {
+      renderDockProgressFill.style.width = `${pct}%`;
+    }
+    if (renderDockDetail) {
+      const framesText =
+        activeRenderTask.totalFrames > 0
+          ? `${activeRenderTask.renderedFrames || 0}/${activeRenderTask.totalFrames}f`
+          : "번들 준비 중";
+      renderDockDetail.textContent = `${pct}% (${framesText}) · 다른 시나리오 녹화/편집 가능`;
+    }
+    if (btnStopRenderDock) {
+      btnStopRenderDock.classList.remove("hidden");
+      btnStopRenderDock.disabled = false;
+    }
+    if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
+    if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
+    if (btnCloseRenderDock) btnCloseRenderDock.classList.add("hidden");
+    return;
+  }
+
+  if (activeMergeProgressState && activeMergeProgressState.status === "running") {
+    lastDockActivityKind = "merge";
+    backgroundRenderDock.classList.remove("hidden", "dock-completed", "dock-failed");
+    const pct = Math.min(100, Math.max(0, Number(activeMergeProgressState.percent || 0)));
+    if (renderDockTitle) renderDockTitle.textContent = "🔗 영상 합치기 진행 중";
+    if (renderDockSlug) renderDockSlug.textContent = activeMergeProgressState.slug || "merged";
+    if (renderDockFps) renderDockFps.textContent = "병합";
+    if (renderDockQueue) renderDockQueue.classList.add("hidden");
+    if (renderDockProgressFill) {
+      renderDockProgressFill.style.width = `${pct}%`;
+    }
+    if (renderDockDetail) {
+      renderDockDetail.textContent = `${pct}% · ${activeMergeProgressState.stage || "병합 처리 중..."}`;
+    }
+    if (btnStopRenderDock) {
+      btnStopRenderDock.classList.remove("hidden");
+      btnStopRenderDock.disabled = false;
+    }
+    if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
+    if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
+    if (btnCloseRenderDock) btnCloseRenderDock.classList.add("hidden");
+    return;
+  }
+
+  if (
+    lastDockActivityKind === "merge" &&
+    activeMergeProgressState &&
+    activeMergeProgressState.done &&
+    !mergeDockDismissed
+  ) {
+    const mState = activeMergeProgressState;
+    backgroundRenderDock.classList.remove("hidden");
+    if (renderDockSlug) renderDockSlug.textContent = mState.slug || "merged";
+    if (renderDockFps) renderDockFps.textContent = "병합";
+    if (renderDockQueue) renderDockQueue.classList.add("hidden");
+    if (btnStopRenderDock) btnStopRenderDock.classList.add("hidden");
+    if (btnCloseRenderDock) btnCloseRenderDock.classList.remove("hidden");
+
+    if (mState.status === "completed") {
+      backgroundRenderDock.classList.add("dock-completed");
+      backgroundRenderDock.classList.remove("dock-failed");
+      if (renderDockTitle) renderDockTitle.textContent = "✅ 영상 합치기 완료";
+      if (renderDockProgressFill) renderDockProgressFill.style.width = "100%";
+      const elapsedSec =
+        mState.endTime && mState.startTime
+          ? ((mState.endTime - mState.startTime) / 1000).toFixed(1)
+          : null;
+      if (renderDockDetail) {
+        renderDockDetail.textContent = elapsedSec
+          ? `'${mState.slug}' 합치기 완료 (${elapsedSec}초 소요)`
+          : `'${mState.slug}' 합치기 완료`;
+      }
+      if (btnOpenRenderedDock) {
+        btnOpenRenderedDock.classList.remove("hidden");
+        btnOpenRenderedDock.dataset.slug = mState.slug;
+      }
+      if (btnDownloadRenderDock) {
+        btnDownloadRenderDock.classList.remove("hidden");
+        btnDownloadRenderDock.href = `/api/download/${mState.slug}`;
+        btnDownloadRenderDock.download = `${mState.slug}-final.mp4`;
+      }
+    } else {
+      backgroundRenderDock.classList.add("dock-failed");
+      backgroundRenderDock.classList.remove("dock-completed");
+      if (renderDockTitle) {
+        renderDockTitle.textContent =
+          mState.status === "stopped" ? "⏹️ 영상 합치기 중지됨" : "❌ 영상 합치기 실패";
+      }
+      if (renderDockDetail) {
+        renderDockDetail.textContent =
+          mState.stage ||
+          (mState.status === "stopped"
+            ? `'${mState.slug}' 병합이 중지되었습니다.`
+            : `'${mState.slug}' 병합 중 오류가 발생했습니다.`);
+      }
+      if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
+      if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
+    }
+    return;
+  }
+
+  if (lastCompletedRenderTask && renderDockDismissedTaskId !== lastCompletedRenderTask.id) {
+    const doneTask = lastCompletedRenderTask;
+    backgroundRenderDock.classList.remove("hidden");
+    if (renderDockSlug) renderDockSlug.textContent = doneTask.slug || "-";
+    if (renderDockFps) renderDockFps.textContent = `${doneTask.fps || 30}fps`;
+    if (renderDockQueue) renderDockQueue.classList.add("hidden");
+    if (btnStopRenderDock) btnStopRenderDock.classList.add("hidden");
+    if (btnCloseRenderDock) btnCloseRenderDock.classList.remove("hidden");
+
+    if (doneTask.status === "completed") {
+      backgroundRenderDock.classList.add("dock-completed");
+      backgroundRenderDock.classList.remove("dock-failed");
+      if (renderDockTitle) renderDockTitle.textContent = "✅ 최종 MP4 렌더링 완료";
+      if (renderDockProgressFill) renderDockProgressFill.style.width = "100%";
+      const elapsedSec =
+        doneTask.endTime && doneTask.startTime
+          ? ((doneTask.endTime - doneTask.startTime) / 1000).toFixed(1)
+          : null;
+      if (renderDockDetail) {
+        renderDockDetail.textContent = elapsedSec
+          ? `'${doneTask.slug}' 합성 완료 (${elapsedSec}초 소요)`
+          : `'${doneTask.slug}' 합성 완료`;
+      }
+      if (btnOpenRenderedDock) {
+        btnOpenRenderedDock.classList.remove("hidden");
+        btnOpenRenderedDock.dataset.slug = doneTask.slug;
+      }
+      if (btnDownloadRenderDock) {
+        btnDownloadRenderDock.classList.remove("hidden");
+        btnDownloadRenderDock.href = `/api/download/${doneTask.slug}`;
+        btnDownloadRenderDock.download = `${doneTask.slug}-final.mp4`;
+      }
+    } else {
+      backgroundRenderDock.classList.add("dock-failed");
+      backgroundRenderDock.classList.remove("dock-completed");
+      if (renderDockTitle) {
+        renderDockTitle.textContent =
+          doneTask.status === "stopped" ? "⏹️ 백그라운드 렌더링 취소됨" : "❌ 백그라운드 렌더링 실패";
+      }
+      if (renderDockDetail) {
+        renderDockDetail.textContent =
+          doneTask.status === "stopped"
+            ? `'${doneTask.slug}' 렌더링이 취소되었습니다.`
+            : `'${doneTask.slug}' 렌더링 중 오류가 발생했습니다.`;
+      }
+      if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
+      if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
+    }
+    return;
+  }
+
+  backgroundRenderDock.classList.add("hidden");
+}
+
+// 13. SSE for Terminal Logs & Isolated Background Render Events
+function initSSE() {
+  if (sseSource) sseSource.close();
+  sseSource = new EventSource("/api/record/stream");
+
+  sseSource.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === "studio-job-progress") {
+        if (data.jobType === "video-merge") {
+          const isDone = Boolean(data.done);
+          const mergeStatus =
+            data.status || (isDone ? (data.error ? "failed" : "completed") : "running");
+          mergeDockDismissed = false;
+          lastDockActivityKind = "merge";
+          activeMergeProgressState = {
+            slug: data.slug || activeMergeProgressState?.slug || "merged-demo",
+            percent: Number(data.percent ?? 0),
+            stage: data.stage || "",
+            status: mergeStatus,
+            startTime: data.startTime || activeMergeProgressState?.startTime || Date.now(),
+            endTime: data.endTime || (isDone ? Date.now() : undefined),
+            done: isDone,
+          };
+          updateStudioInlineProgress("video-merge", data.percent, data.stage, isDone);
+          updateRenderUI(isDone);
+          return;
+        }
+        if (!selectedScenario || !data.slug || data.slug === selectedScenario) {
+          updateStudioInlineProgress(data.jobType, data.percent, data.stage, Boolean(data.done));
+        }
+        return;
+      }
+      if (data.type === "render-snapshot") {
+        activeRenderTask = data.task || null;
+        renderQueueList = Array.isArray(data.queue) ? data.queue : [];
+        updateRenderUI(true);
+        return;
+      }
+      if (data.type === "render-progress" || data.type === "render-log") {
+        if (data.task) {
+          activeRenderTask = data.task;
+        } else if (activeRenderTask && (!data.slug || activeRenderTask.slug === data.slug)) {
+          if (typeof data.percent === "number") activeRenderTask.progress = data.percent;
+          if (typeof data.renderedFrames === "number") activeRenderTask.renderedFrames = data.renderedFrames;
+          if (typeof data.totalFrames === "number") activeRenderTask.totalFrames = data.totalFrames;
+        }
+        if (Array.isArray(data.queue)) {
+          renderQueueList = data.queue;
+        }
+        updateRenderUI(false);
+        return;
+      }
+      if (data.type === "render-status") {
+        const rTask = data.task;
+        renderQueueList = Array.isArray(data.queue) ? data.queue : [];
+        if (rTask && (rTask.status === "running" || rTask.status === "queued")) {
+          activeRenderTask = rTask;
+          updateRenderUI(true);
+        } else if (rTask) {
+          lastCompletedRenderTask = rTask;
+          if (activeRenderTask && activeRenderTask.id === rTask.id) {
+            activeRenderTask = null;
+          }
+          if (rTask.status === "completed") {
+            delete scenarioDetailsCache[rTask.slug];
+            fetchScenarios();
+            fetchStatus();
+            // If the user is currently viewing this exact scenario in Studio and not playing raw video, refresh its rendered badge & download button without switching tabs
+            if (selectedScenario === rTask.slug) {
+              const isUserPlaying = videoPlayer && !videoPlayer.paused;
+              if (!isUserPlaying) {
+                selectScenario(rTask.slug, "rendered");
+              } else {
+                fetch(`/api/render/info/${rTask.slug}`)
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((rInfo) => {
+                    if (rInfo && rInfo.exists && btnDownloadVideo) {
+                      btnDownloadVideo.classList.remove("hidden");
+                      btnDownloadVideo.href = rInfo.downloadUrl;
+                      btnDownloadVideo.download = `${rTask.slug}-final.mp4`;
+                      const sizeMb = ((rInfo.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1);
+                      btnDownloadVideo.innerHTML = `💾 다운로드 <small>(${sizeMb}MB)</small>`;
+                    }
+                  })
+                  .catch(() => { });
+              }
+            }
+          }
+          updateRenderUI(true);
+        }
         return;
       }
 
-      // 1. Fetch latest server browse-plan to ensure we don't overwrite with stale memory state
-      try {
-        const checkRes = await fetch(`/api/scenarios/${slug}`);
-        if (checkRes.ok) {
-          const details = await checkRes.json();
-          if (details && details.browsePlan && (!currentPlan || !currentPlan.actions || currentPlan.actions.length === 0)) {
-            currentPlan = details.browsePlan;
-            renderActionCards();
-          }
+      if (data.type === "log") {
+        let lineClass = "";
+        if (data.line.includes("[ERR]") || data.line.includes("오류") || data.line.includes("FAIL")) {
+          lineClass = "log-error";
+        } else if (data.line.includes("완료") || data.line.includes("SUCCESS")) {
+          lineClass = "log-success";
+        } else if (data.line.includes("[Sync]") || data.line.includes("보정")) {
+          lineClass = "log-sync";
+        } else if (data.line.includes("] click:") || data.line.includes("] type:")) {
+          lineClass = "log-step";
         }
-      } catch (syncErr) {
-        console.warn("Could not sync server plan before run:", syncErr);
-      }
+        appendTerminalLog(data.line, lineClass);
 
-      // 1.5. Validate if any non-wait action is missing a selector
-      if (currentPlan && currentPlan.actions) {
-        const missingActions = currentPlan.actions
-          .map((a, i) => ({ act: a, index: i + 1 }))
-          .filter(({ act }) => {
-            if (act.type === "wait" || act.type === "navigate") return false;
-            if (act.type === "dragAndDrop" || (act.sourceSelector && act.targetSelector)) {
-              return (!act.sourceSelector || act.sourceSelector.trim() === "") ||
-                     (!act.targetSelector || act.targetSelector.trim() === "");
-            }
-            return !act.selector || act.selector.trim() === "";
-          });
-
-        if (missingActions.length > 0) {
-          const summaryList = missingActions
-            .slice(0, 3)
-            .map(({ index, act }) => `• #${index} [${act.description || act.type}]`)
-            .join("\n");
-          const moreText = missingActions.length > 3 ? ` 외 ${missingActions.length - 3}개` : "";
-
-          const proceed = await showAppConfirm(
-            `⚠️ 다음 ${missingActions.length}개 액션의 셀렉터가 비어 있습니다:\n\n${summaryList}${moreText}\n\n셀렉터가 비어있어도 화면 텍스트로 자동 추론을 시도하지만, 직접 지정하는 것이 가장 정확합니다.\n\n이대로 계속 녹화를 진행하시겠습니까?`
-          );
-
-          if (!proceed) {
-            // Scroll to the first missing card and focus its selector input
-            const firstMissingIndex = missingActions[0].index - 1;
-            const targetCard = actionsList.querySelector(`[data-index="${firstMissingIndex}"]`);
-            if (targetCard) {
-              targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
-              const selInput = targetCard.querySelector('[data-field="selector"], [data-field="sourceSelector"]');
-              if (selInput) {
-                setTimeout(() => selInput.focus(), 300);
+        if (data.line.includes("[Enter] 키를 눌러주세요") || data.line.includes("로그인을 완료해 주세요")) {
+          if (terminalLoginBanner) terminalLoginBanner.style.display = "flex";
+        }
+      } else if (data.type === "snapshot") {
+        if (data.task && data.task.logs) {
+          data.task.logs.forEach((l) => {
+            appendTerminalLog(l);
+            if (l.includes("[Enter] 키를 눌러주세요") || l.includes("로그인을 완료해 주세요")) {
+              if (data.task.status === "running" && terminalLoginBanner) {
+                terminalLoginBanner.style.display = "flex";
               }
             }
-            return;
+          });
+          if (data.task.status === "running") {
+            terminalStatusText.textContent = `실행 중 (${data.task.slug})`;
           }
+        }
+      } else if (data.type === "status") {
+        if (data.task.status === "completed") {
+          terminalStatusText.textContent = "녹화 완료";
+          if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
+          if (data.task.slug) {
+            delete scenarioDetailsCache[data.task.slug];
+          }
+          fetchScenarios();
+          fetchStatus();
+          setTimeout(() => {
+            if (data.task.slug) {
+              delete scenarioDetailsCache[data.task.slug];
+            }
+            selectScenario(data.task.slug, "raw");
+            switchTab("tab-scenarios");
+          }, 1500);
+        } else if (data.task.status === "failed") {
+          terminalStatusText.textContent = "녹화 실패";
+          if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
+        } else if (data.task.status === "stopped") {
+          terminalStatusText.textContent = "작업 중단됨";
+          if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
+        }
+      }
+    } catch (e) {
+      console.error("SSE parse error:", e);
+    }
+  };
+}
+
+async function sendTerminalInput(input = "\n") {
+  try {
+    // Also signal interactive login orchestrator
+    fetch("/api/auth/complete", { method: "POST" }).catch(() => { });
+
+    const res = await fetch("/api/record/input", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input }),
+    });
+    const data = await res.json();
+    if (!data.success) {
+      appendTerminalLog(`⚠️ ${data.error || "입력 전송 실패"}`, "log-error");
+    } else {
+      if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
+    }
+  } catch (err) {
+    appendTerminalLog(`⚠️ 서버 통신 오류: ${err.message}`, "log-error");
+  }
+}
+
+function appendTerminalLog(text, className = "") {
+  const line = document.createElement("div");
+  line.className = `terminal-line ${className}`;
+  line.textContent = text;
+  terminalOutput.appendChild(line);
+  terminalOutput.scrollTop = terminalOutput.scrollHeight;
+}
+
+// 14. Event Bindings
+function bindEvents() {
+  if (btnValidateProject) btnValidateProject.addEventListener("click", handleSaveConfig);
+  if (btnSavePlan) btnSavePlan.addEventListener("click", () => handleSavePlan(false));
+  if (btnRunPipeline) btnRunPipeline.addEventListener("click", handleRunPipeline);
+  if (btnPlayerRender) {
+    btnPlayerRender.addEventListener("click", () => handleRenderVideo(selectedScenario));
+  }
+  if (btnStopRenderDock) {
+    btnStopRenderDock.addEventListener("click", () => {
+      if (
+        (!activeRenderTask || activeRenderTask.status !== "running") &&
+        activeMergeProgressState?.status === "running"
+      ) {
+        handleStopVideoMerge();
+        return;
+      }
+      handleStopRender();
+    });
+  }
+  if (btnCloseRenderDock) {
+    btnCloseRenderDock.addEventListener("click", () => {
+      if (lastCompletedRenderTask) {
+        renderDockDismissedTaskId = lastCompletedRenderTask.id;
+      }
+      mergeDockDismissed = true;
+      if (backgroundRenderDock) backgroundRenderDock.classList.add("hidden");
+    });
+  }
+  if (btnOpenRenderedDock) {
+    btnOpenRenderedDock.addEventListener("click", () => {
+      const targetSlug =
+        btnOpenRenderedDock.dataset.slug ||
+        (lastDockActivityKind === "merge" ? activeMergeProgressState?.slug : lastCompletedRenderTask?.slug);
+      if (targetSlug) {
+        switchTab("tab-scenarios");
+        selectScenario(targetSlug, "rendered");
+      }
+    });
+  }
+  if (btnModeRaw) {
+    btnModeRaw.addEventListener("click", () => setVideoMode("raw"));
+  }
+  if (btnModeRendered) {
+    btnModeRendered.addEventListener("click", () => setVideoMode("rendered"));
+  }
+
+  // Way A: Live Eyedropper & Action Demonstration Recorder Bindings
+  const btnLiveDemoRecorder = document.getElementById("btn-live-demo-recorder");
+  const btnConfirmRecorderDone = document.getElementById("btn-confirm-recorder-done");
+  const btnUndoRecorderLast = document.getElementById("btn-undo-recorder-last");
+  const btnCancelRecorderModal = document.getElementById("btn-cancel-recorder-modal");
+  const btnCloseRecorderModal = document.getElementById("btn-close-recorder-modal");
+
+  if (btnLiveDemoRecorder) {
+    btnLiveDemoRecorder.addEventListener("click", () => {
+      startLiveDemoRecorder();
+    });
+  }
+  if (btnUndoRecorderLast) {
+    btnUndoRecorderLast.addEventListener("click", async () => {
+      btnUndoRecorderLast.disabled = true;
+      try {
+        const res = await fetch("/api/recorder/undo", { method: "POST" });
+        const data = await res.json();
+        if (res.ok && data.status) {
+          renderRecorderLiveEvents(data.status);
+        }
+      } catch (err) {
+        console.warn("Undo recorder event failed:", err);
+      } finally {
+        btnUndoRecorderLast.disabled = false;
+      }
+    });
+  }
+  if (btnConfirmRecorderDone) {
+    btnConfirmRecorderDone.addEventListener("click", () => {
+      finishLiveDemoRecorder();
+    });
+  }
+  if (btnCancelRecorderModal) {
+    btnCancelRecorderModal.addEventListener("click", () => {
+      cancelLiveDemoRecorder();
+    });
+  }
+  if (btnCloseRecorderModal) {
+    btnCloseRecorderModal.addEventListener("click", () => {
+      cancelLiveDemoRecorder();
+    });
+  }
+
+  const pillAiEl = document.getElementById("pill-ai");
+  if (pillAiEl) {
+    pillAiEl.addEventListener("click", () => {
+      openAiUsageModal();
+    });
+  }
+
+  document.querySelectorAll(".ai-mode-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetMode = btn.getAttribute("data-ai-mode");
+      if (targetMode === "api" || targetMode === "cli") {
+        switchAiExecutionModeQuick(targetMode);
+      }
+    });
+  });
+
+  if (pillGw) {
+    pillGw.addEventListener("click", () => {
+      switchTab("tab-generator");
+      const details = targetBaseUrlInput.closest("details");
+      if (details) details.open = true;
+      targetBaseUrlInput.focus();
+      targetBaseUrlInput.select();
+    });
+  }
+
+  const pillAuth = document.getElementById("pill-auth");
+  const loginModalOverlay = document.getElementById("login-modal-overlay");
+  const btnCloseLoginModal = document.getElementById("btn-close-login-modal");
+  const btnCancelLoginModal = document.getElementById("btn-cancel-login-modal");
+  const btnConfirmLoginDone = document.getElementById("btn-confirm-login-done");
+  const loginModalStatusText = document.getElementById("login-modal-status-text");
+
+  const closeLoginModal = () => {
+    if (loginModalOverlay) loginModalOverlay.classList.add("hidden");
+  };
+
+  if (btnCloseLoginModal) {
+    btnCloseLoginModal.addEventListener("click", () => {
+      fetch("/api/auth/complete", { method: "POST" }).catch(() => { });
+      closeLoginModal();
+    });
+  }
+
+  if (btnCancelLoginModal) {
+    btnCancelLoginModal.addEventListener("click", () => {
+      fetch("/api/auth/complete", { method: "POST" }).catch(() => { });
+      closeLoginModal();
+    });
+  }
+
+  if (btnConfirmLoginDone) {
+    btnConfirmLoginDone.addEventListener("click", async () => {
+      if (loginModalStatusText) {
+        loginModalStatusText.textContent = "⏳ 세션 저장 및 브라우저 창 닫는 중...";
+      }
+      btnConfirmLoginDone.disabled = true;
+      try {
+        await fetch("/api/auth/complete", { method: "POST" });
+      } catch (e) {
+        console.error("로그인 완료 신호 전송 실패:", e);
+      } finally {
+        setTimeout(() => {
+          btnConfirmLoginDone.disabled = false;
+        }, 1000);
+      }
+    });
+  }
+
+  if (pillAuth) {
+    pillAuth.addEventListener("click", async () => {
+      let url = targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "";
+      if (url && !/^https?:\/\//i.test(url)) {
+        url = "http://" + url;
+        targetBaseUrlInput.value = url;
+      }
+
+      const authLabel = document.getElementById("pill-auth-label");
+      if (authLabel) authLabel.textContent = "로그인 창 여는 중...";
+
+      // Open interactive login modal
+      if (loginModalOverlay) {
+        loginModalOverlay.classList.remove("hidden");
+        if (loginModalStatusText) {
+          loginModalStatusText.textContent = `브라우저 창(${url || '설정 URL'})에서 로그인 대기 중... 완료 후 버튼을 눌러주세요`;
         }
       }
 
-      // 2. Save only if currentPlan is valid
-      if (currentPlan && currentPlan.actions && currentPlan.actions.length > 0) {
-        await handleSavePlan(true);
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: url || undefined }),
+        });
+        const result = await res.json();
+        closeLoginModal();
+
+        if (result.success) {
+          alert("🎉 로그인 세션이 성공적으로 저장되었습니다!");
+        } else {
+          alert(result.message || "로그인이 완료되지 않았습니다.");
+        }
+      } catch (e) {
+        closeLoginModal();
+        alert("로그인 요청 실패: " + e.message);
+      } finally {
+        fetchStatus();
       }
+    });
+  }
 
+  if (btnAddAction) {
+    btnAddAction.addEventListener("click", () => {
+      const targetIdx = currentPlan && currentPlan.actions ? currentPlan.actions.length : 0;
+      insertActionAt(targetIdx);
+    });
+  }
+
+  const btnClearPlan = document.getElementById("btn-clear-plan");
+  if (btnClearPlan) {
+    btnClearPlan.addEventListener("click", () => {
+      currentPlan = {
+        url: targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "",
+        viewport: { width: 1920, height: 1080 },
+        requiresLogin: true,
+        actions: [],
+      };
+      currentSlug = "";
+      if (slugInput) slugInput.value = "";
+      if (editorScenarioSelect) editorScenarioSelect.value = "";
+      if (planSlugBadge) planSlugBadge.textContent = "시나리오 미선택";
+      if (explanationText) {
+        explanationText.textContent =
+          "상단 [💧 브라우저 띄워서 시범 보이기]로 동작을 시연하거나, 드롭다운에서 기존 시나리오를 선택하면 단계별 액션 카드가 표시됩니다.";
+      }
+      renderActionCards();
+    });
+  }
+
+  if (btnClearTerminal) {
+    btnClearTerminal.addEventListener("click", () => {
+      if (terminalOutput) terminalOutput.innerHTML = "";
+    });
+  }
+
+  if (btnStopTask) {
+    btnStopTask.addEventListener("click", async () => {
+      btnStopTask.disabled = true;
+      btnStopTask.textContent = "중단 중...";
+      try {
+        await fetch("/api/scenarios/stop", { method: "POST" });
+        appendTerminalLog("⏹️ 작업 중단 요청이 전송되었습니다.", "system-line");
+      } finally {
+        setTimeout(() => {
+          btnStopTask.disabled = false;
+          btnStopTask.textContent = "⏹️ 작업 중단";
+        }, 1000);
+      }
+    });
+  }
+
+  if (btnReRecord) {
+    btnReRecord.addEventListener("click", () => {
+      if (!selectedScenario) return;
+      loadScenarioIntoEditor(selectedScenario, true);
+    });
+  }
+
+  if (btnDirectRerecord) {
+    btnDirectRerecord.addEventListener("click", async () => {
+      if (!selectedScenario) {
+        alert("먼저 재녹화할 시나리오를 선택해주세요.");
+        return;
+      }
+      const slug = selectedScenario;
       switchTab("tab-terminal");
-      appendTerminalLog(`🚀 '${slug}' 원클릭 자동 녹화 파이프라인 요청 중...`, "system-line");
-
+      appendTerminalLog(`🚀 '${slug}' 시나리오 즉시 재녹화 파이프라인 요청 중...`, "system-line");
       try {
         const res = await fetch("/api/scenarios/record", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             slug,
-            headed: headedToggle.checked,
-            login: loginToggle.checked,
+            headed: headedToggle ? headedToggle.checked : true,
+            login: loginToggle ? loginToggle.checked : false,
           }),
         });
-
         const data = await res.json();
-        if (!data.success) {
-          throw new Error(data.error);
-        }
-        terminalStatusText.textContent = `실행 중 (${slug})`;
+        if (!data.success) throw new Error(data.error);
+        if (terminalStatusText) terminalStatusText.textContent = `실행 중 (${slug})`;
       } catch (err) {
-        appendTerminalLog(`❌ 파이프라인 시작 실패: ${err.message}`, "log-error");
+        appendTerminalLog(`❌ 재녹화 시작 실패: ${err.message}`, "log-error");
       }
-    }
+    });
+  }
 
-// 12-2. Run Video Render (Scenario-Isolated Background Remotion Render)
-async function handleRenderVideo(targetSlug = null) {
-      const slug = targetSlug || slugInput.value.trim() || currentSlug || selectedScenario;
-      if (!slug) {
-        alert("렌더링할 시나리오를 선택하거나 Slug를 입력해주세요.");
-        return;
+  if (editorScenarioSelect) {
+    editorScenarioSelect.addEventListener("change", (e) => {
+      const slug = e.target.value;
+      if (slug) {
+        loadScenarioIntoEditor(slug, false);
       }
+    });
+  }
 
-      // Pre-check scenario details
-      const details = scenarioDetailsCache[slug];
-      if (details && !details.hasVideo) {
-        alert(`'${slug}' 시나리오의 원본 녹화 비디오가 없습니다.\n먼저 [브라우저 녹화 실행] 또는 [즉시 재녹화]로 녹화를 완료해주세요.`);
-        return;
-      }
+  if (btnToggleCompactWaits) {
+    btnToggleCompactWaits.addEventListener("click", () => {
+      compactWaitsEnabled = !compactWaitsEnabled;
+      btnToggleCompactWaits.classList.toggle("active-toggle", compactWaitsEnabled);
+      btnToggleCompactWaits.textContent = compactWaitsEnabled
+        ? "⏳ 대기(WAIT) 간소화"
+        : "⏳ 대기(WAIT) 전체 펼침";
+      renderActionCards();
+    });
+  }
 
+  // Scenario Library Search & Filter Chips
+  if (scenarioSearchInput) {
+    scenarioSearchInput.addEventListener("input", (e) => {
+      scenarioSearchQuery = e.target.value || "";
+      renderScenarioList();
+    });
+  }
+
+  scenarioFilterChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      scenarioFilterChips.forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      scenarioFilterMode = chip.getAttribute("data-filter") || "all";
+      renderScenarioList();
+    });
+  });
+
+  const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
+  if (btnRenderAllOutdated) {
+    btnRenderAllOutdated.addEventListener("click", async () => {
       const fps = renderFpsSelect && renderFpsSelect.value === "60" ? 60 : 30;
-      renderDockDismissedTaskId = null;
-
+      btnRenderAllOutdated.disabled = true;
       try {
-        const res = await fetch("/api/render/start", {
+        const res = await fetch("/api/render/start-outdated", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ slug, fps }),
-        });
-
-        const data = await res.json();
-        if (!data.success) {
-          throw new Error(data.error || "렌더링 요청 실패");
-        }
-
-        if (data.task && (data.task.status === "running" || !activeRenderTask)) {
-          activeRenderTask = data.task;
-        }
-        if (Array.isArray(data.queue)) {
-          renderQueueList = data.queue;
-        }
-        updateRenderUI(true);
-      } catch (err) {
-        alert(`❌ 백그라운드 렌더링 시작 실패: ${err.message}`);
-      }
-    }
-
-async function handleStopRender(slug = null) {
-      try {
-        const res = await fetch("/api/render/stop", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(slug ? { slug } : {}),
+          body: JSON.stringify({ fps }),
         });
         const data = await res.json();
-        activeRenderTask = data.task || null;
-        renderQueueList = Array.isArray(data.queue) ? data.queue : [];
-        updateRenderUI(true);
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "구버전 일괄 렌더링 요청 실패");
+        }
+        const queuedCount = Array.isArray(data.queued) ? data.queued.length : 0;
+        if (queuedCount === 0) {
+          void showAppAlert("현재 재렌더링이 필요한 구버전 시나리오가 없습니다.");
+        } else {
+          void showAppAlert(
+            `🔄 구버전 시나리오 ${queuedCount}건 (${data.queued.join(", ")})을 백그라운드 렌더링 대기열에 등록했습니다.`
+          );
+          await fetchScenarios();
+        }
       } catch (err) {
-        console.error("Failed to stop background render:", err);
+        void showAppAlert(`❌ 구버전 일괄 재렌더링 오류: ${err.message}`);
+      } finally {
+        btnRenderAllOutdated.disabled = false;
       }
-    }
+    });
+  }
 
-function updateRenderUI(forceRebuildCards = false) {
-      const isRunning =
-        activeRenderTask && (activeRenderTask.status === "running" || activeRenderTask.status === "queued");
+  // Studio Workspace Sub-Tabs (Moments / Narration / JSON)
+  studioSubtabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.getAttribute("data-subtab");
+      studioSubtabBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      studioSubtabPanes.forEach((p) => p.classList.toggle("active", p.id === targetId));
+    });
+  });
 
-      if (btnPlayerRender) {
-        if (isRunning && selectedScenario && activeRenderTask.slug === selectedScenario) {
-          const pct = Number(activeRenderTask.progress || 0);
-          btnPlayerRender.textContent = `⏳ 렌더링 중 (${pct}%)`;
-          btnPlayerRender.disabled = true;
-        } else if (
-          selectedScenario &&
-          Array.isArray(renderQueueList) &&
-          renderQueueList.some((q) => q && q.slug === selectedScenario)
-        ) {
-          btnPlayerRender.textContent = "🕒 렌더링 대기열 등록됨";
-          btnPlayerRender.disabled = true;
-        } else if (isRunning) {
-          btnPlayerRender.textContent = "🎞️ MP4 렌더링 (대기열)";
-          btnPlayerRender.disabled = false;
-        } else {
-          btnPlayerRender.textContent = "🎞️ MP4 렌더링";
-          btnPlayerRender.disabled = false;
-        }
-      }
-
-      if (forceRebuildCards) {
-        renderScenarioList();
-      } else if (isRunning && activeRenderTask.slug) {
-        const cardBadge = document.querySelector(
-          `.status-tag[data-render-badge="${CSS.escape(activeRenderTask.slug)}"]`
-        );
-        if (cardBadge) {
-          cardBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}%`;
-        }
-      }
-
-      const playerLiveBadge = document.getElementById("player-live-render-badge");
-      if (playerLiveBadge && isRunning && activeRenderTask.slug === selectedScenario) {
-        playerLiveBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}% (${
-          activeRenderTask.fps || 30
-        }fps)`;
-      }
-
-      if (!backgroundRenderDock) return;
-
-      if (isRunning) {
-        backgroundRenderDock.classList.remove("hidden", "dock-completed", "dock-failed");
-        const pct = Math.min(100, Math.max(0, Number(activeRenderTask.progress || 0)));
-        if (renderDockTitle) renderDockTitle.textContent = "백그라운드 렌더링 진행 중";
-        if (renderDockSlug) renderDockSlug.textContent = activeRenderTask.slug || "-";
-        if (renderDockFps) renderDockFps.textContent = `${activeRenderTask.fps || 30}fps`;
-        if (renderDockQueue) {
-          const qLen = Array.isArray(renderQueueList) ? renderQueueList.length : 0;
-          renderDockQueue.textContent = `대기 ${qLen}`;
-          renderDockQueue.classList.toggle("hidden", qLen === 0);
-        }
-        if (renderDockProgressFill) {
-          renderDockProgressFill.style.width = `${pct}%`;
-        }
-        if (renderDockDetail) {
-          const framesText =
-            activeRenderTask.totalFrames > 0
-              ? `${activeRenderTask.renderedFrames || 0}/${activeRenderTask.totalFrames}f`
-              : "번들 준비 중";
-          renderDockDetail.textContent = `${pct}% (${framesText}) · 다른 시나리오 녹화/편집 가능`;
-        }
-        if (btnStopRenderDock) btnStopRenderDock.classList.remove("hidden");
-        if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
-        if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
-        if (btnCloseRenderDock) btnCloseRenderDock.classList.add("hidden");
+  // Video Player Timecode, Playhead & Step Sync (including Real-Time Hold/Stretch Preview)
+  if (videoPlayer) {
+    videoPlayer.addEventListener("timeupdate", updateVideoPlaybackSync);
+    videoPlayer.addEventListener("loadedmetadata", () => {
+      stopRealtimeHoldAndAudio();
+      updateVideoPlaybackSync();
+    });
+    videoPlayer.addEventListener("play", () => {
+      if (realtimeHoldState.isProgrammaticResume) {
+        realtimeHoldState.isProgrammaticResume = false;
+        startRealtimePreviewLoop();
         return;
       }
-
-      if (lastCompletedRenderTask && renderDockDismissedTaskId !== lastCompletedRenderTask.id) {
-        const doneTask = lastCompletedRenderTask;
-        backgroundRenderDock.classList.remove("hidden");
-        if (renderDockSlug) renderDockSlug.textContent = doneTask.slug || "-";
-        if (renderDockFps) renderDockFps.textContent = `${doneTask.fps || 30}fps`;
-        if (renderDockQueue) renderDockQueue.classList.add("hidden");
-        if (btnStopRenderDock) btnStopRenderDock.classList.add("hidden");
-        if (btnCloseRenderDock) btnCloseRenderDock.classList.remove("hidden");
-
-        if (doneTask.status === "completed") {
-          backgroundRenderDock.classList.add("dock-completed");
-          backgroundRenderDock.classList.remove("dock-failed");
-          if (renderDockTitle) renderDockTitle.textContent = "✅ 최종 MP4 렌더링 완료";
-          if (renderDockProgressFill) renderDockProgressFill.style.width = "100%";
-          const elapsedSec =
-            doneTask.endTime && doneTask.startTime
-              ? ((doneTask.endTime - doneTask.startTime) / 1000).toFixed(1)
-              : null;
-          if (renderDockDetail) {
-            renderDockDetail.textContent = elapsedSec
-              ? `'${doneTask.slug}' 합성 완료 (${elapsedSec}초 소요)`
-              : `'${doneTask.slug}' 합성 완료`;
-          }
-          if (btnOpenRenderedDock) {
-            btnOpenRenderedDock.classList.remove("hidden");
-            btnOpenRenderedDock.dataset.slug = doneTask.slug;
-          }
-          if (btnDownloadRenderDock) {
-            btnDownloadRenderDock.classList.remove("hidden");
-            btnDownloadRenderDock.href = `/api/download/${doneTask.slug}`;
-            btnDownloadRenderDock.download = `${doneTask.slug}-final.mp4`;
-          }
-        } else {
-          backgroundRenderDock.classList.add("dock-failed");
-          backgroundRenderDock.classList.remove("dock-completed");
-          if (renderDockTitle) {
-            renderDockTitle.textContent =
-              doneTask.status === "stopped" ? "⏹️ 백그라운드 렌더링 취소됨" : "❌ 백그라운드 렌더링 실패";
-          }
-          if (renderDockDetail) {
-            renderDockDetail.textContent =
-              doneTask.status === "stopped"
-                ? `'${doneTask.slug}' 렌더링이 취소되었습니다.`
-                : `'${doneTask.slug}' 렌더링 중 오류가 발생했습니다.`;
-          }
-          if (btnOpenRenderedDock) btnOpenRenderedDock.classList.add("hidden");
-          if (btnDownloadRenderDock) btnDownloadRenderDock.classList.add("hidden");
+      // If user manually clicked play while a hold was active, complete the current hold and continue forward
+      if (realtimeHoldState.active) {
+        if (realtimeHoldState.regionIdx >= 0) {
+          realtimeHoldState.completedRegions.add(realtimeHoldState.regionIdx);
         }
+        realtimeHoldState.active = false;
+        realtimeHoldState.isProgrammaticPause = false;
+        realtimeHoldState.regionIdx = -1;
+        const badgeEl = document.getElementById("live-timewarp-badge");
+        if (badgeEl) badgeEl.classList.add("hidden");
+      }
+      // If playing from the very start of the video, reset completed hold & cue sets
+      if ((videoPlayer.currentTime || 0) <= 0.15) {
+        realtimeHoldState.completedRegions.clear();
+        realtimeHoldState.playedCueIds.clear();
+        realtimeHoldState.lastPlayedCueId = null;
+      }
+      startRealtimePreviewLoop();
+    });
+    videoPlayer.addEventListener("pause", () => {
+      if (realtimeHoldState.isProgrammaticPause || realtimeHoldState.active) {
+        realtimeHoldState.isProgrammaticPause = false;
         return;
       }
-
-      backgroundRenderDock.classList.add("hidden");
-    }
-
-// 13. SSE for Terminal Logs & Isolated Background Render Events
-function initSSE() {
-      if (sseSource) sseSource.close();
-      sseSource = new EventSource("/api/record/stream");
-
-      sseSource.onmessage = (event) => {
+      // User manually paused playback: preserve completed hold regions so unpausing doesn't re-trigger past holds
+      stopRealtimeHoldAndAudio(true);
+      updateVideoPlaybackSync();
+    });
+    videoPlayer.addEventListener("seeking", () => {
+      if (realtimeHoldState.isProgrammaticSeek) {
+        realtimeHoldState.isProgrammaticSeek = false;
+        return;
+      }
+      // Genuine user scrub on native video player controls
+      realtimeHoldState.active = false;
+      realtimeHoldState.isProgrammaticPause = false;
+      realtimeHoldState.isProgrammaticResume = false;
+      realtimeHoldState.regionIdx = -1;
+      if (activePreviewAudio) {
         try {
-          const data = JSON.parse(event.data);
-          if (data.type === "studio-job-progress") {
-            if (!selectedScenario || !data.slug || data.slug === selectedScenario) {
-              updateStudioInlineProgress(data.jobType, data.percent, data.stage, Boolean(data.done));
-            }
-            return;
-          }
-          if (data.type === "render-snapshot") {
-            activeRenderTask = data.task || null;
-            renderQueueList = Array.isArray(data.queue) ? data.queue : [];
-            updateRenderUI(true);
-            return;
-          }
-          if (data.type === "render-progress" || data.type === "render-log") {
-            if (data.task) {
-              activeRenderTask = data.task;
-            } else if (activeRenderTask && (!data.slug || activeRenderTask.slug === data.slug)) {
-              if (typeof data.percent === "number") activeRenderTask.progress = data.percent;
-              if (typeof data.renderedFrames === "number") activeRenderTask.renderedFrames = data.renderedFrames;
-              if (typeof data.totalFrames === "number") activeRenderTask.totalFrames = data.totalFrames;
-            }
-            if (Array.isArray(data.queue)) {
-              renderQueueList = data.queue;
-            }
-            updateRenderUI(false);
-            return;
-          }
-          if (data.type === "render-status") {
-            const rTask = data.task;
-            renderQueueList = Array.isArray(data.queue) ? data.queue : [];
-            if (rTask && (rTask.status === "running" || rTask.status === "queued")) {
-              activeRenderTask = rTask;
-              updateRenderUI(true);
-            } else if (rTask) {
-              lastCompletedRenderTask = rTask;
-              if (activeRenderTask && activeRenderTask.id === rTask.id) {
-                activeRenderTask = null;
-              }
-              if (rTask.status === "completed") {
-                delete scenarioDetailsCache[rTask.slug];
-                fetchScenarios();
-                fetchStatus();
-                // If the user is currently viewing this exact scenario in Studio and not playing raw video, refresh its rendered badge & download button without switching tabs
-                if (selectedScenario === rTask.slug) {
-                  const isUserPlaying = videoPlayer && !videoPlayer.paused;
-                  if (!isUserPlaying) {
-                    selectScenario(rTask.slug, "rendered");
-                  } else {
-                    fetch(`/api/render/info/${rTask.slug}`)
-                      .then((r) => (r.ok ? r.json() : null))
-                      .then((rInfo) => {
-                        if (rInfo && rInfo.exists && btnDownloadVideo) {
-                          btnDownloadVideo.classList.remove("hidden");
-                          btnDownloadVideo.href = rInfo.downloadUrl;
-                          btnDownloadVideo.download = `${rTask.slug}-final.mp4`;
-                          const sizeMb = ((rInfo.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1);
-                          btnDownloadVideo.innerHTML = `💾 다운로드 <small>(${sizeMb}MB)</small>`;
-                        }
-                      })
-                      .catch(() => {});
-                  }
-                }
-              }
-              updateRenderUI(true);
-            }
-            return;
-          }
+          activePreviewAudio.pause();
+        } catch { }
+        activePreviewAudio = null;
+      }
+      const badgeEl = document.getElementById("live-timewarp-badge");
+      if (badgeEl) badgeEl.classList.add("hidden");
+      syncCompletedHoldRegionsForSeek(videoPlayer.currentTime || 0, null);
+    });
+    videoPlayer.addEventListener("ended", () => {
+      stopRealtimeHoldAndAudio();
+      updateVideoPlaybackSync();
+    });
+  }
 
-          if (data.type === "log") {
-            let lineClass = "";
-            if (data.line.includes("[ERR]") || data.line.includes("오류") || data.line.includes("FAIL")) {
-              lineClass = "log-error";
-            } else if (data.line.includes("완료") || data.line.includes("SUCCESS")) {
-              lineClass = "log-success";
-            } else if (data.line.includes("[Sync]") || data.line.includes("보정")) {
-              lineClass = "log-sync";
-            } else if (data.line.includes("] click:") || data.line.includes("] type:")) {
-              lineClass = "log-step";
-            }
-            appendTerminalLog(data.line, lineClass);
+  if (videoSpeedSelect && videoPlayer) {
+    videoSpeedSelect.addEventListener("change", () => {
+      const spd = parseFloat(videoSpeedSelect.value) || 1.0;
+      videoPlayer.playbackRate = spd;
+      if (activePreviewAudio) activePreviewAudio.playbackRate = spd;
+    });
+  }
 
-            if (data.line.includes("[Enter] 키를 눌러주세요") || data.line.includes("로그인을 완료해 주세요")) {
-              if (terminalLoginBanner) terminalLoginBanner.style.display = "flex";
-            }
-          } else if (data.type === "snapshot") {
-            if (data.task && data.task.logs) {
-              data.task.logs.forEach((l) => {
-                appendTerminalLog(l);
-                if (l.includes("[Enter] 키를 눌러주세요") || l.includes("로그인을 완료해 주세요")) {
-                  if (data.task.status === "running" && terminalLoginBanner) {
-                    terminalLoginBanner.style.display = "flex";
-                  }
-                }
-              });
-              if (data.task.status === "running") {
-                terminalStatusText.textContent = `실행 중 (${data.task.slug})`;
-              }
-            }
-          } else if (data.type === "status") {
-            if (data.task.status === "completed") {
-              terminalStatusText.textContent = "녹화 완료";
-              if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
-              if (data.task.slug) {
-                delete scenarioDetailsCache[data.task.slug];
-              }
-              fetchScenarios();
-              fetchStatus();
-              setTimeout(() => {
-                if (data.task.slug) {
-                  delete scenarioDetailsCache[data.task.slug];
-                }
-                selectScenario(data.task.slug, "raw");
-                switchTab("tab-scenarios");
-              }, 1500);
-            } else if (data.task.status === "failed") {
-              terminalStatusText.textContent = "녹화 실패";
-              if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
-            } else if (data.task.status === "stopped") {
-              terminalStatusText.textContent = "작업 중단됨";
-              if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
-            }
-          }
-        } catch (e) {
-          console.error("SSE parse error:", e);
-        }
-      };
-    }
-
-async function sendTerminalInput(input = "\n") {
-      try {
-        // Also signal interactive login orchestrator
-        fetch("/api/auth/complete", { method: "POST" }).catch(() => {});
-
-        const res = await fetch("/api/record/input", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ input }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          appendTerminalLog(`⚠️ ${data.error || "입력 전송 실패"}`, "log-error");
-        } else {
-          if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
-        }
-      } catch (err) {
-        appendTerminalLog(`⚠️ 서버 통신 오류: ${err.message}`, "log-error");
-      }
-    }
-
-function appendTerminalLog(text, className = "") {
-      const line = document.createElement("div");
-      line.className = `terminal-line ${className}`;
-      line.textContent = text;
-      terminalOutput.appendChild(line);
-      terminalOutput.scrollTop = terminalOutput.scrollHeight;
-    }
-
-// 14. Event Bindings
-function bindEvents() {
-      if (btnValidateProject) btnValidateProject.addEventListener("click", handleSaveConfig);
-      if (btnSavePlan) btnSavePlan.addEventListener("click", () => handleSavePlan(false));
-      if (btnRunPipeline) btnRunPipeline.addEventListener("click", handleRunPipeline);
-      if (btnPlayerRender) {
-        btnPlayerRender.addEventListener("click", () => handleRenderVideo(selectedScenario));
-      }
-      if (btnStopRenderDock) {
-        btnStopRenderDock.addEventListener("click", () => handleStopRender());
-      }
-      if (btnCloseRenderDock) {
-        btnCloseRenderDock.addEventListener("click", () => {
-          if (lastCompletedRenderTask) {
-            renderDockDismissedTaskId = lastCompletedRenderTask.id;
-          }
-          if (backgroundRenderDock) backgroundRenderDock.classList.add("hidden");
-        });
-      }
-      if (btnOpenRenderedDock) {
-        btnOpenRenderedDock.addEventListener("click", () => {
-          const targetSlug = btnOpenRenderedDock.dataset.slug || lastCompletedRenderTask?.slug;
-          if (targetSlug) {
-            switchTab("tab-scenarios");
-            selectScenario(targetSlug, "rendered");
-          }
-        });
-      }
-      if (btnModeRaw) {
-        btnModeRaw.addEventListener("click", () => setVideoMode("raw"));
-      }
-      if (btnModeRendered) {
-        btnModeRendered.addEventListener("click", () => setVideoMode("rendered"));
-      }
-
-      // Way A: Live Eyedropper & Action Demonstration Recorder Bindings
-      const btnLiveDemoRecorder = document.getElementById("btn-live-demo-recorder");
-      const btnConfirmRecorderDone = document.getElementById("btn-confirm-recorder-done");
-      const btnUndoRecorderLast = document.getElementById("btn-undo-recorder-last");
-      const btnCancelRecorderModal = document.getElementById("btn-cancel-recorder-modal");
-      const btnCloseRecorderModal = document.getElementById("btn-close-recorder-modal");
-
-      if (btnLiveDemoRecorder) {
-        btnLiveDemoRecorder.addEventListener("click", () => {
-          startLiveDemoRecorder();
-        });
-      }
-      if (btnUndoRecorderLast) {
-        btnUndoRecorderLast.addEventListener("click", async () => {
-          btnUndoRecorderLast.disabled = true;
-          try {
-            const res = await fetch("/api/recorder/undo", { method: "POST" });
-            const data = await res.json();
-            if (res.ok && data.status) {
-              renderRecorderLiveEvents(data.status);
-            }
-          } catch (err) {
-            console.warn("Undo recorder event failed:", err);
-          } finally {
-            btnUndoRecorderLast.disabled = false;
-          }
-        });
-      }
-      if (btnConfirmRecorderDone) {
-        btnConfirmRecorderDone.addEventListener("click", () => {
-          finishLiveDemoRecorder();
-        });
-      }
-      if (btnCancelRecorderModal) {
-        btnCancelRecorderModal.addEventListener("click", () => {
-          cancelLiveDemoRecorder();
-        });
-      }
-      if (btnCloseRecorderModal) {
-        btnCloseRecorderModal.addEventListener("click", () => {
-          cancelLiveDemoRecorder();
-        });
-      }
-
-      const pillAiEl = document.getElementById("pill-ai");
-      if (pillAiEl) {
-        pillAiEl.addEventListener("click", () => {
-          openAiUsageModal();
-        });
-      }
-
-      document.querySelectorAll(".ai-mode-seg-btn").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const targetMode = btn.getAttribute("data-ai-mode");
-          if (targetMode === "api" || targetMode === "cli") {
-            switchAiExecutionModeQuick(targetMode);
-          }
-        });
+  if (btnTimelineZoomIn) {
+    btnTimelineZoomIn.addEventListener("click", () => {
+      const next = timelineZoomLevel < 2 ? timelineZoomLevel + 0.5 : Math.round(timelineZoomLevel * 1.4 * 2) / 2;
+      setTimelineZoom(next);
+    });
+  }
+  if (btnTimelineZoomOut) {
+    btnTimelineZoomOut.addEventListener("click", () => {
+      const next = timelineZoomLevel <= 2 ? timelineZoomLevel - 0.5 : Math.round((timelineZoomLevel / 1.4) * 2) / 2;
+      setTimelineZoom(next);
+    });
+  }
+  if (timelineZoomPresetBtns && timelineZoomPresetBtns.length > 0) {
+    timelineZoomPresetBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const z = parseFloat(btn.getAttribute("data-zoom") || "1");
+        setTimelineZoom(z);
       });
+    });
+  }
 
-      if (pillGw) {
-        pillGw.addEventListener("click", () => {
-          switchTab("tab-generator");
-          const details = targetBaseUrlInput.closest("details");
-          if (details) details.open = true;
-          targetBaseUrlInput.focus();
-          targetBaseUrlInput.select();
-        });
+  if (timelineBarWrapper && videoPlayer) {
+    const getStageRect = () => (timelineVisualBar || timelineBarWrapper).getBoundingClientRect();
+
+    const clientXToRawSec = (clientX) => {
+      const rect = getStageRect();
+      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+      const details = scenarioDetailsCache[selectedScenario];
+      const editPlan = details?.editPlan;
+      const narration = details?.narration || editPlan?.narration;
+      const isMergedScenario =
+        (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
+        (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
+      if (!isMergedScenario && editPlan?.totalDurationFrames) {
+        const fps = Number(editPlan.fps || 60);
+        const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
+        const targetCompMs =
+          currentVideoMode === "rendered" && videoPlayer.duration
+            ? ratio * (videoPlayer.duration * 1000)
+            : ratio * compTotalMs;
+        const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
+        const rawTotalCap =
+          editPlan.rawDurationFrames > 0 ? editPlan.rawDurationFrames / fps : videoPlayer.duration || 0;
+        return Math.min(rawTotalCap || Math.max(0, targetRawMs / 1000), Math.max(0, targetRawMs / 1000));
       }
+      return ratio * (videoPlayer.duration || 0);
+    };
 
-      const pillAuth = document.getElementById("pill-auth");
-      const loginModalOverlay = document.getElementById("login-modal-overlay");
-      const btnCloseLoginModal = document.getElementById("btn-close-login-modal");
-      const btnCancelLoginModal = document.getElementById("btn-cancel-login-modal");
-      const btnConfirmLoginDone = document.getElementById("btn-confirm-login-done");
-      const loginModalStatusText = document.getElementById("login-modal-status-text");
-
-      const closeLoginModal = () => {
-        if (loginModalOverlay) loginModalOverlay.classList.add("hidden");
-      };
-
-      if (btnCloseLoginModal) {
-        btnCloseLoginModal.addEventListener("click", () => {
-          fetch("/api/auth/complete", { method: "POST" }).catch(() => {});
-          closeLoginModal();
-        });
-      }
-
-      if (btnCancelLoginModal) {
-        btnCancelLoginModal.addEventListener("click", () => {
-          fetch("/api/auth/complete", { method: "POST" }).catch(() => {});
-          closeLoginModal();
-        });
-      }
-
-      if (btnConfirmLoginDone) {
-        btnConfirmLoginDone.addEventListener("click", async () => {
-          if (loginModalStatusText) {
-            loginModalStatusText.textContent = "⏳ 세션 저장 및 브라우저 창 닫는 중...";
-          }
-          btnConfirmLoginDone.disabled = true;
-          try {
-            await fetch("/api/auth/complete", { method: "POST" });
-          } catch (e) {
-            console.error("로그인 완료 신호 전송 실패:", e);
-          } finally {
-            setTimeout(() => {
-              btnConfirmLoginDone.disabled = false;
-            }, 1000);
-          }
-        });
-      }
-
-      if (pillAuth) {
-        pillAuth.addEventListener("click", async () => {
-          let url = targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "";
-          if (url && !/^https?:\/\//i.test(url)) {
-            url = "http://" + url;
-            targetBaseUrlInput.value = url;
-          }
-
-          const authLabel = document.getElementById("pill-auth-label");
-          if (authLabel) authLabel.textContent = "로그인 창 여는 중...";
-
-          // Open interactive login modal
-          if (loginModalOverlay) {
-            loginModalOverlay.classList.remove("hidden");
-            if (loginModalStatusText) {
-              loginModalStatusText.textContent = `브라우저 창(${url || '설정 URL'})에서 로그인 대기 중... 완료 후 버튼을 눌러주세요`;
-            }
-          }
-
-          try {
-            const res = await fetch("/api/auth/login", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ url: url || undefined }),
-            });
-            const result = await res.json();
-            closeLoginModal();
-
-            if (result.success) {
-              alert("🎉 로그인 세션이 성공적으로 저장되었습니다!");
-            } else {
-              alert(result.message || "로그인이 완료되지 않았습니다.");
-            }
-          } catch (e) {
-            closeLoginModal();
-            alert("로그인 요청 실패: " + e.message);
-          } finally {
-            fetchStatus();
-          }
-        });
-      }
-
-      if (btnAddAction) {
-        btnAddAction.addEventListener("click", () => {
-          const targetIdx = currentPlan && currentPlan.actions ? currentPlan.actions.length : 0;
-          insertActionAt(targetIdx);
-        });
-      }
-
-      const btnClearPlan = document.getElementById("btn-clear-plan");
-      if (btnClearPlan) {
-        btnClearPlan.addEventListener("click", () => {
-          currentPlan = {
-            url: targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "",
-            viewport: { width: 1920, height: 1080 },
-            requiresLogin: true,
-            actions: [],
-          };
-          currentSlug = "";
-          if (slugInput) slugInput.value = "";
-          if (editorScenarioSelect) editorScenarioSelect.value = "";
-          if (planSlugBadge) planSlugBadge.textContent = "시나리오 미선택";
-          if (explanationText) {
-            explanationText.textContent =
-              "상단 [💧 브라우저 띄워서 시범 보이기]로 동작을 시연하거나, 드롭다운에서 기존 시나리오를 선택하면 단계별 액션 카드가 표시됩니다.";
-          }
-          renderActionCards();
-        });
-      }
-
-      if (btnClearTerminal) {
-        btnClearTerminal.addEventListener("click", () => {
-          if (terminalOutput) terminalOutput.innerHTML = "";
-        });
-      }
-
-      if (btnStopTask) {
-        btnStopTask.addEventListener("click", async () => {
-          btnStopTask.disabled = true;
-          btnStopTask.textContent = "중단 중...";
-          try {
-            await fetch("/api/scenarios/stop", { method: "POST" });
-            appendTerminalLog("⏹️ 작업 중단 요청이 전송되었습니다.", "system-line");
-          } finally {
-            setTimeout(() => {
-              btnStopTask.disabled = false;
-              btnStopTask.textContent = "⏹️ 작업 중단";
-            }, 1000);
-          }
-        });
-      }
-
-      if (btnReRecord) {
-        btnReRecord.addEventListener("click", () => {
-          if (!selectedScenario) return;
-          loadScenarioIntoEditor(selectedScenario, true);
-        });
-      }
-
-      if (btnDirectRerecord) {
-        btnDirectRerecord.addEventListener("click", async () => {
-          if (!selectedScenario) {
-            alert("먼저 재녹화할 시나리오를 선택해주세요.");
-            return;
-          }
-          const slug = selectedScenario;
-          switchTab("tab-terminal");
-          appendTerminalLog(`🚀 '${slug}' 시나리오 즉시 재녹화 파이프라인 요청 중...`, "system-line");
-          try {
-            const res = await fetch("/api/scenarios/record", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                slug,
-                headed: headedToggle ? headedToggle.checked : true,
-                login: loginToggle ? loginToggle.checked : false,
-              }),
-            });
-            const data = await res.json();
-            if (!data.success) throw new Error(data.error);
-            if (terminalStatusText) terminalStatusText.textContent = `실행 중 (${slug})`;
-          } catch (err) {
-            appendTerminalLog(`❌ 재녹화 시작 실패: ${err.message}`, "log-error");
-          }
-        });
-      }
-
-      if (editorScenarioSelect) {
-        editorScenarioSelect.addEventListener("change", (e) => {
-          const slug = e.target.value;
-          if (slug) {
-            loadScenarioIntoEditor(slug, false);
-          }
-        });
-      }
-
-      if (btnToggleCompactWaits) {
-        btnToggleCompactWaits.addEventListener("click", () => {
-          compactWaitsEnabled = !compactWaitsEnabled;
-          btnToggleCompactWaits.classList.toggle("active-toggle", compactWaitsEnabled);
-          btnToggleCompactWaits.textContent = compactWaitsEnabled
-            ? "⏳ 대기(WAIT) 간소화"
-            : "⏳ 대기(WAIT) 전체 펼침";
-          renderActionCards();
-        });
-      }
-
-      // Scenario Library Search & Filter Chips
-      if (scenarioSearchInput) {
-        scenarioSearchInput.addEventListener("input", (e) => {
-          scenarioSearchQuery = e.target.value || "";
-          renderScenarioList();
-        });
-      }
-
-      scenarioFilterChips.forEach((chip) => {
-        chip.addEventListener("click", () => {
-          scenarioFilterChips.forEach((c) => c.classList.remove("active"));
-          chip.classList.add("active");
-          scenarioFilterMode = chip.getAttribute("data-filter") || "all";
-          renderScenarioList();
-        });
-      });
-
-      const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
-      if (btnRenderAllOutdated) {
-        btnRenderAllOutdated.addEventListener("click", async () => {
-          const fps = renderFpsSelect && renderFpsSelect.value === "60" ? 60 : 30;
-          btnRenderAllOutdated.disabled = true;
-          try {
-            const res = await fetch("/api/render/start-outdated", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ fps }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-              throw new Error(data.error || "구버전 일괄 렌더링 요청 실패");
-            }
-            const queuedCount = Array.isArray(data.queued) ? data.queued.length : 0;
-            if (queuedCount === 0) {
-              void showAppAlert("현재 재렌더링이 필요한 구버전 시나리오가 없습니다.");
-            } else {
-              void showAppAlert(
-                `🔄 구버전 시나리오 ${queuedCount}건 (${data.queued.join(", ")})을 백그라운드 렌더링 대기열에 등록했습니다.`
-              );
-              await fetchScenarios();
-            }
-          } catch (err) {
-            void showAppAlert(`❌ 구버전 일괄 재렌더링 오류: ${err.message}`);
-          } finally {
-            btnRenderAllOutdated.disabled = false;
-          }
-        });
-      }
-
-      // Studio Workspace Sub-Tabs (Moments / Narration / JSON)
-      studioSubtabBtns.forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const targetId = btn.getAttribute("data-subtab");
-          studioSubtabBtns.forEach((b) => b.classList.toggle("active", b === btn));
-          studioSubtabPanes.forEach((p) => p.classList.toggle("active", p.id === targetId));
-        });
-      });
-
-      // Video Player Timecode, Playhead & Step Sync (including Real-Time Hold/Stretch Preview)
-      if (videoPlayer) {
-        videoPlayer.addEventListener("timeupdate", updateVideoPlaybackSync);
-        videoPlayer.addEventListener("loadedmetadata", () => {
-          stopRealtimeHoldAndAudio();
-          updateVideoPlaybackSync();
-        });
-        videoPlayer.addEventListener("play", () => {
-          if (realtimeHoldState.isProgrammaticResume) {
-            realtimeHoldState.isProgrammaticResume = false;
-            startRealtimePreviewLoop();
-            return;
-          }
-          // If user manually clicked play while a hold was active, complete the current hold and continue forward
-          if (realtimeHoldState.active) {
-            if (realtimeHoldState.regionIdx >= 0) {
-              realtimeHoldState.completedRegions.add(realtimeHoldState.regionIdx);
-            }
-            realtimeHoldState.active = false;
-            realtimeHoldState.isProgrammaticPause = false;
-            realtimeHoldState.regionIdx = -1;
-            const badgeEl = document.getElementById("live-timewarp-badge");
-            if (badgeEl) badgeEl.classList.add("hidden");
-          }
-          // If playing from the very start of the video, reset completed hold & cue sets
-          if ((videoPlayer.currentTime || 0) <= 0.15) {
-            realtimeHoldState.completedRegions.clear();
-            realtimeHoldState.playedCueIds.clear();
-            realtimeHoldState.lastPlayedCueId = null;
-          }
-          startRealtimePreviewLoop();
-        });
-        videoPlayer.addEventListener("pause", () => {
-          if (realtimeHoldState.isProgrammaticPause || realtimeHoldState.active) {
-            realtimeHoldState.isProgrammaticPause = false;
-            return;
-          }
-          // User manually paused playback: preserve completed hold regions so unpausing doesn't re-trigger past holds
-          stopRealtimeHoldAndAudio(true);
-          updateVideoPlaybackSync();
-        });
-        videoPlayer.addEventListener("seeking", () => {
-          if (realtimeHoldState.isProgrammaticSeek) {
-            realtimeHoldState.isProgrammaticSeek = false;
-            return;
-          }
-          // Genuine user scrub on native video player controls
-          realtimeHoldState.active = false;
-          realtimeHoldState.isProgrammaticPause = false;
-          realtimeHoldState.isProgrammaticResume = false;
-          realtimeHoldState.regionIdx = -1;
-          if (activePreviewAudio) {
-            try {
-              activePreviewAudio.pause();
-            } catch {}
-            activePreviewAudio = null;
-          }
-          const badgeEl = document.getElementById("live-timewarp-badge");
-          if (badgeEl) badgeEl.classList.add("hidden");
-          syncCompletedHoldRegionsForSeek(videoPlayer.currentTime || 0, null);
-        });
-        videoPlayer.addEventListener("ended", () => {
-          stopRealtimeHoldAndAudio();
-          updateVideoPlaybackSync();
-        });
-      }
-
-      if (videoSpeedSelect && videoPlayer) {
-        videoSpeedSelect.addEventListener("change", () => {
-          const spd = parseFloat(videoSpeedSelect.value) || 1.0;
-          videoPlayer.playbackRate = spd;
-          if (activePreviewAudio) activePreviewAudio.playbackRate = spd;
-        });
-      }
-
-      if (btnTimelineZoomIn) {
-        btnTimelineZoomIn.addEventListener("click", () => {
-          const next = timelineZoomLevel < 2 ? timelineZoomLevel + 0.5 : Math.round(timelineZoomLevel * 1.4 * 2) / 2;
-          setTimelineZoom(next);
-        });
-      }
-      if (btnTimelineZoomOut) {
-        btnTimelineZoomOut.addEventListener("click", () => {
-          const next = timelineZoomLevel <= 2 ? timelineZoomLevel - 0.5 : Math.round((timelineZoomLevel / 1.4) * 2) / 2;
-          setTimelineZoom(next);
-        });
-      }
-      if (timelineZoomPresetBtns && timelineZoomPresetBtns.length > 0) {
-        timelineZoomPresetBtns.forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const z = parseFloat(btn.getAttribute("data-zoom") || "1");
-            setTimelineZoom(z);
-          });
-        });
-      }
-
-      if (timelineBarWrapper && videoPlayer) {
-        const getStageRect = () => (timelineVisualBar || timelineBarWrapper).getBoundingClientRect();
-
-        const clientXToRawSec = (clientX) => {
-          const rect = getStageRect();
-          const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
-          const details = scenarioDetailsCache[selectedScenario];
-          const editPlan = details?.editPlan;
-          const narration = details?.narration || editPlan?.narration;
-          const isMergedScenario =
-            (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
-            (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
-          if (!isMergedScenario && editPlan?.totalDurationFrames) {
-            const fps = Number(editPlan.fps || 60);
-            const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
-            const targetCompMs =
-              currentVideoMode === "rendered" && videoPlayer.duration
-                ? ratio * (videoPlayer.duration * 1000)
-                : ratio * compTotalMs;
-            const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
-            const rawTotalCap =
-              editPlan.rawDurationFrames > 0 ? editPlan.rawDurationFrames / fps : videoPlayer.duration || 0;
-            return Math.min(rawTotalCap || Math.max(0, targetRawMs / 1000), Math.max(0, targetRawMs / 1000));
-          }
-          return ratio * (videoPlayer.duration || 0);
-        };
-
-        const wheelTarget = timelineScrollViewport || timelineBarWrapper;
-        wheelTarget.addEventListener(
-          "wheel",
-          (e) => {
-            if (e.ctrlKey || e.metaKey) {
-              e.preventDefault();
-              const vpRect = wheelTarget.getBoundingClientRect();
-              const cursorOffsetX = Math.max(0, Math.min(vpRect.width, e.clientX - vpRect.left));
-              const anchorRatio = (wheelTarget.scrollLeft + cursorOffsetX) / Math.max(1, wheelTarget.scrollWidth);
-              const factor = e.deltaY < 0 ? 1.25 : 0.8;
-              setTimelineZoom(timelineZoomLevel * factor, anchorRatio, cursorOffsetX);
-            }
-          },
-          { passive: false }
-        );
-
-        timelineBarWrapper.addEventListener("mousedown", (e) => {
-          if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
-          if (!e.shiftKey || !videoPlayer.duration) return;
+    const wheelTarget = timelineScrollViewport || timelineBarWrapper;
+    wheelTarget.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const startRawSec = clientXToRawSec(e.clientX);
-          timelineDragCutState = { startRawSec, moved: false };
-        });
+          const vpRect = wheelTarget.getBoundingClientRect();
+          const cursorOffsetX = Math.max(0, Math.min(vpRect.width, e.clientX - vpRect.left));
+          const anchorRatio = (wheelTarget.scrollLeft + cursorOffsetX) / Math.max(1, wheelTarget.scrollWidth);
+          const factor = e.deltaY < 0 ? 1.25 : 0.8;
+          setTimelineZoom(timelineZoomLevel * factor, anchorRatio, cursorOffsetX);
+        }
+      },
+      { passive: false }
+    );
 
-        window.addEventListener("mousemove", (e) => {
-          if (!timelineDragCutState || !videoPlayer.duration) return;
-          timelineDragCutState.moved = true;
-          const curRawSec = clientXToRawSec(e.clientX);
-          const inSec = Math.min(timelineDragCutState.startRawSec, curRawSec);
-          const outSec = Math.max(timelineDragCutState.startRawSec, curRawSec);
-          const cutInInput = document.getElementById("cut-in-input");
-          const cutOutInput = document.getElementById("cut-out-input");
-          if (cutInInput) cutInInput.value = inSec.toFixed(1);
-          if (cutOutInput) cutOutInput.value = outSec.toFixed(1);
-          updateCutSelectionUI();
-        });
+    timelineBarWrapper.addEventListener("mousedown", (e) => {
+      if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
+      if (!e.shiftKey || !videoPlayer.duration) return;
+      e.preventDefault();
+      const startRawSec = clientXToRawSec(e.clientX);
+      timelineDragCutState = { startRawSec, moved: false };
+    });
 
-        window.addEventListener("mouseup", () => {
-          if (timelineDragCutState) {
-            setTimeout(() => {
-              timelineDragCutState = null;
-            }, 30);
-          }
-        });
-
-        timelineBarWrapper.addEventListener("click", (e) => {
-          if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
-          if (!videoPlayer.duration) return;
-          if (timelineDragCutState && timelineDragCutState.moved) return;
-          const wasPlaying = !videoPlayer.paused || realtimeHoldState.active;
-          stopRealtimeHoldAndAudio();
-          const rect = getStageRect();
-          const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
-          const details = scenarioDetailsCache[selectedScenario];
-          const editPlan = details?.editPlan;
-          const narration = details?.narration || editPlan?.narration;
-          const isMergedScenario =
-            (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
-            (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
-          if (currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
-            const fps = Number(editPlan.fps || 60);
-            const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
-            const targetCompMs = ratio * compTotalMs;
-            const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
-            const targetRawSec = Math.min(videoPlayer.duration, Math.max(0, targetRawMs / 1000));
-            syncCompletedHoldRegionsForSeek(targetRawSec, targetCompMs);
-            realtimeHoldState.isProgrammaticSeek = true;
-            videoPlayer.currentTime = targetRawSec;
-          } else {
-            realtimeHoldState.isProgrammaticSeek = true;
-            videoPlayer.currentTime = ratio * videoPlayer.duration;
-          }
-          if (wasPlaying) {
-            realtimeHoldState.isProgrammaticResume = true;
-            videoPlayer.play().catch(() => {
-              realtimeHoldState.isProgrammaticResume = false;
-            });
-          }
-          updateVideoPlaybackSync();
-        });
-      }
-
-      const btnSetCutIn = document.getElementById("btn-set-cut-in");
-      const btnSetCutOut = document.getElementById("btn-set-cut-out");
+    window.addEventListener("mousemove", (e) => {
+      if (!timelineDragCutState || !videoPlayer.duration) return;
+      timelineDragCutState.moved = true;
+      const curRawSec = clientXToRawSec(e.clientX);
+      const inSec = Math.min(timelineDragCutState.startRawSec, curRawSec);
+      const outSec = Math.max(timelineDragCutState.startRawSec, curRawSec);
       const cutInInput = document.getElementById("cut-in-input");
       const cutOutInput = document.getElementById("cut-out-input");
-      const btnPreviewCutRange = document.getElementById("btn-preview-cut-range");
-      const btnClearCutRange = document.getElementById("btn-clear-cut-range");
-      const btnAddCutRange = document.getElementById("btn-add-cut-range");
-      const btnClearCutQueue = document.getElementById("btn-clear-cut-queue");
-      const btnApplyVideoCut = document.getElementById("btn-apply-video-cut");
-      const btnUndoVideoCut = document.getElementById("btn-undo-video-cut");
-      const btnRestoreOrigVideo = document.getElementById("btn-restore-orig-video");
-      const btnSetExtendAt = document.getElementById("btn-set-extend-at");
-      const extendAtInput = document.getElementById("extend-at-input");
-      const extendDurationInput = document.getElementById("extend-duration-input");
-      const btnClearExtend = document.getElementById("btn-clear-extend");
-      const btnApplyVideoExtend = document.getElementById("btn-apply-video-extend");
+      if (cutInInput) cutInInput.value = inSec.toFixed(1);
+      if (cutOutInput) cutOutInput.value = outSec.toFixed(1);
+      updateCutSelectionUI();
+    });
 
-      if (btnSetCutIn) btnSetCutIn.addEventListener("click", handleSetCutInFromPlayhead);
-      if (btnSetCutOut) btnSetCutOut.addEventListener("click", handleSetCutOutFromPlayhead);
-      if (cutInInput) cutInInput.addEventListener("input", updateCutSelectionUI);
-      if (cutOutInput) cutOutInput.addEventListener("input", updateCutSelectionUI);
-      if (btnPreviewCutRange) btnPreviewCutRange.addEventListener("click", handlePreviewCutRange);
-      if (btnClearCutRange) btnClearCutRange.addEventListener("click", () => handleClearCutRange(false));
-      if (btnAddCutRange) btnAddCutRange.addEventListener("click", handleAddCutRangeToQueue);
-      if (btnClearCutQueue) btnClearCutQueue.addEventListener("click", handleClearCutQueue);
-      if (btnApplyVideoCut) btnApplyVideoCut.addEventListener("click", handleApplyVideoCut);
-      if (btnUndoVideoCut) btnUndoVideoCut.addEventListener("click", () => handleRestoreVideoCut("undo"));
-      if (btnRestoreOrigVideo) btnRestoreOrigVideo.addEventListener("click", () => handleRestoreVideoCut("orig"));
-      if (btnSetExtendAt) btnSetExtendAt.addEventListener("click", handleSetExtendAtFromPlayhead);
-      if (extendAtInput) extendAtInput.addEventListener("input", updateExtendMarkerUI);
-      if (extendDurationInput) extendDurationInput.addEventListener("input", updateExtendMarkerUI);
-      if (btnClearExtend) btnClearExtend.addEventListener("click", handleClearExtend);
-      if (btnApplyVideoExtend) btnApplyVideoExtend.addEventListener("click", handleApplyVideoExtend);
-      document.querySelectorAll(".btn-extend-preset").forEach((presetBtn) => {
-        presetBtn.addEventListener("click", () => {
-          const val = presetBtn.getAttribute("data-extend");
-          if (extendDurationInput && val) {
-            extendDurationInput.value = Number(val).toFixed(1);
-            if (!extendAtInput?.value) {
-              handleSetExtendAtFromPlayhead();
-            } else {
-              updateExtendMarkerUI();
-            }
-          }
+    window.addEventListener("mouseup", () => {
+      if (timelineDragCutState) {
+        setTimeout(() => {
+          timelineDragCutState = null;
+        }, 30);
+      }
+    });
+
+    timelineBarWrapper.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
+      if (!videoPlayer.duration) return;
+      if (timelineDragCutState && timelineDragCutState.moved) return;
+      const wasPlaying = !videoPlayer.paused || realtimeHoldState.active;
+      stopRealtimeHoldAndAudio();
+      const rect = getStageRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const details = scenarioDetailsCache[selectedScenario];
+      const editPlan = details?.editPlan;
+      const narration = details?.narration || editPlan?.narration;
+      const isMergedScenario =
+        (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
+        (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
+      if (currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
+        const fps = Number(editPlan.fps || 60);
+        const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
+        const targetCompMs = ratio * compTotalMs;
+        const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
+        const targetRawSec = Math.min(videoPlayer.duration, Math.max(0, targetRawMs / 1000));
+        syncCompletedHoldRegionsForSeek(targetRawSec, targetCompMs);
+        realtimeHoldState.isProgrammaticSeek = true;
+        videoPlayer.currentTime = targetRawSec;
+      } else {
+        realtimeHoldState.isProgrammaticSeek = true;
+        videoPlayer.currentTime = ratio * videoPlayer.duration;
+      }
+      if (wasPlaying) {
+        realtimeHoldState.isProgrammaticResume = true;
+        videoPlayer.play().catch(() => {
+          realtimeHoldState.isProgrammaticResume = false;
         });
+      }
+      updateVideoPlaybackSync();
+    });
+  }
+
+  const btnSetCutIn = document.getElementById("btn-set-cut-in");
+  const btnSetCutOut = document.getElementById("btn-set-cut-out");
+  const cutInInput = document.getElementById("cut-in-input");
+  const cutOutInput = document.getElementById("cut-out-input");
+  const btnPreviewCutRange = document.getElementById("btn-preview-cut-range");
+  const btnClearCutRange = document.getElementById("btn-clear-cut-range");
+  const btnAddCutRange = document.getElementById("btn-add-cut-range");
+  const btnClearCutQueue = document.getElementById("btn-clear-cut-queue");
+  const btnApplyVideoCut = document.getElementById("btn-apply-video-cut");
+  const btnUndoVideoCut = document.getElementById("btn-undo-video-cut");
+  const btnRestoreOrigVideo = document.getElementById("btn-restore-orig-video");
+  const btnSetExtendAt = document.getElementById("btn-set-extend-at");
+  const extendAtInput = document.getElementById("extend-at-input");
+  const extendDurationInput = document.getElementById("extend-duration-input");
+  const btnClearExtend = document.getElementById("btn-clear-extend");
+  const btnApplyVideoExtend = document.getElementById("btn-apply-video-extend");
+
+  if (btnSetCutIn) btnSetCutIn.addEventListener("click", handleSetCutInFromPlayhead);
+  if (btnSetCutOut) btnSetCutOut.addEventListener("click", handleSetCutOutFromPlayhead);
+  if (cutInInput) cutInInput.addEventListener("input", updateCutSelectionUI);
+  if (cutOutInput) cutOutInput.addEventListener("input", updateCutSelectionUI);
+  if (btnPreviewCutRange) btnPreviewCutRange.addEventListener("click", handlePreviewCutRange);
+  if (btnClearCutRange) btnClearCutRange.addEventListener("click", () => handleClearCutRange(false));
+  if (btnAddCutRange) btnAddCutRange.addEventListener("click", handleAddCutRangeToQueue);
+  if (btnClearCutQueue) btnClearCutQueue.addEventListener("click", handleClearCutQueue);
+  if (btnApplyVideoCut) btnApplyVideoCut.addEventListener("click", handleApplyVideoCut);
+  if (btnUndoVideoCut) btnUndoVideoCut.addEventListener("click", () => handleRestoreVideoCut("undo"));
+  if (btnRestoreOrigVideo) btnRestoreOrigVideo.addEventListener("click", () => handleRestoreVideoCut("orig"));
+  if (btnSetExtendAt) btnSetExtendAt.addEventListener("click", handleSetExtendAtFromPlayhead);
+  if (extendAtInput) extendAtInput.addEventListener("input", updateExtendMarkerUI);
+  if (extendDurationInput) extendDurationInput.addEventListener("input", updateExtendMarkerUI);
+  if (btnClearExtend) btnClearExtend.addEventListener("click", handleClearExtend);
+  if (btnApplyVideoExtend) btnApplyVideoExtend.addEventListener("click", handleApplyVideoExtend);
+  document.querySelectorAll(".btn-extend-preset").forEach((presetBtn) => {
+    presetBtn.addEventListener("click", () => {
+      const val = presetBtn.getAttribute("data-extend");
+      if (extendDurationInput && val) {
+        extendDurationInput.value = Number(val).toFixed(1);
+        if (!extendAtInput?.value) {
+          handleSetExtendAtFromPlayhead();
+        } else {
+          updateExtendMarkerUI();
+        }
+      }
+    });
+  });
+
+  if (btnCopyJson && jsonViewerContent) {
+    btnCopyJson.addEventListener("click", () => {
+      const txt = jsonViewerContent.textContent || "";
+      navigator.clipboard.writeText(txt).then(() => {
+        const orig = btnCopyJson.textContent;
+        btnCopyJson.textContent = "✅ 복사 완료!";
+        setTimeout(() => {
+          btnCopyJson.textContent = orig || "📋 JSON 복사";
+        }, 1500);
       });
+    });
+  }
 
-      if (btnCopyJson && jsonViewerContent) {
-        btnCopyJson.addEventListener("click", () => {
-          const txt = jsonViewerContent.textContent || "";
-          navigator.clipboard.writeText(txt).then(() => {
-            const orig = btnCopyJson.textContent;
-            btnCopyJson.textContent = "✅ 복사 완료!";
-            setTimeout(() => {
-              btnCopyJson.textContent = orig || "📋 JSON 복사";
-            }, 1500);
-          });
-        });
+  jsonTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      updateJsonViewer(btn.getAttribute("data-json"));
+    });
+  });
+
+  const narrationStyleSelect = document.getElementById("narration-style-select");
+  const narrationPitchSelect = document.getElementById("narration-pitch-select");
+  const narrationVoiceSelect = document.getElementById("narration-voice-select");
+  const narrationRateSelect = document.getElementById("narration-rate-select");
+  if (narrationStyleSelect && narrationPitchSelect) {
+    narrationStyleSelect.addEventListener("change", () => {
+      const recPitch = STYLE_RECOMMENDED_PITCH[narrationStyleSelect.value];
+      if (recPitch) {
+        narrationPitchSelect.value = recPitch;
       }
-
-      jsonTabBtns.forEach((btn) => {
-        btn.addEventListener("click", () => {
-          updateJsonViewer(btn.getAttribute("data-json"));
-        });
+      const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
+      if (hasCues) runAutoSynthesizeAndFitNow();
+    });
+  }
+  [narrationVoiceSelect, narrationRateSelect, narrationPitchSelect].forEach((sel) => {
+    if (sel) {
+      sel.addEventListener("change", () => {
+        const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
+        if (hasCues) runAutoSynthesizeAndFitNow();
       });
+    }
+  });
 
-      const narrationStyleSelect = document.getElementById("narration-style-select");
-      const narrationPitchSelect = document.getElementById("narration-pitch-select");
-      const narrationVoiceSelect = document.getElementById("narration-voice-select");
-      const narrationRateSelect = document.getElementById("narration-rate-select");
-      if (narrationStyleSelect && narrationPitchSelect) {
-        narrationStyleSelect.addEventListener("change", () => {
-          const recPitch = STYLE_RECOMMENDED_PITCH[narrationStyleSelect.value];
-          if (recPitch) {
-            narrationPitchSelect.value = recPitch;
-          }
-          const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
-          if (hasCues) runAutoSynthesizeAndFitNow();
-        });
-      }
-      [narrationVoiceSelect, narrationRateSelect, narrationPitchSelect].forEach((sel) => {
-        if (sel) {
-          sel.addEventListener("change", () => {
-            const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
-            if (hasCues) runAutoSynthesizeAndFitNow();
-          });
+  const narrationEnabledToggle = document.getElementById("narration-enabled-toggle");
+  const narrationSubtitleToggle = document.getElementById("narration-subtitle-toggle");
+  const narrationTocToggle = document.getElementById("narration-toc-toggle");
+  [narrationEnabledToggle, narrationSubtitleToggle, narrationTocToggle].forEach((chk) => {
+    if (chk) {
+      chk.addEventListener("change", () => {
+        if (!selectedScenario || !scenarioDetailsCache[selectedScenario]) return;
+        const updated = collectNarrationFromUI({ sortByStartTime: false });
+        scenarioDetailsCache[selectedScenario].narration = updated;
+        if (scenarioDetailsCache[selectedScenario].editPlan) {
+          scenarioDetailsCache[selectedScenario].editPlan.narration = updated;
         }
+        renderIntroTocEditor(scenarioDetailsCache[selectedScenario], updated);
+        updateVideoProgressUI();
+        updateJsonViewer("narration");
+        markNarrationUnapplied("음성·자막·목차 표시 설정이 변경되었습니다. 영상에 반영하려면 [지금 영상에 즉시 반영]을 눌러주세요.", {
+          needsSlideBake: chk === narrationTocToggle,
+        });
+        saveNarrationTimingQuick();
       });
+    }
+  });
 
-      const narrationEnabledToggle = document.getElementById("narration-enabled-toggle");
-      const narrationSubtitleToggle = document.getElementById("narration-subtitle-toggle");
-      const narrationTocToggle = document.getElementById("narration-toc-toggle");
-      [narrationEnabledToggle, narrationSubtitleToggle, narrationTocToggle].forEach((chk) => {
-        if (chk) {
-          chk.addEventListener("change", () => {
-            if (!selectedScenario || !scenarioDetailsCache[selectedScenario]) return;
-            const updated = collectNarrationFromUI({ sortByStartTime: false });
-            scenarioDetailsCache[selectedScenario].narration = updated;
-            if (scenarioDetailsCache[selectedScenario].editPlan) {
-              scenarioDetailsCache[selectedScenario].editPlan.narration = updated;
-            }
-            renderIntroTocEditor(scenarioDetailsCache[selectedScenario], updated);
-            updateVideoProgressUI();
-            updateJsonViewer("narration");
-            markNarrationUnapplied("음성·자막·목차 표시 설정이 변경되었습니다. 영상에 반영하려면 [지금 영상에 즉시 반영]을 눌러주세요.", {
-              needsSlideBake: chk === narrationTocToggle,
-            });
-            saveNarrationTimingQuick();
-          });
-        }
-      });
+  const btnGenerateNarration = document.getElementById("btn-generate-narration");
+  if (btnGenerateNarration) {
+    btnGenerateNarration.addEventListener("click", handleGenerateNarration);
+  }
 
-      const btnGenerateNarration = document.getElementById("btn-generate-narration");
-      if (btnGenerateNarration) {
-        btnGenerateNarration.addEventListener("click", handleGenerateNarration);
+  const btnAddNarrationIntro = document.getElementById("btn-add-narration-intro");
+  if (btnAddNarrationIntro) {
+    btnAddNarrationIntro.addEventListener("click", handleAddNarrationIntro);
+  }
+
+  const btnAddNarrationCue = document.getElementById("btn-add-narration-cue");
+  if (btnAddNarrationCue) {
+    btnAddNarrationCue.addEventListener("click", handleAddNarrationCue);
+  }
+
+  const btnSaveNarration = document.getElementById("btn-save-narration");
+  if (btnSaveNarration) {
+    btnSaveNarration.addEventListener("click", handleSaveNarration);
+  }
+
+  // UI Diet Collapsible Toolbars & Drawers (Cut Editor / Voice Options / Intro TOC / Brand)
+  const btnToggleCutEditor = document.getElementById("btn-toggle-cut-editor");
+  if (btnToggleCutEditor) {
+    btnToggleCutEditor.addEventListener("click", () => toggleCutEditorBar());
+  }
+
+  const btnToggleVoiceOptions = document.getElementById("btn-toggle-voice-options");
+  const voiceOptionsDrawer = document.getElementById("narration-voice-options-drawer");
+  if (btnToggleVoiceOptions && voiceOptionsDrawer) {
+    btnToggleVoiceOptions.addEventListener("click", () => {
+      const isOpen = voiceOptionsDrawer.classList.contains("hidden");
+      voiceOptionsDrawer.classList.toggle("hidden", !isOpen);
+      btnToggleVoiceOptions.classList.toggle("active", isOpen);
+    });
+  }
+
+  for (const selId of ["narration-voice-select", "narration-rate-select", "narration-style-select", "narration-pitch-select"]) {
+    const selEl = document.getElementById(selId);
+    if (selEl) {
+      selEl.addEventListener("change", updateVoiceOptionsSummaryUI);
+    }
+  }
+  updateVoiceOptionsSummaryUI();
+
+  const btnToggleIntroTocDrawer = document.getElementById("btn-toggle-intro-toc-drawer");
+  if (btnToggleIntroTocDrawer) {
+    btnToggleIntroTocDrawer.addEventListener("click", () => {
+      const tocEl = document.getElementById("narration-intro-toc-editor");
+      if (!tocEl) return;
+      isIntroTocDrawerOpen = !isIntroTocDrawerOpen;
+      tocEl.classList.toggle("hidden", !isIntroTocDrawerOpen);
+      btnToggleIntroTocDrawer.classList.toggle("active", isIntroTocDrawerOpen);
+      btnToggleIntroTocDrawer.textContent = isIntroTocDrawerOpen
+        ? "📑 오프닝 목차 ▴"
+        : "📑 오프닝 목차 ▾";
+    });
+  }
+
+  const btnToggleBrandDrawer = document.getElementById("btn-toggle-brand-drawer");
+  if (btnToggleBrandDrawer) {
+    btnToggleBrandDrawer.addEventListener("click", () => {
+      const brandEl = document.getElementById("narration-site-brand-bar");
+      if (!brandEl) return;
+      isSiteBrandDrawerOpen = !isSiteBrandDrawerOpen;
+      if (isSiteBrandDrawerOpen) {
+        isSiteBrandEditorExpanded = true;
+      }
+      const details = scenarioDetailsCache[selectedScenario];
+      renderSiteBrandBar(details, details?.narration);
+    });
+  }
+
+  // Rendered Video Chapter Merger Bindings
+  const btnToggleMergeDrawer = document.getElementById("btn-toggle-merge-drawer");
+  if (btnToggleMergeDrawer) {
+    btnToggleMergeDrawer.addEventListener("click", () => toggleMergeDrawer());
+  }
+
+  // Disk Storage Optimizer Bindings
+  const btnToggleStorageDrawer = document.getElementById("btn-toggle-storage-drawer");
+  if (btnToggleStorageDrawer) {
+    btnToggleStorageDrawer.addEventListener("click", () => toggleStorageDrawer());
+  }
+
+  const btnRefreshStorageStats = document.getElementById("btn-refresh-storage-stats");
+  if (btnRefreshStorageStats) {
+    btnRefreshStorageStats.addEventListener("click", () => loadStorageStats());
+  }
+
+  const btnExecuteStorageCleanup = document.getElementById("btn-execute-storage-cleanup");
+  if (btnExecuteStorageCleanup) {
+    btnExecuteStorageCleanup.addEventListener("click", handleExecuteStorageCleanup);
+  }
+
+  for (const chkId of [
+    "chk-storage-hardlinks",
+    "chk-storage-temp",
+    "chk-storage-orphan",
+    "chk-storage-undo",
+  ]) {
+    const chkEl = document.getElementById(chkId);
+    if (chkEl) {
+      chkEl.addEventListener("change", updateSelectedStorageReclaimUI);
+    }
+  }
+  loadStorageStats();
+
+  const btnClearMergeQueue = document.getElementById("btn-clear-merge-queue");
+  if (btnClearMergeQueue) {
+    btnClearMergeQueue.addEventListener("click", clearMergeQueue);
+  }
+
+  const btnExecuteVideoMerge = document.getElementById("btn-execute-video-merge");
+  if (btnExecuteVideoMerge) {
+    btnExecuteVideoMerge.addEventListener("click", handleExecuteVideoMerge);
+  }
+  const btnStopVideoMerge = document.getElementById("btn-stop-video-merge");
+  if (btnStopVideoMerge) {
+    btnStopVideoMerge.addEventListener("click", handleStopVideoMerge);
+  }
+
+  // Scenario Library Sidebar Collapse / Expand Toggle
+  const scenariosGridEl = document.getElementById("scenarios-grid");
+  const btnCollapseLibrary = document.getElementById("btn-collapse-library");
+  const btnExpandLibrary = document.getElementById("btn-expand-library");
+
+  const applyLibraryCollapsed = (collapsed) => {
+    if (!scenariosGridEl) return;
+    scenariosGridEl.classList.toggle("library-collapsed", Boolean(collapsed));
+    if (btnExpandLibrary) {
+      btnExpandLibrary.classList.toggle("hidden", !collapsed);
+    }
+    localStorage.setItem("screen_demo_library_collapsed", collapsed ? "true" : "false");
+  };
+
+  if (localStorage.getItem("screen_demo_library_collapsed") === "true") {
+    applyLibraryCollapsed(true);
+  }
+
+  if (btnCollapseLibrary) {
+    btnCollapseLibrary.addEventListener("click", () => {
+      applyLibraryCollapsed(true);
+      requestAnimationFrame(autoFitStudioLeftWidth);
+    });
+  }
+  if (btnExpandLibrary) {
+    btnExpandLibrary.addEventListener("click", () => {
+      applyLibraryCollapsed(false);
+      requestAnimationFrame(autoFitStudioLeftWidth);
+    });
+  }
+  document.querySelectorAll('[data-tab="tab-scenarios"]').forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => setTimeout(autoFitStudioLeftWidth, 40));
+  });
+
+  // Side-by-Side Wide Studio Layout Toggle & Draggable Splitter
+  const playerStudioSplitEl = document.getElementById("player-studio-split");
+  const btnToggleStudioLayout = document.getElementById("btn-toggle-studio-layout");
+  const studioSplitResizer = document.getElementById("studio-split-resizer");
+
+  const autoFitStudioLeftWidth = () => {
+    if (!playerStudioSplitEl || playerStudioSplitEl.classList.contains("layout-stacked")) return;
+    const customPct = parseFloat(localStorage.getItem("screen_demo_studio_left_custom_pct") || "NaN");
+    if (Number.isFinite(customPct) && customPct >= 36 && customPct <= 72) {
+      playerStudioSplitEl.style.setProperty("--studio-left-width", `${customPct.toFixed(1)}%`);
+      return;
+    }
+    const splitRect = playerStudioSplitEl.getBoundingClientRect();
+    if (splitRect.width <= 600 || splitRect.height <= 300) return;
+    const modeBarEl = document.getElementById("video-mode-container");
+    const timelineSectionEl = playerStudioSplitEl.querySelector(".timeline-visual-section");
+    const unappliedBannerEl = document.getElementById("narration-unapplied-banner");
+    const modeH = modeBarEl ? modeBarEl.getBoundingClientRect().height : 40;
+    const timelineH = timelineSectionEl ? timelineSectionEl.getBoundingClientRect().height : 185;
+    const bannerH =
+      unappliedBannerEl && !unappliedBannerEl.classList.contains("hidden")
+        ? unappliedBannerEl.getBoundingClientRect().height + 6
+        : 0;
+    const availVideoH = Math.max(200, splitRect.height - modeH - timelineH - bannerH - 4);
+    const idealLeftPx = availVideoH * (16 / 9) + 8;
+    const minRightPx = 485;
+    const maxAllowedLeftPx = Math.max(420, splitRect.width - minRightPx);
+    const targetLeftPx = Math.min(maxAllowedLeftPx, idealLeftPx);
+    const idealPct = Math.min(64, Math.max(42, (targetLeftPx / splitRect.width) * 100));
+    playerStudioSplitEl.style.setProperty("--studio-left-width", `${idealPct.toFixed(1)}%`);
+  };
+
+  const applyStudioLayoutMode = (mode) => {
+    if (!playerStudioSplitEl) return;
+    const isStacked = mode === "stacked";
+    playerStudioSplitEl.classList.toggle("layout-stacked", isStacked);
+    if (btnToggleStudioLayout) {
+      btnToggleStudioLayout.classList.toggle("active", !isStacked);
+      btnToggleStudioLayout.textContent = isStacked ? "⊟ 상하 뷰" : "◫ 와이드 뷰";
+    }
+    localStorage.setItem("screen_demo_studio_layout", isStacked ? "stacked" : "split");
+    if (!isStacked) {
+      requestAnimationFrame(autoFitStudioLeftWidth);
+    }
+  };
+
+  const savedLayoutMode = localStorage.getItem("screen_demo_studio_layout") || "split";
+  applyStudioLayoutMode(savedLayoutMode);
+  window.addEventListener("resize", () => requestAnimationFrame(autoFitStudioLeftWidth));
+  if (typeof ResizeObserver === "function" && playerStudioSplitEl) {
+    const ro = new ResizeObserver(() => requestAnimationFrame(autoFitStudioLeftWidth));
+    const tlSec = playerStudioSplitEl.querySelector(".timeline-visual-section");
+    if (tlSec) ro.observe(tlSec);
+    const bannerEl = document.getElementById("narration-unapplied-banner");
+    if (bannerEl) ro.observe(bannerEl);
+  }
+  setTimeout(autoFitStudioLeftWidth, 120);
+
+  if (btnToggleStudioLayout) {
+    btnToggleStudioLayout.addEventListener("click", () => {
+      const currentlyStacked = playerStudioSplitEl && playerStudioSplitEl.classList.contains("layout-stacked");
+      applyStudioLayoutMode(currentlyStacked ? "split" : "stacked");
+    });
+  }
+
+  if (studioSplitResizer && playerStudioSplitEl) {
+    let isDraggingSplit = false;
+
+    studioSplitResizer.addEventListener("mousedown", (e) => {
+      if (playerStudioSplitEl.classList.contains("layout-stacked")) return;
+      isDraggingSplit = true;
+      studioSplitResizer.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!isDraggingSplit || !playerStudioSplitEl) return;
+      const rect = playerStudioSplitEl.getBoundingClientRect();
+      if (rect.width <= 400) return;
+      const relX = e.clientX - rect.left;
+      const pct = Math.min(72, Math.max(36, (relX / rect.width) * 100));
+      playerStudioSplitEl.style.setProperty("--studio-left-width", `${pct.toFixed(1)}%`);
+      localStorage.setItem("screen_demo_studio_left_custom_pct", pct.toFixed(1));
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!isDraggingSplit) return;
+      isDraggingSplit = false;
+      studioSplitResizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    });
+
+    studioSplitResizer.addEventListener("dblclick", () => {
+      localStorage.removeItem("screen_demo_studio_left_custom_pct");
+      autoFitStudioLeftWidth();
+    });
+  }
+
+  // Terminal Enter & Interactive Input Bindings
+  if (btnBannerEnter) {
+    btnBannerEnter.addEventListener("click", () => {
+      sendTerminalInput("\n");
+    });
+  }
+
+  if (btnTerminalSend) {
+    btnTerminalSend.addEventListener("click", () => {
+      const val = terminalInputText ? terminalInputText.value : "";
+      if (terminalInputText) terminalInputText.value = "";
+      sendTerminalInput(val ? val + "\n" : "\n");
+    });
+  }
+
+  if (terminalInputText) {
+    terminalInputText.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const val = terminalInputText.value;
+        terminalInputText.value = "";
+        sendTerminalInput(val ? val + "\n" : "\n");
+      }
+    });
+  }
+
+  if (terminalOutput) {
+    terminalOutput.addEventListener("click", () => {
+      if (terminalInputText) terminalInputText.focus();
+    });
+  }
+
+  // Global Enter Key: if viewing Tab 3 (Terminal), pressing Enter anywhere sends Enter to the process
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const activeEl = document.activeElement;
+      // If user is actively typing in a form input in another tab, don't intercept
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA") &&
+        activeEl !== terminalInputText
+      ) {
+        return;
       }
 
-      const btnAddNarrationIntro = document.getElementById("btn-add-narration-intro");
-      if (btnAddNarrationIntro) {
-        btnAddNarrationIntro.addEventListener("click", handleAddNarrationIntro);
-      }
-
-      const btnAddNarrationCue = document.getElementById("btn-add-narration-cue");
-      if (btnAddNarrationCue) {
-        btnAddNarrationCue.addEventListener("click", handleAddNarrationCue);
-      }
-
-      const btnSaveNarration = document.getElementById("btn-save-narration");
-      if (btnSaveNarration) {
-        btnSaveNarration.addEventListener("click", handleSaveNarration);
-      }
-
-      // UI Diet Collapsible Toolbars & Drawers (Cut Editor / Voice Options / Intro TOC / Brand)
-      const btnToggleCutEditor = document.getElementById("btn-toggle-cut-editor");
-      if (btnToggleCutEditor) {
-        btnToggleCutEditor.addEventListener("click", () => toggleCutEditorBar());
-      }
-
-      const btnToggleVoiceOptions = document.getElementById("btn-toggle-voice-options");
-      const voiceOptionsDrawer = document.getElementById("narration-voice-options-drawer");
-      if (btnToggleVoiceOptions && voiceOptionsDrawer) {
-        btnToggleVoiceOptions.addEventListener("click", () => {
-          const isOpen = voiceOptionsDrawer.classList.contains("hidden");
-          voiceOptionsDrawer.classList.toggle("hidden", !isOpen);
-          btnToggleVoiceOptions.classList.toggle("active", isOpen);
-        });
-      }
-
-      for (const selId of ["narration-voice-select", "narration-rate-select", "narration-style-select", "narration-pitch-select"]) {
-        const selEl = document.getElementById(selId);
-        if (selEl) {
-          selEl.addEventListener("change", updateVoiceOptionsSummaryUI);
-        }
-      }
-      updateVoiceOptionsSummaryUI();
-
-      const btnToggleIntroTocDrawer = document.getElementById("btn-toggle-intro-toc-drawer");
-      if (btnToggleIntroTocDrawer) {
-        btnToggleIntroTocDrawer.addEventListener("click", () => {
-          const tocEl = document.getElementById("narration-intro-toc-editor");
-          if (!tocEl) return;
-          isIntroTocDrawerOpen = !isIntroTocDrawerOpen;
-          tocEl.classList.toggle("hidden", !isIntroTocDrawerOpen);
-          btnToggleIntroTocDrawer.classList.toggle("active", isIntroTocDrawerOpen);
-          btnToggleIntroTocDrawer.textContent = isIntroTocDrawerOpen
-            ? "📑 오프닝 목차 ▴"
-            : "📑 오프닝 목차 ▾";
-        });
-      }
-
-      const btnToggleBrandDrawer = document.getElementById("btn-toggle-brand-drawer");
-      if (btnToggleBrandDrawer) {
-        btnToggleBrandDrawer.addEventListener("click", () => {
-          const brandEl = document.getElementById("narration-site-brand-bar");
-          if (!brandEl) return;
-          isSiteBrandDrawerOpen = !isSiteBrandDrawerOpen;
-          if (isSiteBrandDrawerOpen) {
-            isSiteBrandEditorExpanded = true;
-          }
-          const details = scenarioDetailsCache[selectedScenario];
-          renderSiteBrandBar(details, details?.narration);
-        });
-      }
-
-      // Rendered Video Chapter Merger Bindings
-      const btnToggleMergeDrawer = document.getElementById("btn-toggle-merge-drawer");
-      if (btnToggleMergeDrawer) {
-        btnToggleMergeDrawer.addEventListener("click", () => toggleMergeDrawer());
-      }
-
-      // Disk Storage Optimizer Bindings
-      const btnToggleStorageDrawer = document.getElementById("btn-toggle-storage-drawer");
-      if (btnToggleStorageDrawer) {
-        btnToggleStorageDrawer.addEventListener("click", () => toggleStorageDrawer());
-      }
-
-      const btnRefreshStorageStats = document.getElementById("btn-refresh-storage-stats");
-      if (btnRefreshStorageStats) {
-        btnRefreshStorageStats.addEventListener("click", () => loadStorageStats());
-      }
-
-      const btnExecuteStorageCleanup = document.getElementById("btn-execute-storage-cleanup");
-      if (btnExecuteStorageCleanup) {
-        btnExecuteStorageCleanup.addEventListener("click", handleExecuteStorageCleanup);
-      }
-
-      for (const chkId of [
-        "chk-storage-hardlinks",
-        "chk-storage-temp",
-        "chk-storage-orphan",
-        "chk-storage-undo",
-      ]) {
-        const chkEl = document.getElementById(chkId);
-        if (chkEl) {
-          chkEl.addEventListener("change", updateSelectedStorageReclaimUI);
-        }
-      }
-      loadStorageStats();
-
-      const btnClearMergeQueue = document.getElementById("btn-clear-merge-queue");
-      if (btnClearMergeQueue) {
-        btnClearMergeQueue.addEventListener("click", clearMergeQueue);
-      }
-
-      const btnExecuteVideoMerge = document.getElementById("btn-execute-video-merge");
-      if (btnExecuteVideoMerge) {
-        btnExecuteVideoMerge.addEventListener("click", handleExecuteVideoMerge);
-      }
-
-      // Scenario Library Sidebar Collapse / Expand Toggle
-      const scenariosGridEl = document.getElementById("scenarios-grid");
-      const btnCollapseLibrary = document.getElementById("btn-collapse-library");
-      const btnExpandLibrary = document.getElementById("btn-expand-library");
-
-      const applyLibraryCollapsed = (collapsed) => {
-        if (!scenariosGridEl) return;
-        scenariosGridEl.classList.toggle("library-collapsed", Boolean(collapsed));
-        if (btnExpandLibrary) {
-          btnExpandLibrary.classList.toggle("hidden", !collapsed);
-        }
-        localStorage.setItem("screen_demo_library_collapsed", collapsed ? "true" : "false");
-      };
-
-      if (localStorage.getItem("screen_demo_library_collapsed") === "true") {
-        applyLibraryCollapsed(true);
-      }
-
-      if (btnCollapseLibrary) {
-        btnCollapseLibrary.addEventListener("click", () => {
-          applyLibraryCollapsed(true);
-          requestAnimationFrame(autoFitStudioLeftWidth);
-        });
-      }
-      if (btnExpandLibrary) {
-        btnExpandLibrary.addEventListener("click", () => {
-          applyLibraryCollapsed(false);
-          requestAnimationFrame(autoFitStudioLeftWidth);
-        });
-      }
-      document.querySelectorAll('[data-tab="tab-scenarios"]').forEach((tabBtn) => {
-        tabBtn.addEventListener("click", () => setTimeout(autoFitStudioLeftWidth, 40));
-      });
-
-      // Side-by-Side Wide Studio Layout Toggle & Draggable Splitter
-      const playerStudioSplitEl = document.getElementById("player-studio-split");
-      const btnToggleStudioLayout = document.getElementById("btn-toggle-studio-layout");
-      const studioSplitResizer = document.getElementById("studio-split-resizer");
-
-      const autoFitStudioLeftWidth = () => {
-        if (!playerStudioSplitEl || playerStudioSplitEl.classList.contains("layout-stacked")) return;
-        const customPct = parseFloat(localStorage.getItem("screen_demo_studio_left_custom_pct") || "NaN");
-        if (Number.isFinite(customPct) && customPct >= 36 && customPct <= 72) {
-          playerStudioSplitEl.style.setProperty("--studio-left-width", `${customPct.toFixed(1)}%`);
-          return;
-        }
-        const splitRect = playerStudioSplitEl.getBoundingClientRect();
-        if (splitRect.width <= 600 || splitRect.height <= 300) return;
-        const modeBarEl = document.getElementById("video-mode-container");
-        const timelineSectionEl = playerStudioSplitEl.querySelector(".timeline-visual-section");
-        const unappliedBannerEl = document.getElementById("narration-unapplied-banner");
-        const modeH = modeBarEl ? modeBarEl.getBoundingClientRect().height : 40;
-        const timelineH = timelineSectionEl ? timelineSectionEl.getBoundingClientRect().height : 185;
-        const bannerH =
-          unappliedBannerEl && !unappliedBannerEl.classList.contains("hidden")
-            ? unappliedBannerEl.getBoundingClientRect().height + 6
-            : 0;
-        const availVideoH = Math.max(200, splitRect.height - modeH - timelineH - bannerH - 4);
-        const idealLeftPx = availVideoH * (16 / 9) + 8;
-        const minRightPx = 485;
-        const maxAllowedLeftPx = Math.max(420, splitRect.width - minRightPx);
-        const targetLeftPx = Math.min(maxAllowedLeftPx, idealLeftPx);
-        const idealPct = Math.min(64, Math.max(42, (targetLeftPx / splitRect.width) * 100));
-        playerStudioSplitEl.style.setProperty("--studio-left-width", `${idealPct.toFixed(1)}%`);
-      };
-
-      const applyStudioLayoutMode = (mode) => {
-        if (!playerStudioSplitEl) return;
-        const isStacked = mode === "stacked";
-        playerStudioSplitEl.classList.toggle("layout-stacked", isStacked);
-        if (btnToggleStudioLayout) {
-          btnToggleStudioLayout.classList.toggle("active", !isStacked);
-          btnToggleStudioLayout.textContent = isStacked ? "⊟ 상하 뷰" : "◫ 와이드 뷰";
-        }
-        localStorage.setItem("screen_demo_studio_layout", isStacked ? "stacked" : "split");
-        if (!isStacked) {
-          requestAnimationFrame(autoFitStudioLeftWidth);
-        }
-      };
-
-      const savedLayoutMode = localStorage.getItem("screen_demo_studio_layout") || "split";
-      applyStudioLayoutMode(savedLayoutMode);
-      window.addEventListener("resize", () => requestAnimationFrame(autoFitStudioLeftWidth));
-      if (typeof ResizeObserver === "function" && playerStudioSplitEl) {
-        const ro = new ResizeObserver(() => requestAnimationFrame(autoFitStudioLeftWidth));
-        const tlSec = playerStudioSplitEl.querySelector(".timeline-visual-section");
-        if (tlSec) ro.observe(tlSec);
-        const bannerEl = document.getElementById("narration-unapplied-banner");
-        if (bannerEl) ro.observe(bannerEl);
-      }
-      setTimeout(autoFitStudioLeftWidth, 120);
-
-      if (btnToggleStudioLayout) {
-        btnToggleStudioLayout.addEventListener("click", () => {
-          const currentlyStacked = playerStudioSplitEl && playerStudioSplitEl.classList.contains("layout-stacked");
-          applyStudioLayoutMode(currentlyStacked ? "split" : "stacked");
-        });
-      }
-
-      if (studioSplitResizer && playerStudioSplitEl) {
-        let isDraggingSplit = false;
-
-        studioSplitResizer.addEventListener("mousedown", (e) => {
-          if (playerStudioSplitEl.classList.contains("layout-stacked")) return;
-          isDraggingSplit = true;
-          studioSplitResizer.classList.add("dragging");
-          document.body.style.cursor = "col-resize";
-          document.body.style.userSelect = "none";
+      const terminalTab = document.getElementById("tab-terminal");
+      if (terminalTab && terminalTab.classList.contains("active")) {
+        const isButton = activeEl && activeEl.tagName === "BUTTON";
+        if (!isButton) {
           e.preventDefault();
-        });
-
-        window.addEventListener("mousemove", (e) => {
-          if (!isDraggingSplit || !playerStudioSplitEl) return;
-          const rect = playerStudioSplitEl.getBoundingClientRect();
-          if (rect.width <= 400) return;
-          const relX = e.clientX - rect.left;
-          const pct = Math.min(72, Math.max(36, (relX / rect.width) * 100));
-          playerStudioSplitEl.style.setProperty("--studio-left-width", `${pct.toFixed(1)}%`);
-          localStorage.setItem("screen_demo_studio_left_custom_pct", pct.toFixed(1));
-        });
-
-        window.addEventListener("mouseup", () => {
-          if (!isDraggingSplit) return;
-          isDraggingSplit = false;
-          studioSplitResizer.classList.remove("dragging");
-          document.body.style.cursor = "";
-          document.body.style.userSelect = "";
-        });
-
-        studioSplitResizer.addEventListener("dblclick", () => {
-          localStorage.removeItem("screen_demo_studio_left_custom_pct");
-          autoFitStudioLeftWidth();
-        });
-      }
-
-      // Terminal Enter & Interactive Input Bindings
-      if (btnBannerEnter) {
-        btnBannerEnter.addEventListener("click", () => {
-          sendTerminalInput("\n");
-        });
-      }
-
-      if (btnTerminalSend) {
-        btnTerminalSend.addEventListener("click", () => {
           const val = terminalInputText ? terminalInputText.value : "";
           if (terminalInputText) terminalInputText.value = "";
           sendTerminalInput(val ? val + "\n" : "\n");
-        });
-      }
-
-      if (terminalInputText) {
-        terminalInputText.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            const val = terminalInputText.value;
-            terminalInputText.value = "";
-            sendTerminalInput(val ? val + "\n" : "\n");
-          }
-        });
-      }
-
-      if (terminalOutput) {
-        terminalOutput.addEventListener("click", () => {
-          if (terminalInputText) terminalInputText.focus();
-        });
-      }
-
-      // Global Enter Key: if viewing Tab 3 (Terminal), pressing Enter anywhere sends Enter to the process
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          const activeEl = document.activeElement;
-          // If user is actively typing in a form input in another tab, don't intercept
-          if (
-            activeEl &&
-            (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA") &&
-            activeEl !== terminalInputText
-          ) {
-            return;
-          }
-
-          const terminalTab = document.getElementById("tab-terminal");
-          if (terminalTab && terminalTab.classList.contains("active")) {
-            const isButton = activeEl && activeEl.tagName === "BUTTON";
-            if (!isButton) {
-              e.preventDefault();
-              const val = terminalInputText ? terminalInputText.value : "";
-              if (terminalInputText) terminalInputText.value = "";
-              sendTerminalInput(val ? val + "\n" : "\n");
-            }
-          }
         }
-      });
-
-      // Auto-refresh scenario list & active scenario when browser window regains focus (e.g. after CLI recording)
-      window.addEventListener("focus", () => {
-        fetchScenarios();
-      });
+      }
     }
+  });
+
+  // Auto-refresh scenario list & active scenario when browser window regains focus (e.g. after CLI recording)
+  window.addEventListener("focus", () => {
+    fetchScenarios();
+  });
+}

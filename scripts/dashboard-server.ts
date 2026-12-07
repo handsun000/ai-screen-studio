@@ -42,6 +42,8 @@ import {
   extendVideoSegment,
   restoreVideoBackup,
   mergeRenderedVideos,
+  stopActiveMerge,
+  getActiveMergeStatus,
 } from "../src/services/videoEditorService";
 import { getStorageStats, optimizeStorage } from "../src/services/storageOptimizerService";
 import {
@@ -81,13 +83,19 @@ const DATA_DIR = path.join(ROOT_DIR, "data");
 const studioJobBus = new EventEmitter();
 
 function emitStudioJobProgress(
-  jobType: "video-cut" | "video-extend" | "narration-save",
+  jobType: "video-cut" | "video-extend" | "narration-save" | "video-merge",
   slug: string,
   percent: number,
   stage: string,
-  done: boolean = false
+  done: boolean = false,
+  extra: {
+    status?: "running" | "completed" | "stopped" | "failed";
+    startTime?: number;
+    endTime?: number;
+    error?: string;
+  } = {}
 ) {
-  studioJobBus.emit("progress", { jobType, slug, percent, stage, done });
+  studioJobBus.emit("progress", { jobType, slug, percent, stage, done, ...extra });
 }
 
 app.use(
@@ -846,6 +854,21 @@ app.get("/api/record/stream", (req: Request, res: Response) => {
       })}\n\n`
     );
   }
+  const currentMergeJob = getActiveMergeStatus();
+  if (currentMergeJob && currentMergeJob.status === "running") {
+    res.write(
+      `data: ${JSON.stringify({
+        type: "studio-job-progress",
+        jobType: "video-merge",
+        slug: currentMergeJob.outputSlug,
+        percent: currentMergeJob.percent,
+        stage: currentMergeJob.stage,
+        status: currentMergeJob.status,
+        startTime: currentMergeJob.startTime,
+        done: false,
+      })}\n\n`
+    );
+  }
 
   const recordLogHandler = (data: { taskId: string; line: string }) => {
     res.write(`data: ${JSON.stringify({ type: "log", ...data })}\n\n`);
@@ -901,6 +924,10 @@ app.get("/api/record/stream", (req: Request, res: Response) => {
     percent: number;
     stage: string;
     done?: boolean;
+    status?: string;
+    startTime?: number;
+    endTime?: number;
+    error?: string;
   }) => {
     res.write(`data: ${JSON.stringify({ type: "studio-job-progress", ...payload })}\n\n`);
   };
@@ -1760,7 +1787,33 @@ async function handleSuggestScenarioBlurs(req: Request, res: Response) {
 app.get("/api/scenarios/:slug/blurs/suggest", handleSuggestScenarioBlurs);
 app.post("/api/scenarios/:slug/blurs/suggest", handleSuggestScenarioBlurs);
 
-// 12. Direct Video Cut & Undo/Restore APIs
+// 12. Direct Video Cut & Undo/Restore APIs (register static /merge* routes BEFORE parameterized /:slug/* routes)
+app.get("/api/video-edit/merge/status", (_req: Request, res: Response) => {
+  res.json({ job: getActiveMergeStatus() });
+});
+
+app.post("/api/video-edit/merge/stop", (_req: Request, res: Response) => {
+  const stopRes = stopActiveMerge();
+  if (stopRes.stopped && stopRes.state) {
+    emitStudioJobProgress(
+      "video-merge",
+      stopRes.state.outputSlug,
+      stopRes.state.percent,
+      stopRes.state.stage,
+      true,
+      {
+        status: "stopped",
+        startTime: stopRes.state.startTime,
+        endTime: stopRes.state.endTime,
+      }
+    );
+  }
+  res.json({
+    success: true,
+    ...stopRes,
+  });
+});
+
 app.get("/api/video-edit/:slug/status", (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
@@ -1829,6 +1882,10 @@ app.post("/api/video-edit/:slug/restore", (req: Request, res: Response) => {
 
 // 13. Rendered Videos Lossless Chapter Merge (Concat) API
 app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
+  req.setTimeout(0);
+  res.setTimeout(0);
+  const startedAt = Date.now();
+  let lastProgressSlug = "";
   try {
     const { slugs, outputSlug, mergeMode } = req.body || {};
     if (!Array.isArray(slugs) || slugs.some((s) => !isValidSlug(s))) {
@@ -1839,15 +1896,53 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
       res.status(400).json({ error: `유효하지 않은 출력 시나리오 ID(outputSlug)입니다: '${outputSlug}'` });
       return;
     }
+    const cleanOutputSlug = outputSlug ? String(outputSlug).trim() : undefined;
+    lastProgressSlug = cleanOutputSlug || "merged-demo";
+    emitStudioJobProgress("video-merge", lastProgressSlug, 3, "병합 작업 시작 중...", false, {
+      status: "running",
+      startTime: startedAt,
+    });
     const result = await mergeRenderedVideos({
       slugs: slugs.map((s: string) => s.trim()),
-      outputSlug: outputSlug ? String(outputSlug).trim() : undefined,
+      outputSlug: cleanOutputSlug,
       mergeMode,
+      onProgress: (percent, stage) => {
+        const st = getActiveMergeStatus();
+        lastProgressSlug = st?.outputSlug || lastProgressSlug;
+        emitStudioJobProgress("video-merge", lastProgressSlug, percent, stage, false, {
+          status: "running",
+          startTime: st?.startTime || startedAt,
+        });
+      },
+    });
+    emitStudioJobProgress("video-merge", result.outputSlug, 100, `'${result.outputSlug}' 영상 병합 완료`, true, {
+      status: "completed",
+      startTime: startedAt,
+      endTime: Date.now(),
     });
     res.json(result);
   } catch (err: any) {
+    const st = getActiveMergeStatus();
+    const finalSlug = st?.outputSlug || lastProgressSlug || "merged-demo";
+    const isStopped = st?.status === "stopped" || /중지/.test(err?.message || "");
+    emitStudioJobProgress(
+      "video-merge",
+      finalSlug,
+      st?.percent || 0,
+      err?.message || "렌더링된 영상 합치기 중 오류가 발생했습니다.",
+      true,
+      {
+        status: isStopped ? "stopped" : "failed",
+        startTime: st?.startTime || startedAt,
+        endTime: Date.now(),
+        error: err?.message,
+      }
+    );
     console.error("[Video Merge Error]", err);
-    res.status(400).json({ error: err.message || "렌더링된 영상 합치기 중 오류가 발생했습니다." });
+    res.status(400).json({
+      error: err.message || "렌더링된 영상 합치기 중 오류가 발생했습니다.",
+      stopped: isStopped,
+    });
   }
 });
 

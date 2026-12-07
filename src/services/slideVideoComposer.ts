@@ -82,7 +82,35 @@ function normalizeDisplayTitle(rawTitle: string, items?: Array<{ title?: string;
   if (m && m[1]) {
     return `${m[1].trim()} 주요 기능 및 사용 방법`;
   }
-  return clean || "그룹웨어 주요 기능 안내";
+  return clean || "주요 기능 및 사용 안내";
+}
+
+export function resolveCoverSlideCopy(siteBrand?: Partial<SiteBrandProfile>): {
+  siteName: string;
+  title: string;
+  subtitle: string;
+  openingText: string;
+} {
+  const siteName = String(siteBrand?.siteName || "").trim() || "시스템";
+  const rawBadge = stripVersionAndConversationalText(String(siteBrand?.manualBadge || "").trim());
+  const title =
+    rawBadge ||
+    (siteName && siteName !== "그룹웨어" && siteName !== "시스템"
+      ? `${siteName} 사용 매뉴얼`
+      : "시스템 사용 매뉴얼");
+
+  const isGroupware = title.includes("그룹웨어") || siteName.includes("그룹웨어");
+  const subtitle = isGroupware
+    ? `${siteName} 주요 업무 모듈별 핵심 기능 및 표준 사용 절차를 안내합니다.`
+    : `${siteName} 주요 기능 및 핵심 사용 절차를 단계별로 안내합니다.`;
+
+  const lowerTitle = title.toLowerCase();
+  const lowerSite = siteName.toLowerCase();
+  const openingPrefix =
+    siteName && !lowerTitle.startsWith(lowerSite) ? `${siteName} ${title}` : title;
+  const openingText = `${openingPrefix} 영상을 시작합니다.`;
+
+  return { siteName, title, subtitle, openingText };
 }
 
 function normalizeDisplaySummary(rawSummary: string, displayTitle: string): string {
@@ -111,10 +139,9 @@ export function buildCoverSlideHtmlDocument(options: {
   const logoDiskPath = resolveAssetDiskPath(siteBrand.logoUrl);
   const logoDataUri = fileToDataUri(logoDiskPath);
 
-  const mainTitle = options.title || "그룹웨어 사용 매뉴얼";
-  const subTitle =
-    options.subtitle ||
-    `${siteBrand.siteName || "그룹웨어"} 주요 업무 모듈별 핵심 기능 및 표준 사용 절차를 안내합니다.`;
+  const resolvedCopy = resolveCoverSlideCopy(siteBrand);
+  const mainTitle = options.title || resolvedCopy.title;
+  const subTitle = options.subtitle || resolvedCopy.subtitle;
   const bottomSubtitle = String(options.subtitleText || "").trim();
   const chapterPills = (options.chapterTitles || []).slice(0, 6);
 
@@ -313,7 +340,7 @@ export function buildCoverSlideHtmlDocument(options: {
         ${
           logoDataUri
             ? `<img class="brand-logo-img" src="${logoDataUri}" alt="Site Logo" />`
-            : `<span class="brand-site-name">${escapeHtml(siteBrand.siteName || "Smart Groupware")}</span>`
+            : `<span class="brand-site-name">${escapeHtml(siteBrand.siteName || "Official Guide")}</span>`
         }
       </div>
       <div class="hero-block">
@@ -699,9 +726,9 @@ export function buildSlideHtmlDocument(options: {
         ${
           logoDataUri
             ? `<img class="brand-logo-img" src="${logoDataUri}" alt="Site Logo" />`
-            : `<span class="brand-site-name">${escapeHtml(siteBrand.siteName || "그룹웨어")}</span>`
+            : `<span class="brand-site-name">${escapeHtml(siteBrand.siteName || "시스템")}</span>`
         }
-        <span class="manual-pill">${escapeHtml(toc.badge || siteBrand.manualBadge || "그룹웨어 사용 매뉴얼")}</span>
+        <span class="manual-pill">${escapeHtml(toc.badge || siteBrand.manualBadge || "사용 매뉴얼")}</span>
       </div>
     </div>
     <div class="toc-list">
@@ -1375,11 +1402,13 @@ export function computeOutputNarrationSignature(
   return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
 }
 
+const SUBTITLE_STRIP_HEIGHT = 320;
+
 async function renderSubtitleStripsBatch(
   cues: Array<{ index: number; text: string; maskExisting?: boolean }>,
   outDir: string,
   width: number = 1920,
-  stripHeight: number = 180
+  stripHeight: number = SUBTITLE_STRIP_HEIGHT
 ): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (cues.length === 0) return result;
@@ -1409,7 +1438,7 @@ async function renderSubtitleStripsBatch(
     padding: 0 48px 36px 48px;
   }
   html.mask-existing, body.mask-existing {
-    background: linear-gradient(180deg, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0.92) 24%, rgba(15, 23, 42, 0.98) 100%);
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0) 42%, rgba(15, 23, 42, 0.92) 58%, rgba(15, 23, 42, 0.98) 100%);
   }
   #sub-box {
     max-width: 1320px;
@@ -1439,13 +1468,21 @@ async function renderSubtitleStripsBatch(
       { waitUntil: "load" }
     );
 
+    const maxAvailHeight = Math.max(120, stripHeight - 44);
     for (const item of cues) {
       const pngPath = path.join(outDir, `_sub_strip_${item.index}.png`);
       await page.evaluate(
         `(() => {
           document.documentElement.classList.toggle("mask-existing", Boolean(${Boolean(item.maskExisting)}));
           document.body.classList.toggle("mask-existing", Boolean(${Boolean(item.maskExisting)}));
-          document.getElementById("sub-box").textContent = ${JSON.stringify(item.text)};
+          const box = document.getElementById("sub-box");
+          box.style.fontSize = "27px";
+          box.textContent = ${JSON.stringify(item.text)};
+          let fs = 27;
+          while (box.scrollHeight > ${maxAvailHeight} && fs > 18) {
+            fs -= 1;
+            box.style.fontSize = fs + "px";
+          }
         })()`
       );
       await page.screenshot({
@@ -1506,7 +1543,7 @@ async function fastApplyMergedScenarioNarration(
   const origDurMs = Math.round(origDurSec * 1000);
   const W = Math.floor((origProbe.width || 1920) / 2) * 2;
   const H = Math.floor((origProbe.height || 1080) / 2) * 2;
-  const stripHeight = 180;
+  const stripHeight = Math.min(H, SUBTITLE_STRIP_HEIGHT);
 
   let fps = 60;
   let pixFmt = "yuvj420p";
@@ -1852,7 +1889,7 @@ async function fastApplyMergedScenarioNarration(
       narration.introToc.summary = `총 ${mergedFromSlugs.length}개 주요 시나리오(${shortModuleLabels.join(
         " · "
       )})의 핵심 개념과 상세 사용 방법을 순서대로 안내합니다.`;
-      if (!narration.introToc.title || narration.introToc.title === "그룹웨어 사용 매뉴얼") {
+      if (!narration.introToc.title || narration.introToc.title === "그룹웨어 사용 매뉴얼" || narration.introToc.title === "사용 매뉴얼") {
         narration.introToc.title = `${siteBrand.siteName} 주요 시나리오 목차`;
       }
     }
@@ -2010,9 +2047,8 @@ async function fastApplyMergedScenarioNarration(
     } else if (finalCues.length >= 2 && narration.introToc) {
       const cue0 = finalCues[0];
       const cue1 = finalCues[1];
-      const coverText = String(
-        cue0?.text || `${siteBrand.siteName} 그룹웨어 사용 매뉴얼 영상을 시작합니다.`
-      ).trim();
+      const coverCopy = resolveCoverSlideCopy(siteBrand);
+      const coverText = String(cue0?.text || coverCopy.openingText).trim();
       const masterText = String(cue1?.text || "").trim();
 
       const coverMp3 = cue0?.audioFile
@@ -2037,8 +2073,8 @@ async function fastApplyMergedScenarioNarration(
       const coverPngPath = path.join(sDir, "master-cover-slide.png");
       const coverHtml = buildCoverSlideHtmlDocument({
         siteBrand,
-        title: "그룹웨어 사용 매뉴얼",
-        subtitle: `${siteBrand.siteName} 주요 업무 모듈별 핵심 기능 및 표준 사용 절차를 안내합니다.`,
+        title: coverCopy.title,
+        subtitle: coverCopy.subtitle,
         chapterTitles: shortModuleLabels,
         width: W,
         height: H,
@@ -2477,7 +2513,7 @@ export async function fastApplyNarrationToRenderedMp4(
   const W = Math.floor(((baseProbe.width || baseMeta.width || 1920)) / 2) * 2;
   const H = Math.floor(((baseProbe.height || baseMeta.height || 1080)) / 2) * 2;
   const fps = baseMeta.fps || 30;
-  const stripHeight = 180;
+  const stripHeight = Math.min(H, SUBTITLE_STRIP_HEIGHT);
 
   const oldIntroSec = Math.max(0, Number(((baseMeta.bakedIntroDurationMs || 0) / 1000).toFixed(3)));
   const slidePngPath = path.join(sDir, "intro-slide-render.png");
@@ -2903,7 +2939,7 @@ export async function fastApplyPartialBlurToOutputMp4(params: {
 
     const W = Math.floor((outGop.width || 1920) / 2) * 2;
     const H = Math.floor((outGop.height || 1080) / 2) * 2;
-    const stripHeight = 180;
+    const stripHeight = Math.min(H, SUBTITLE_STRIP_HEIGHT);
     const midFramesCount = gopWin.kNextFrame - gopWin.kPrevFrame;
     const kPrevSec = gopWin.kPrevFrame / fps;
     const kNextSec = gopWin.kNextFrame / fps;

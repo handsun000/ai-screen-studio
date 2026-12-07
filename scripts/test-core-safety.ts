@@ -23,6 +23,7 @@ import {
 import { DEFAULT_GROUPWARE_PROJECTS } from "../src/services/configManager";
 import { listScenarios } from "../src/services/scenarioManager";
 import { computeSmartPostClickWaitMs, ActionRecorderService } from "../src/services/actionRecorderService";
+import { resolveCoverSlideCopy } from "../src/services/slideVideoComposer";
 import type { SelfHealResolutionType } from "../src/services/elementSelfHealer";
 import {
   computeSelectorSpecificityScore,
@@ -276,8 +277,85 @@ async function runTests() {
   assert(styleCssSrc.includes(".action-heal-badge") && styleCssSrc.includes(".btn-recorder-del-ev"), "style.css styles heal badges and recorder delete button");
   assert(recSrc.includes("__sd_btn_undo") && recSrc.includes("__screenDemoUndoLastEvent"), "Browser HUD injects live undo button");
 
+  // 10. Nested popup stack & duplicate closePopup guard checks
+  console.log("\n[10/10] Checking nested popup parent focus, closePopup guard & modal .layer_pop scoping...");
+  assert(
+    recSrc.includes("recordedPageStack") &&
+      recSrc.includes("removePageAndFocusParent") &&
+      recSrc.includes("isClosedByRecentButtonClick") &&
+      recSrc.includes("lastClosePopupRecordedAtByPage"),
+    "ActionRecorderService tracks nested recordedPageStack & suppresses redundant button-triggered closePopup"
+  );
+  assert(
+    recordTsSrc.includes("lastClickClosedPopup") &&
+      recordTsSrc.includes("skipDuplicateClosePopup") &&
+      recordTsSrc.includes("pendingPopupSettlement") &&
+      recordTsSrc.includes(".layer_pop:visible"),
+    "record.ts guards against duplicate closePopup, awaits pending popup settlement, and includes .layer_pop in z-index modal scoping"
+  );
+
+  // Simulate 2-level nested popup stack parent focus restoration on ActionRecorderService
+  const stackSvc = new ActionRecorderService();
+  const fakeMain = { isClosed: () => false, bringToFront: async () => {}, url: () => "https://example.com/main" } as any;
+  let focusedTarget = "";
+  const fakePopup1 = {
+    isClosed: () => false,
+    bringToFront: async () => { focusedTarget = "popup1"; },
+    url: () => "https://example.com/pop1",
+  } as any;
+  const fakePopup2 = {
+    isClosed: () => true,
+    bringToFront: async () => { focusedTarget = "popup2"; },
+    url: () => "https://example.com/pop2",
+  } as any;
+  (stackSvc as any).mainPage = fakeMain;
+  (stackSvc as any).recordedPageStack = [fakeMain, fakePopup1, fakePopup2];
+  const returnedParent = (stackSvc as any).removePageAndFocusParent(fakePopup2);
+  assert(
+    returnedParent === fakePopup1 &&
+      focusedTarget === "popup1" &&
+      (stackSvc as any).recordedPageStack.length === 2,
+    "Closing nested popup2 focuses immediate parent popup1 instead of dropping to mainPage"
+  );
+  assert(
+    serverSrc.indexOf('"/api/video-edit/merge/status"') !== -1 &&
+      serverSrc.indexOf('"/api/video-edit/merge/status"') < serverSrc.indexOf('"/api/video-edit/:slug/status"'),
+    "dashboard-server registers /api/video-edit/merge/status before parameterized /:slug/status"
+  );
+
+  console.log("\n[11/11] Checking site-brand-consistent cover slide copy resolution...");
+  const gwCover = resolveCoverSlideCopy({
+    siteName: "부천대학교",
+    manualBadge: "그룹웨어 사용 매뉴얼",
+  });
+  assert(
+    gwCover.title === "그룹웨어 사용 매뉴얼" &&
+      gwCover.subtitle.includes("주요 업무 모듈별") &&
+      gwCover.openingText === "부천대학교 그룹웨어 사용 매뉴얼 영상을 시작합니다.",
+    "Cached groupware siteBrand preserves exact groupware cover slide copy"
+  );
+  const ghCover = resolveCoverSlideCopy({
+    siteName: "GitHub",
+    manualBadge: "GitHub 사용 매뉴얼",
+  });
+  assert(
+    ghCover.title === "GitHub 사용 매뉴얼" &&
+      !ghCover.subtitle.includes("그룹웨어") &&
+      ghCover.openingText === "GitHub 사용 매뉴얼 영상을 시작합니다.",
+    "Non-groupware siteBrand renders site-specific cover copy without duplicating siteName or forcing groupware"
+  );
+  const todoCover = resolveCoverSlideCopy({
+    siteName: "TodoMVC",
+    manualBadge: "할 일 관리 시스템 매뉴얼",
+  });
+  assert(
+    todoCover.title === "할 일 관리 시스템 매뉴얼" &&
+      todoCover.openingText === "TodoMVC 할 일 관리 시스템 매뉴얼 영상을 시작합니다.",
+    "Custom manualBadge on non-groupware siteBrand is preserved on cover slide"
+  );
+
   console.log("\n=======================================================");
-  console.log("🎉 All 9 Core Safety, Undo & Heal Badge checks passed! (0 errors)");
+  console.log("🎉 All 11 Core Safety, Undo, Nested Popup, Heal Badge & Cover Brand checks passed! (0 errors)");
   console.log("=======================================================\n");
 }
 

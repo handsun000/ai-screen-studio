@@ -1,5 +1,22 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.3.1 (2026-12-07 · v0.3.0 이후 후속 개선)
+
+1. **중첩 팝업(2단 이상) 닫기 및 모달 스코핑 안정화 (`actionRecorderService.ts`, `scripts/record.ts`)**:
+   * 스포이드 녹화 중 팝업1 → 팝업2 구조에서 팝업2 닫기 시 `mainPage`가 아닌 직전 부모 창(`popup1`)으로 포커스를 복귀하도록 `recordedPageStack` 및 `removePageAndFocusParent` 도입
+   * 웹페이지 자체 닫기/확인/취소 버튼 `click` 직후 창이 스스로 닫힐 때 중복 `closePopup` 기록 억제(`lastEventOnPage`) 및 재생 시 후속 액션이 현재 창을 가리키면 중복 닫기를 건너뛰는 `skipDuplicateClosePopup` 방어 추가
+   * `context.on("page")` 초기화 레이스 방어(`pendingPopupSettlement`) 및 모달 `z-index` 탐색 대상에 `.layer_pop:visible` 포함 (`scripts/test-core-safety.ts` `[10/11]` 회귀 테스트 추가)
+2. **영상 합치기 실시간 진행률 및 중지 기능 (`videoEditorService.ts`, `dashboard-server.ts`, `dashboard/`)**:
+   * `mergeRenderedVideos` / `mergeAsSingleVideo` / `mergeAsChaptersVideo` / `concatClipsFastOrReencode`에 `ffmpeg -progress pipe:1` 기반 진행률(`onProgress`)과 프로세스 트리 중지(`stopActiveMerge`, `POST /api/video-edit/merge/stop`) 연동
+   * `/api/record/stream` SSE `studio-job-progress` (`jobType: "video-merge"`)로 병합 드로어(`#video-merge-progress-wrap`, `#btn-stop-video-merge`) 및 우측 하단 플로팅 도크(`#background-render-dock`) 실시간 연동 (`GET /api/video-edit/merge/status` 라우트 순서 보정 포함)
+3. **빠른 재합성 자막 스트립 상단 잘림 해결 (`slideVideoComposer.ts`)**:
+   * `renderSubtitleStripsBatch` 및 호출부 3곳(`fastApplyMergedScenarioNarration`, `fastApplyNarrationToRenderedMp4`, GOP 부분 재합성)의 고정 스트립 높이를 `180px` → `SUBTITLE_STRIP_HEIGHT = 320px`로 상향하고, 초장문 대본 시 자동 폰트 축소(`27px` → 최소 `18px`) 안전장치 추가
+4. **표지 슬라이드 사이트 브랜드 일관성 및 비-그룹웨어 범용화 (`slideVideoComposer.ts`, `videoEditorService.ts`, `siteBrandService.ts`, `narrationService.ts`, `IntroTocOverlay.tsx`, `dashboard/app.js`)**:
+   * `resolveCoverSlideCopy(siteBrand)`를 도입하여 통합 병합 표지(`buildCoverSlideHtmlDocument` 및 `mergeAsChaptersVideo` / `fastApplyMergedScenarioNarration`)에서 `"그룹웨어 사용 매뉴얼"` 하드코딩을 제거하고 `data/_site_brands/<host>/brand.json`에 최초 추출·캐싱된 `siteBrand.manualBadge`·`siteBrand.siteName`을 그대로 유지·표시
+   * 기존 그룹웨어 사이트(`gw.bc.ac.kr` 등)의 표지·음성 문구는 동일하게 보존하면서 비-그룹웨어 사이트(`TodoMVC`, `GitHub` 등)는 사이트별 배지와 범용 부제로 표시되도록 개선 (`scripts/test-core-safety.ts` `[11/11]` 회귀 테스트 추가)
+5. **AI CLI 기본 모델 및 로컬 시나리오 정리 (`aiClient.ts`, `dashboard/app.js`, `.gitignore`)**:
+   * NAON CODE 기본 모델 ID를 `qwen38-fn-NAON`으로 정렬하고 로컬 작업용 시나리오 폴더(`data/ai_gw_ak*/`, `data/merge2/`, `data/unified-search-ai-summary/`) `.gitignore` 추가
+
 ## v0.3.0 주요 업데이트
 
 1. **스포이드·녹화 엔진 정밀도 고도화 (`actionRecorderService.ts`, `scripts/record.ts`)**:

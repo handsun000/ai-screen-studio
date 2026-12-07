@@ -757,11 +757,12 @@ export function resolveSiteBrandForScenario(slug: string): SiteBrandProfile {
 
   const hostKey = getHostKeyFromUrl(originUrl);
   const baseDomain = getBaseDomainFromHostKey(hostKey);
+  const fallbackSiteName = baseDomain || hostKey || "웹 서비스";
   return {
     hostKey,
     originUrl,
-    siteName: baseDomain || hostKey || "그룹웨어",
-    manualBadge: "그룹웨어 사용 매뉴얼",
+    siteName: fallbackSiteName,
+    manualBadge: `${fallbackSiteName} 사용 매뉴얼`,
     tagline: "",
     primaryColor: "#0068FF",
     secondaryColor: "#0047B3",
@@ -1021,13 +1022,16 @@ export async function ensureSiteBrandForScenario(
     .map((a) => a.description)
     .filter(Boolean);
 
+  const baseDomain = getBaseDomainFromHostKey(hostKey || originUrl);
   let siteName = stripVersionInfo(
     sibling?.profile?.siteName && sibling.profile.siteName !== "그룹웨어"
       ? sibling.profile.siteName
-      : domMeta?.logoAlt || domMeta?.logoText || domMeta?.title || "그룹웨어"
+      : domMeta?.logoAlt || domMeta?.logoText || domMeta?.title || baseDomain || "웹 서비스"
   );
   if (siteName.length > 22) siteName = siteName.slice(0, 22).trim();
-  let manualBadge = sibling?.profile?.manualBadge || "그룹웨어 사용 매뉴얼";
+  let manualBadge =
+    sibling?.profile?.manualBadge ||
+    (siteName && siteName !== "그룹웨어" ? `${siteName} 사용 매뉴얼` : "시스템 사용 매뉴얼");
   const hasGoodVisualColor =
     visualExtracted.primaryColor && visualExtracted.primaryColor !== "#814804";
   let primaryColor =
@@ -1102,11 +1106,12 @@ export async function ensureSiteBrandForScenario(
 
   const synced = syncBrandAssetsToPublicAndDashboard(hostKey);
 
+  const resolvedSiteName = siteName || baseDomain || "웹 서비스";
   const profile: SiteBrandProfile = {
     hostKey,
     originUrl,
-    siteName: siteName || "그룹웨어",
-    manualBadge: manualBadge || "그룹웨어 사용 매뉴얼",
+    siteName: resolvedSiteName,
+    manualBadge: manualBadge || `${resolvedSiteName} 사용 매뉴얼`,
     tagline: "",
     primaryColor,
     secondaryColor,

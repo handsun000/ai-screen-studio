@@ -70,6 +70,31 @@ export class ActionRecorderService {
   private statusMessage = "대기 중";
   private eventListeners = new Set<(status: RecorderSessionStatus) => void>();
   private closingPopupPages = new WeakSet<Page>();
+  private recordedPageStack: Page[] = [];
+  private lastEventOnPage = new WeakMap<
+    Page,
+    {
+      kind: RecordedRawEvent["kind"];
+      label: string;
+      selector: string;
+      targetHtml?: string;
+      timestamp: number;
+    }
+  >();
+  private lastClosePopupRecordedAtByPage = new WeakMap<Page, number>();
+
+  private removePageAndFocusParent(closedPage: Page): Page | null {
+    const idx = this.recordedPageStack.indexOf(closedPage);
+    if (idx !== -1) this.recordedPageStack.splice(idx, 1);
+    this.recordedPageStack = this.recordedPageStack.filter((pg) => !pg.isClosed());
+    const parentPage =
+      this.recordedPageStack[this.recordedPageStack.length - 1] ||
+      (this.mainPage && !this.mainPage.isClosed() ? this.mainPage : null);
+    if (parentPage && !parentPage.isClosed()) {
+      void parentPage.bringToFront().catch(() => {});
+    }
+    return parentPage;
+  }
 
   public getActivePage(): Page | null {
     if (!this.context) return null;
@@ -490,6 +515,10 @@ export class ActionRecorderService {
       throw syntaxErr;
     }
     this.context.on("page", (p) => {
+      this.recordedPageStack = this.recordedPageStack.filter((pg) => !pg.isClosed());
+      if (!this.recordedPageStack.includes(p)) {
+        this.recordedPageStack.push(p);
+      }
       p.on("dialog", async (dialog) => {
         console.log(`[Live Action Recorder] 브라우저 알림창 자동 수락: "${dialog.message()}"`);
         await dialog.accept().catch(() => {});
@@ -501,6 +530,7 @@ export class ActionRecorderService {
         frame.evaluate(injectedScriptContent).catch(() => {});
       });
       p.on("close", () => {
+        const parentPage = this.removePageAndFocusParent(p);
         if (
           this.active &&
           this.mainPage &&
@@ -508,20 +538,31 @@ export class ActionRecorderService {
           p !== this.mainPage &&
           !this.closingPopupPages.has(p)
         ) {
-          const last = this.events[this.events.length - 1];
-          const justRecordedClosePopup =
-            last && last.kind === "closePopup" && Date.now() - last.timestamp < 1000;
-          if (!justRecordedClosePopup) {
+          const lastPageEvt = this.lastEventOnPage.get(p);
+          const isClosedByRecentButtonClick = Boolean(
+            lastPageEvt &&
+              lastPageEvt.kind === "click" &&
+              Date.now() - lastPageEvt.timestamp < 1500 &&
+              /닫기|취소|확인|저장|완료|적용|선택|close|cancel|confirm|btn_close|save/i.test(
+                `${lastPageEvt.label} ${lastPageEvt.selector} ${lastPageEvt.targetHtml || ""}`
+              )
+          );
+          const lastClosedAt = this.lastClosePopupRecordedAtByPage.get(p) || 0;
+          const justRecordedCloseForThisPage = Date.now() - lastClosedAt < 1000;
+          if (!isClosedByRecentButtonClick && !justRecordedCloseForThisPage) {
+            this.lastClosePopupRecordedAtByPage.set(p, Date.now());
             this.recordRawEvent({
               kind: "closePopup",
               selector: "",
               tagName: "window",
-              label: "열린 팝업 창 닫고 부모 창으로 복귀",
+              label:
+                parentPage && parentPage !== this.mainPage
+                  ? "열린 팝업 창 닫고 이전 팝업 창으로 복귀"
+                  : "열린 팝업 창 닫고 부모 창으로 복귀",
               pageUrl: p.url() || "",
               inModal: false,
             });
           }
-          void this.mainPage.bringToFront().catch(() => {});
           void this.syncHudLastStepOnActivePages();
         }
       });
@@ -533,6 +574,18 @@ export class ActionRecorderService {
       (source, payload: Omit<RecordedRawEvent, "seq" | "timestamp">) => {
         if (!this.active || !payload) return;
         try {
+          if (source?.page) {
+            if (!this.recordedPageStack.includes(source.page) && !source.page.isClosed()) {
+              this.recordedPageStack.push(source.page);
+            }
+            this.lastEventOnPage.set(source.page, {
+              kind: payload.kind,
+              label: payload.label || "",
+              selector: payload.selector || "",
+              targetHtml: payload.targetHtml,
+              timestamp: Date.now(),
+            });
+          }
           if (source?.frame && source?.page && source.frame !== source.page.mainFrame()) {
             const fName = source.frame.name();
             if (fName && (!payload.iframe || payload.iframe.includes(","))) {
@@ -619,20 +672,26 @@ export class ActionRecorderService {
       );
 
       // If the user clicked the HUD button inside a child popup window (while the main window is still open),
-      // record a closePopup step, close ONLY the popup window, and return focus to the main window!
+      // record a closePopup step, close ONLY the popup window, and return focus to its immediate parent window!
       if ((mode === "close_popup" || isChildPopupPage) && mode !== "force_finish" && callerPage) {
-        console.log(`[Live Action Recorder] 팝업 창에서 완료/닫기 버튼 클릭 감지 -> 팝업 닫기 동작 기록 후 부모 메인 창으로 시범을 이어갑니다.`);
+        console.log(`[Live Action Recorder] 팝업 창에서 완료/닫기 버튼 클릭 감지 -> 팝업 닫기 동작 기록 후 직전 부모 창으로 시범을 이어갑니다.`);
+        const remainingParent =
+          this.recordedPageStack.filter((pg) => pg !== callerPage && !pg.isClosed()).slice(-1)[0] ||
+          this.mainPage;
         if (isChildPopupPage) {
           this.closingPopupPages.add(callerPage);
-          const last = this.events[this.events.length - 1];
-          const justRecordedClosePopup =
-            last && last.kind === "closePopup" && Date.now() - last.timestamp < 1000;
-          if (!justRecordedClosePopup) {
+          const lastClosedAt = this.lastClosePopupRecordedAtByPage.get(callerPage) || 0;
+          const justRecordedCloseForThisPage = Date.now() - lastClosedAt < 1000;
+          if (!justRecordedCloseForThisPage) {
+            this.lastClosePopupRecordedAtByPage.set(callerPage, Date.now());
             this.recordRawEvent({
               kind: "closePopup",
               selector: "",
               tagName: "window",
-              label: "열린 팝업 창 닫고 부모 창으로 복귀",
+              label:
+                remainingParent && remainingParent !== this.mainPage
+                  ? "열린 팝업 창 닫고 이전 팝업 창으로 복귀"
+                  : "열린 팝업 창 닫고 부모 창으로 복귀",
               pageUrl: callerPage.url() || "",
               inModal: false,
             });
@@ -663,10 +722,11 @@ export class ActionRecorderService {
             try { window.close(); } catch {}
           }).catch(() => {});
         }
-        if (this.mainPage && !this.mainPage.isClosed()) {
-          await this.mainPage.bringToFront().catch(() => {});
-        }
-        this.statusMessage = "🪟 팝업 창을 닫고 부모 창으로 복귀했습니다. 부모 창에서 후속 시범을 진행한 뒤 우측 하단 [✅ 시범 완료]를 눌러주세요.";
+        const parentPage = this.removePageAndFocusParent(callerPage);
+        this.statusMessage =
+          parentPage && parentPage !== this.mainPage
+            ? "🪟 하위 팝업 창을 닫고 이전 팝업 창으로 복귀했습니다. 이어서 시범을 진행해 주세요."
+            : "🪟 팝업 창을 닫고 부모 창으로 복귀했습니다. 부모 창에서 후속 시범을 진행한 뒤 우측 하단 [✅ 시범 완료]를 눌러주세요.";
         this.notifyListeners();
         void this.syncHudLastStepOnActivePages();
         return { handled: true, closedPopup: true };
@@ -686,6 +746,7 @@ export class ActionRecorderService {
 
     const page = await this.context.newPage();
     this.mainPage = page;
+    this.recordedPageStack = [page];
 
     // Belt-and-suspenders: also ensure script is injected on every frame navigation / dynamic iframe load
     page.on("framenavigated", (frame) => {

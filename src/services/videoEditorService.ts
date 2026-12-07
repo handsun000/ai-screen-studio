@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { spawn, spawnSync } from "child_process";
+import { spawn, spawnSync, type ChildProcess } from "child_process";
 import { getNarration, saveNarrationFile } from "./narrationService";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
 import {
@@ -11,6 +11,7 @@ import {
   ensureRenderedBaseVideo,
   fastApplyNarrationToRenderedMp4,
   renderSlideHtmlToPng,
+  resolveCoverSlideCopy,
   type RenderedBaseMeta,
 } from "./slideVideoComposer";
 import { videoTimeMsToCompTimeMs } from "../components/FrameMapper";
@@ -24,7 +25,12 @@ const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 function runCommandAsync(
   command: string,
   args: string[],
-  options: { cwd?: string; timeoutMs?: number; onStdoutChunk?: (chunk: string) => void } = {}
+  options: {
+    cwd?: string;
+    timeoutMs?: number;
+    onStdoutChunk?: (chunk: string) => void;
+    onSpawn?: (child: ChildProcess | null) => void;
+  } = {}
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
@@ -32,6 +38,7 @@ function runCommandAsync(
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    options.onSpawn?.(child);
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -40,6 +47,7 @@ function runCommandAsync(
       timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        options.onSpawn?.(null);
         try {
           child.kill();
         } catch {}
@@ -57,12 +65,14 @@ function runCommandAsync(
     child.on("error", (err) => {
       if (settled) return;
       settled = true;
+      options.onSpawn?.(null);
       if (timer) clearTimeout(timer);
       resolve({ status: -1, stdout, stderr: err.message });
     });
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
+      options.onSpawn?.(null);
       if (timer) clearTimeout(timer);
       resolve({ status: code ?? 1, stdout, stderr });
     });
@@ -99,6 +109,72 @@ export interface VideoMergeResult {
   videoUrl: string;
   downloadUrl: string;
   usedFastCopy: boolean;
+}
+
+export interface ActiveMergeJobState {
+  outputSlug: string;
+  slugs: string[];
+  status: "running" | "completed" | "stopped" | "failed";
+  percent: number;
+  stage: string;
+  startTime: number;
+  endTime?: number;
+  error?: string;
+}
+
+let activeMergeChild: ChildProcess | null = null;
+let activeMergeCancelled = false;
+let activeMergeJob: ActiveMergeJobState | null = null;
+
+function killChildProcessTree(child: ChildProcess | null) {
+  if (!child) return;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    }
+  } catch {}
+  try {
+    child.kill("SIGKILL");
+  } catch {}
+}
+
+export function getActiveMergeStatus(): ActiveMergeJobState | null {
+  return activeMergeJob ? { ...activeMergeJob } : null;
+}
+
+export function stopActiveMerge(): { stopped: boolean; state: ActiveMergeJobState | null } {
+  if (!activeMergeJob || activeMergeJob.status !== "running") {
+    return { stopped: false, state: getActiveMergeStatus() };
+  }
+  activeMergeCancelled = true;
+  activeMergeJob.status = "stopped";
+  activeMergeJob.stage = "사용자에 의해 영상 병합이 중지되었습니다.";
+  activeMergeJob.endTime = Date.now();
+  const child = activeMergeChild;
+  activeMergeChild = null;
+  killChildProcessTree(child);
+  return { stopped: true, state: getActiveMergeStatus() };
+}
+
+function throwIfMergeCancelled() {
+  if (activeMergeCancelled) {
+    throw new Error("사용자에 의해 영상 병합이 중지되었습니다.");
+  }
+}
+
+function extractFfmpegProgressRatio(chunk: string, expectedOutMs: number): number | null {
+  const matches = chunk.match(/out_time_us=(\d+)|out_time_ms=(\d+)/g);
+  if (!matches || matches.length === 0) return null;
+  const last = matches[matches.length - 1];
+  const m = last.match(/out_time_us=(\d+)|out_time_ms=(\d+)/);
+  if (!m) return null;
+  const rawUs = Number(m[1] || m[2] || 0);
+  const curMs = rawUs / 1000;
+  const safeExpectedMs = Math.max(1000, expectedOutMs);
+  return Math.max(0, Math.min(1, curMs / safeExpectedMs));
 }
 
 function probeVideoDurationSec(mp4Path: string): number {
@@ -236,19 +312,16 @@ async function runFfmpegWithProgress(
     ...ffmpegArgs.slice(3),
   ];
   let lastReportedPct = 18;
-  const safeExpectedMs = Math.max(1000, expectedOutMs);
   const ffRes = await runCommandAsync("ffmpeg", ffProgArgs, {
     onStdoutChunk: (chunk) => {
-      const m = chunk.match(/out_time_us=(\d+)|out_time_ms=(\d+)/);
-      if (m) {
-        const rawUs = Number(m[1] || m[2] || 0);
-        const curMs = rawUs / 1000;
-        const pct = Math.min(72, Math.max(20, Math.round(18 + (curMs / safeExpectedMs) * 54)));
+      const ratio = extractFfmpegProgressRatio(chunk, expectedOutMs);
+      if (ratio !== null) {
+        const pct = Math.min(72, Math.max(20, Math.round(18 + ratio * 54)));
         if (pct >= lastReportedPct + 4) {
           lastReportedPct = pct;
           onProgress?.(
             pct,
-            `${progressLabel} (${Math.min(100, Math.round((curMs / safeExpectedMs) * 100))}%)`
+            `${progressLabel} (${Math.min(100, Math.round(ratio * 100))}%)`
           );
         }
       }
@@ -1703,35 +1776,59 @@ async function concatClipsFastOrReencode(params: {
   targetH: number;
   targetFps: 30 | 60;
   errorLabel: string;
+  onProgress?: (percent: number, stage: string) => void;
+  progressRange?: [number, number];
+  registerChild?: (child: ChildProcess | null) => void;
 }): Promise<{ usedFastCopy: boolean }> {
-  const { clips, tmpOutPath, targetW, targetH, targetFps, errorLabel } = params;
+  const {
+    clips,
+    tmpOutPath,
+    targetW,
+    targetH,
+    targetFps,
+    errorLabel,
+    onProgress,
+    progressRange = [38, 90],
+    registerChild,
+  } = params;
   const expectedDurSec = clips.reduce((acc, c) => acc + Math.max(0, c.meta.durationSec), 0);
+  const expectedOutMs = Math.max(1000, expectedDurSec * 1000);
+  const [startPct, endPct] = progressRange;
+
+  throwIfMergeCancelled();
 
   if (canUseFastCopyConcat(clips, targetW, targetH, targetFps)) {
     const concatListPath = `${tmpOutPath}.concat.txt`;
     const listLines = clips.map((c) => `file '${c.mp4Path.replace(/'/g, "'\\''")}'`);
     fs.writeFileSync(concatListPath, listLines.join("\n"), "utf-8");
+    onProgress?.(startPct, "무손실 고속 병합(FastCopy) 진행 중...");
     try {
-      const fastRes = await runCommandAsync("ffmpeg", [
-        "-y",
-        "-v",
-        "error",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        concatListPath,
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        tmpOutPath,
-      ]);
+      const fastRes = await runCommandAsync(
+        "ffmpeg",
+        [
+          "-y",
+          "-v",
+          "error",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          concatListPath,
+          "-c",
+          "copy",
+          "-movflags",
+          "+faststart",
+          tmpOutPath,
+        ],
+        { onSpawn: registerChild }
+      );
+      throwIfMergeCancelled();
       if (fastRes.status === 0 && fs.existsSync(tmpOutPath)) {
         const fastDur = probeVideoDurationSec(tmpOutPath);
         const tolSec = Math.max(2.0, clips.length * 0.8);
         if (fastDur > 0.5 && Math.abs(fastDur - expectedDurSec) <= tolSec) {
+          onProgress?.(endPct, "무손실 고속 병합(FastCopy) 완료");
           return { usedFastCopy: true };
         }
         console.warn(
@@ -1750,7 +1847,10 @@ async function concatClipsFastOrReencode(params: {
     }
   }
 
-  const inputArgs: string[] = ["-y", "-v", "error"];
+  throwIfMergeCancelled();
+  onProgress?.(startPct, `영상 재인코딩 병합 중 (0% · 0/${Math.round(expectedDurSec)}초)`);
+
+  const inputArgs: string[] = ["-y", "-v", "error", "-progress", "pipe:1", "-nostats"];
   for (const item of clips) {
     inputArgs.push("-i", item.mp4Path);
   }
@@ -1802,7 +1902,26 @@ async function concatClipsFastOrReencode(params: {
     tmpOutPath,
   ];
 
-  const ffRes = await runCommandAsync("ffmpeg", reencodeArgs);
+  let lastReportedPct = startPct;
+  const ffRes = await runCommandAsync("ffmpeg", reencodeArgs, {
+    onSpawn: registerChild,
+    onStdoutChunk: (chunk) => {
+      const ratio = extractFfmpegProgressRatio(chunk, expectedOutMs);
+      if (ratio !== null) {
+        const mappedPct = Math.min(endPct, Math.max(startPct, Math.round(startPct + ratio * (endPct - startPct))));
+        if (mappedPct >= lastReportedPct + 2 || ratio >= 0.99) {
+          lastReportedPct = mappedPct;
+          const encodePct = Math.min(100, Math.round(ratio * 100));
+          const encodedSec = Math.min(Math.round(expectedDurSec), Math.round(ratio * expectedDurSec));
+          onProgress?.(
+            mappedPct,
+            `영상 재인코딩 병합 중 (${encodePct}% · ${encodedSec}/${Math.round(expectedDurSec)}초)`
+          );
+        }
+      }
+    },
+  });
+  throwIfMergeCancelled();
   if (ffRes.status !== 0 || !fs.existsSync(tmpOutPath)) {
     throw new Error(`${errorLabel}: ${ffRes.stderr || "알 수 없는 오류"}`);
   }
@@ -1952,8 +2071,20 @@ async function mergeAsSingleVideo(params: {
   publicNarrationDir: string;
   outputDir: string;
   tempCleanupFiles: string[];
+  reportProgress?: (percent: number, stage: string) => void;
+  registerChild?: (child: ChildProcess | null) => void;
 }): Promise<VideoMergeResult> {
-  const { rawSlugs, targetSlug, mergedDataDir, mergedAudioDir, publicNarrationDir, outputDir, tempCleanupFiles } = params;
+  const {
+    rawSlugs,
+    targetSlug,
+    mergedDataDir,
+    mergedAudioDir,
+    publicNarrationDir,
+    outputDir,
+    tempCleanupFiles,
+    reportProgress,
+    registerChild,
+  } = params;
 
   // 1. Prepare source body clips
   const sourceFiles: {
@@ -1964,8 +2095,13 @@ async function mergeAsSingleVideo(params: {
     introDurationMs: number;
   }[] = [];
 
-  for (const slug of rawSlugs) {
+  for (let sIdx = 0; sIdx < rawSlugs.length; sIdx++) {
+    const slug = rawSlugs[sIdx];
+    throwIfMergeCancelled();
+    const prepPct = Math.round(6 + (sIdx / Math.max(1, rawSlugs.length)) * 14);
+    reportProgress?.(prepPct, `챕터 본문 준비 중 (${sIdx + 1}/${rawSlugs.length}: ${slug})`);
     const bodyInfo = await getScenarioPureBodyVideoAsync(slug, targetSlug, outputDir, tempCleanupFiles);
+    throwIfMergeCancelled();
     const mixedTmp = path.join(outputDir, `${targetSlug}_ch_${slug}_body_mixed.mp4`);
     const finalMp4 = await mixScenarioNarrationAudioIntoRawVideoAsync(
       slug,
@@ -1974,6 +2110,7 @@ async function mergeAsSingleVideo(params: {
       (c) => !c.isIntro,
       bodyInfo.introDurationMs
     );
+    throwIfMergeCancelled();
     if (finalMp4 === mixedTmp) tempCleanupFiles.push(mixedTmp);
     const meta = probeClipMeta(finalMp4);
     if (meta.durationSec <= 0.1) {
@@ -2051,6 +2188,9 @@ async function mergeAsSingleVideo(params: {
   const singleAudioMp3Path = path.join(mergedAudioDir, singleAudioFileName);
   const publicSingleAudioPath = path.join(publicNarrationDir, singleAudioFileName);
 
+  throwIfMergeCancelled();
+  reportProgress?.(22, "통합 오프닝 안내 음성(TTS) 생성 중...");
+
   try {
     await runCommandAsync(
       "python",
@@ -2066,7 +2206,7 @@ async function mergeAsSingleVideo(params: {
         "--write-media",
         singleAudioMp3Path,
       ],
-      { cwd: ROOT_DIR, timeoutMs: 25000 }
+      { cwd: ROOT_DIR, timeoutMs: 25000, onSpawn: registerChild }
     );
     if (fs.existsSync(singleAudioMp3Path)) {
       fs.copyFileSync(singleAudioMp3Path, publicSingleAudioPath);
@@ -2074,6 +2214,9 @@ async function mergeAsSingleVideo(params: {
   } catch (ttsErr) {
     console.warn("[Single Intro TTS] 오프닝 음성 합성 경고:", ttsErr);
   }
+
+  throwIfMergeCancelled();
+  reportProgress?.(28, "통합 오프닝 슬라이드 영상 인코딩 중...");
 
   const singleAudioDurSec = fs.existsSync(singleAudioMp3Path)
     ? probeVideoDurationSec(singleAudioMp3Path) || 4.2
@@ -2087,7 +2230,7 @@ async function mergeAsSingleVideo(params: {
 
   const singleTocConfig: IntroTocConfig = {
     enabled: true,
-    badge: siteBrand.manualBadge || "그룹웨어 사용 매뉴얼",
+    badge: siteBrand.manualBadge || resolveCoverSlideCopy(siteBrand).title,
     title: unifiedTitle,
     summary: `총 ${rawSlugs.length}개 단계(${shortModuleLabels.join(" ➜ ")})의 상세 사용 방법을 순서대로 안내합니다.`,
     items: singleTocItems.slice(0, 8),
@@ -2125,6 +2268,7 @@ async function mergeAsSingleVideo(params: {
 
   const outMp4Path = path.join(outputDir, `${targetSlug}.mp4`);
   const tmpOutPath = path.join(outputDir, `${targetSlug}_concat_tmp.mp4`);
+  tempCleanupFiles.push(tmpOutPath);
 
   let usedFastCopy = false;
   try {
@@ -2135,16 +2279,22 @@ async function mergeAsSingleVideo(params: {
       targetH,
       targetFps,
       errorLabel: "FFmpeg 단일 영상 병합 실패",
+      onProgress: reportProgress,
+      progressRange: [36, 90],
+      registerChild,
     });
     usedFastCopy = concatRes.usedFastCopy;
   } finally {
     for (const tf of tempCleanupFiles) {
+      if (tf === tmpOutPath && !activeMergeCancelled) continue;
       try {
         if (fs.existsSync(tf)) fs.unlinkSync(tf);
       } catch {}
     }
   }
 
+  throwIfMergeCancelled();
+  reportProgress?.(92, "병합 타임라인 및 자막/오디오 메타데이터 저장 중...");
   replaceFileSafeWindows(tmpOutPath, outMp4Path);
 
   const mergedRecordingPath = path.join(mergedDataDir, "recording.mp4");
@@ -2438,7 +2588,12 @@ export async function mergeRenderedVideos(options: {
   slugs: string[];
   outputSlug?: string;
   mergeMode?: "single" | "chapters" | "auto";
+  onProgress?: (percent: number, stage: string) => void;
 }): Promise<VideoMergeResult> {
+  if (activeMergeJob && activeMergeJob.status === "running") {
+    throw new Error(`이미 '${activeMergeJob.outputSlug}' 영상 병합 작업이 진행 중입니다. 완료 또는 중지 후 다시 시도해주세요.`);
+  }
+
   const rawSlugs = Array.isArray(options?.slugs)
     ? options.slugs.map((s) => String(s || "").trim()).filter(Boolean)
     : [];
@@ -2468,6 +2623,31 @@ export async function mergeRenderedVideos(options: {
     targetSlug = `${targetSlug}-merged`;
   }
 
+  activeMergeCancelled = false;
+  activeMergeChild = null;
+  activeMergeJob = {
+    outputSlug: targetSlug,
+    slugs: rawSlugs,
+    status: "running",
+    percent: 3,
+    stage: "병합 작업 초기화 중...",
+    startTime: Date.now(),
+  };
+
+  const reportProgress = (percent: number, stage: string) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    if (activeMergeJob && activeMergeJob.status === "running") {
+      activeMergeJob.percent = clamped;
+      activeMergeJob.stage = stage;
+    }
+    options.onProgress?.(clamped, stage);
+  };
+  const registerChild = (child: ChildProcess | null) => {
+    activeMergeChild = child;
+  };
+
+  reportProgress(4, `소스 시나리오 ${rawSlugs.length}개 확인 중...`);
+
   const mergedDataDir = path.join(DATA_DIR, targetSlug);
   if (!fs.existsSync(mergedDataDir)) {
     fs.mkdirSync(mergedDataDir, { recursive: true });
@@ -2479,43 +2659,116 @@ export async function mergeRenderedVideos(options: {
 
   const tempCleanupFiles: string[] = [];
 
-  // Determine effective merge mode
-  let effectiveMode: "single" | "chapters" =
-    options.mergeMode === "single" || options.mergeMode === "chapters"
-      ? options.mergeMode
-      : "single";
+  try {
+    // Determine effective merge mode
+    let effectiveMode: "single" | "chapters" =
+      options.mergeMode === "single" || options.mergeMode === "chapters"
+        ? options.mergeMode
+        : "single";
 
-  if (options.mergeMode === "auto" || !options.mergeMode) {
-    const allHaveSlides = rawSlugs.every((slug) => {
-      const nr = getNarration(slug);
-      return (
-        nr &&
-        nr.showIntroToc !== false &&
-        nr.introToc?.enabled !== false &&
-        (Boolean(nr.introBakedIntoVideo) || Number(nr.bakedIntroDurationMs || 0) > 0)
-      );
-    });
-    // Case 2 (all have slides): chapters
-    // Case 1 (neither has slide) & Case 3 (mixed): single
-    effectiveMode = allHaveSlides ? "chapters" : "single";
-  }
-  console.log(`[Video Merge] 병합 모드: ${effectiveMode.toUpperCase()} (${options.mergeMode || "auto"} 요청)`);
+    if (options.mergeMode === "auto" || !options.mergeMode) {
+      const allHaveSlides = rawSlugs.every((slug) => {
+        const nr = getNarration(slug);
+        return (
+          nr &&
+          nr.showIntroToc !== false &&
+          nr.introToc?.enabled !== false &&
+          (Boolean(nr.introBakedIntoVideo) || Number(nr.bakedIntroDurationMs || 0) > 0)
+        );
+      });
+      // Case 2 (all have slides): chapters
+      // Case 1 (neither has slide) & Case 3 (mixed): single
+      effectiveMode = allHaveSlides ? "chapters" : "single";
+    }
+    console.log(`[Video Merge] 병합 모드: ${effectiveMode.toUpperCase()} (${options.mergeMode || "auto"} 요청)`);
 
-  if (effectiveMode === "single") {
-    return await mergeAsSingleVideo({
-      rawSlugs,
-      targetSlug,
-      mergedDataDir,
-      mergedAudioDir,
-      publicNarrationDir,
-      outputDir,
-      tempCleanupFiles,
-    });
+    let mergeResult: VideoMergeResult;
+    if (effectiveMode === "single") {
+      mergeResult = await mergeAsSingleVideo({
+        rawSlugs,
+        targetSlug,
+        mergedDataDir,
+        mergedAudioDir,
+        publicNarrationDir,
+        outputDir,
+        tempCleanupFiles,
+        reportProgress,
+        registerChild,
+      });
+    } else {
+      mergeResult = await mergeAsChaptersVideo({
+        rawSlugs,
+        targetSlug,
+        mergedDataDir,
+        mergedAudioDir,
+        publicNarrationDir,
+        outputDir,
+        tempCleanupFiles,
+        reportProgress,
+        registerChild,
+      });
+    }
+
+    if (activeMergeJob) {
+      activeMergeJob.status = "completed";
+      activeMergeJob.percent = 100;
+      activeMergeJob.stage = `'${targetSlug}' 영상 병합 완료`;
+      activeMergeJob.endTime = Date.now();
+    }
+    reportProgress(100, `'${targetSlug}' 영상 병합 완료`);
+    return mergeResult;
+  } catch (err: any) {
+    if (activeMergeJob) {
+      activeMergeJob.status = activeMergeCancelled ? "stopped" : "failed";
+      activeMergeJob.stage = activeMergeCancelled
+        ? "사용자에 의해 영상 병합이 중지되었습니다."
+        : err?.message || "영상 병합 실패";
+      activeMergeJob.error = err?.message;
+      activeMergeJob.endTime = Date.now();
+    }
+    throw err;
+  } finally {
+    activeMergeChild = null;
+    if (activeMergeCancelled) {
+      for (const tf of tempCleanupFiles) {
+        try {
+          if (fs.existsSync(tf)) fs.unlinkSync(tf);
+        } catch {}
+      }
+    }
   }
+}
+
+async function mergeAsChaptersVideo(params: {
+  rawSlugs: string[];
+  targetSlug: string;
+  mergedDataDir: string;
+  mergedAudioDir: string;
+  publicNarrationDir: string;
+  outputDir: string;
+  tempCleanupFiles: string[];
+  reportProgress?: (percent: number, stage: string) => void;
+  registerChild?: (child: ChildProcess | null) => void;
+}): Promise<VideoMergeResult> {
+  const {
+    rawSlugs,
+    targetSlug,
+    mergedDataDir,
+    mergedAudioDir,
+    publicNarrationDir,
+    outputDir,
+    tempCleanupFiles,
+    reportProgress,
+    registerChild,
+  } = params;
 
   // Validate all source MP4 files (rendered output/<slug>.mp4 preferred; fallback to slide-baked data/<slug>/recording.mp4)
   const sourceFiles: { slug: string; mp4Path: string; meta: ProbedStreamMeta }[] = [];
-  for (const slug of rawSlugs) {
+  for (let sIdx = 0; sIdx < rawSlugs.length; sIdx++) {
+    const slug = rawSlugs[sIdx];
+    throwIfMergeCancelled();
+    const prepPct = Math.round(6 + (sIdx / Math.max(1, rawSlugs.length)) * 14);
+    reportProgress?.(prepPct, `챕터 영상 점검 중 (${sIdx + 1}/${rawSlugs.length}: ${slug})`);
     const renderedMp4Path = path.join(outputDir, `${slug}.mp4`);
     const rawRecMp4Path = path.join(DATA_DIR, slug, "recording.mp4");
     let usePath = "";
@@ -2619,8 +2872,11 @@ export async function mergeRenderedVideos(options: {
   const targetFps = resolveTargetMergeFps(sourceFiles.map((s) => s.meta));
   const targetTimescale = parseTimeBaseTimescale(firstMeta.timeBase);
 
-  // (1) 첫장: 그룹웨어 사용 매뉴얼 표지 페이지 (Cover Slide)
-  const coverOpeningText = `${siteBrand.siteName} 그룹웨어 사용 매뉴얼 영상을 시작합니다.`;
+  // (1) 첫장: 사이트 브랜드 기반 표지 페이지 (Cover Slide)
+  throwIfMergeCancelled();
+  reportProgress?.(22, "통합 표지 슬라이드 및 음성 생성 중...");
+  const coverCopy = resolveCoverSlideCopy(siteBrand);
+  const coverOpeningText = coverCopy.openingText;
   const coverAudioFileName = "ch0_00_cover_intro.mp3";
   const coverAudioMp3Path = path.join(mergedAudioDir, coverAudioFileName);
   const publicCoverAudioPath = path.join(publicNarrationDir, coverAudioFileName);
@@ -2661,8 +2917,8 @@ export async function mergeRenderedVideos(options: {
 
   const coverSlideHtml = buildCoverSlideHtmlDocument({
     siteBrand,
-    title: "그룹웨어 사용 매뉴얼",
-    subtitle: `${siteBrand.siteName} 주요 업무 모듈별 핵심 기능 및 표준 사용 절차를 안내합니다.`,
+    title: coverCopy.title,
+    subtitle: coverCopy.subtitle,
     chapterTitles: shortModuleLabels,
     width: targetW,
     height: targetH,
@@ -2683,9 +2939,11 @@ export async function mergeRenderedVideos(options: {
   });
 
   // (2) 둘째장: 각 시나리오의 큰 타이틀 슬라이드 (Master Contents Slide)
+  throwIfMergeCancelled();
+  reportProgress?.(30, "전체 통합 목차(Contents) 슬라이드 및 음성 생성 중...");
   const masterToc: IntroTocConfig = {
     enabled: true,
-    badge: siteBrand.manualBadge || "그룹웨어 사용 매뉴얼",
+    badge: siteBrand.manualBadge || coverCopy.title,
     title: `${siteBrand.siteName} 주요 시나리오 목차`,
     summary: `총 ${rawSlugs.length}개 주요 시나리오(${shortModuleLabels.join(" · ")})의 핵심 개념과 상세 사용 방법을 순서대로 안내합니다.`,
     items: masterItems.slice(0, 8),
@@ -2767,6 +3025,7 @@ export async function mergeRenderedVideos(options: {
 
   const outMp4Path = path.join(outputDir, `${targetSlug}.mp4`);
   const tmpOutPath = path.join(outputDir, `${targetSlug}_concat_tmp.mp4`);
+  tempCleanupFiles.push(tmpOutPath);
 
   let usedFastCopy = false;
   try {
@@ -2777,16 +3036,22 @@ export async function mergeRenderedVideos(options: {
       targetH,
       targetFps,
       errorLabel: "FFmpeg 영상 병합 실패",
+      onProgress: reportProgress,
+      progressRange: [38, 86],
+      registerChild,
     });
     usedFastCopy = concatRes.usedFastCopy;
   } finally {
     for (const tf of tempCleanupFiles) {
+      if (tf === tmpOutPath && !activeMergeCancelled) continue;
       try {
         if (fs.existsSync(tf)) fs.unlinkSync(tf);
       } catch {}
     }
   }
 
+  throwIfMergeCancelled();
+  reportProgress?.(88, "챕터별 타임라인 매핑 및 전환 브릿지 합성 중...");
   replaceFileSafeWindows(tmpOutPath, outMp4Path);
 
   // Hardlink merged MP4 to data/<targetSlug>/recording.mp4 and merged.orig.mp4 so raw/rendered player modes and post-merge cue additions work with 0 duplicate disk usage
@@ -3151,6 +3416,8 @@ export async function mergeRenderedVideos(options: {
   );
 
   if (mergedNarration) {
+    throwIfMergeCancelled();
+    reportProgress?.(95, "브릿지 음성 트랙 최종 영상 합성 중...");
     try {
       await fastApplyNarrationToRenderedMp4(targetSlug);
     } catch (applyErr) {

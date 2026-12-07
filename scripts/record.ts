@@ -430,7 +430,7 @@ async function getLocator(
   }
 
   // 2. Active modal dialog scoping (Handles stacked/nested dialogs by prioritizing topmost modal by z-index; skip when action targets an explicit iframe)
-  const dialogLoc = page.locator(".ui-dialog:visible, .modal:visible, .layer_wrap:visible, .equ_select_lyr:visible, [role='dialog']:visible");
+  const dialogLoc = page.locator(".ui-dialog:visible, .modal:visible, .layer_pop:visible, .layer_wrap:visible, .equ_select_lyr:visible, [role='dialog']:visible");
   const dialogCount = !action.iframe ? await dialogLoc.count().catch(() => 0) : 0;
   const hasOverlay = !action.iframe && (await page.locator(".ui-widget-overlay:visible, .modal-backdrop:visible").count().catch(() => 0)) > 0;
 
@@ -439,7 +439,7 @@ async function getLocator(
 
     // Calculate z-indices so the true topmost visual dialog is checked first
     const dialogIndicesByZIndex = await page.evaluate(() => {
-      const dialogs = Array.from(document.querySelectorAll(".ui-dialog, .modal, .layer_wrap, .equ_select_lyr, [role='dialog']")).filter((el) => {
+      const dialogs = Array.from(document.querySelectorAll(".ui-dialog, .modal, .layer_pop, .layer_wrap, .equ_select_lyr, [role='dialog']")).filter((el) => {
         const s = window.getComputedStyle(el);
         const r = el.getBoundingClientRect();
         return s.display !== "none" && s.visibility !== "hidden" && r.width > 50 && r.height > 50;
@@ -464,7 +464,11 @@ async function getLocator(
       let multiMatchModalFallback: { locator: Locator; cleanSel: string } | null = null;
       for (const s of dialogSelectors) {
         const isLast = s.endsWith(":last") || s.includes(":last");
-        let cleanSel = s.replace(/^\.ui-dialog:visible\s*/, "").replace(/^\.modal:visible\s*/, "").trim();
+        let cleanSel = s
+          .replace(/^\.ui-dialog:visible\s*/, "")
+          .replace(/^\.modal:visible\s*/, "")
+          .replace(/^\.layer_pop:visible\s*/, "")
+          .trim();
         cleanSel = cleanSel.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
         if (!cleanSel) continue;
 
@@ -2011,6 +2015,8 @@ async function main() {
     } catch {}
   }
   const pageStack: Page[] = [page];
+  let pendingPopupSettlement: Promise<void> | null = null;
+  let lastClickClosedPopup = false;
   interface ChildPopupVideoSegment {
     page: Page;
     openedAtMs: number;
@@ -2101,50 +2107,62 @@ async function main() {
 
   // --- 🪟 Layer 2: Real Multi-Window / Popup Active Page Tracker ---
   // In case a popup does open as a new Page in the context, seamlessly switch 'page' to it!
-  context.on("page", async (newPage) => {
-    const popupDetectedAt = Date.now();
-    // 300ms 대기 후 즉시 닫힌 더미 팝업(Naonsoft hiddenFrm 등) 및 실시간 푸시 알림 토스트 팝업(homGwPushPopup)은 메인 녹화 페이지 하이재킹 차단
-    await new Promise((r) => setTimeout(r, 300));
-    if (newPage.isClosed()) {
-      return;
-    }
-    const newPopupUrl = newPage.url() || "";
-    if (/homGwPushPopup|PushPopup|notiPopup|alarmPopup|hiddenFrm/i.test(newPopupUrl)) {
-      console.log(`  [🔕 백그라운드 알림 팝업 차단] 녹화 방해 방지를 위해 실시간 푸시 알림 창(${newPopupUrl})을 자동으로 닫습니다.`);
-      await newPage.close().catch(() => {});
-      return;
-    }
-
-    console.log(`\n  [🪟 새 브라우저 창(Popup) 감지] 새 팝업 창이 열렸습니다: ${newPopupUrl || "about:blank"}`);
-    await newPage.setViewportSize(plan.viewport).catch(() => {});
-    attachDialogHandler(newPage);
-    pageStack.push(newPage);
-    page = newPage;
-
-    const popupSeg: ChildPopupVideoSegment = {
-      page: newPage,
-      openedAtMs: Math.max(0, popupDetectedAt - recordingStart),
-    };
-    childPopupSegments.push(popupSeg);
-    newPage.video()?.path().then((p) => { popupSeg.videoPath = p; }).catch(() => {});
-
-    newPage.on("close", () => {
-      if (popupSeg.closedAtMs === undefined) {
-        popupSeg.closedAtMs = Math.max(popupSeg.openedAtMs + 100, Date.now() - recordingStart);
+  context.on("page", (newPage) => {
+    const settlement = (async () => {
+      const popupDetectedAt = Date.now();
+      // 300ms 대기 후 즉시 닫힌 더미 팝업(Naonsoft hiddenFrm 등) 및 실시간 푸시 알림 토스트 팝업(homGwPushPopup)은 메인 녹화 페이지 하이재킹 차단
+      await new Promise((r) => setTimeout(r, 300));
+      if (newPage.isClosed()) {
+        return;
       }
-      console.log(`  [🪟 팝업 창 닫힘] 팝업이 닫혀 이전 활성 브라우저 창으로 자동 복귀합니다.`);
-      const idx = pageStack.indexOf(newPage);
-      if (idx !== -1) pageStack.splice(idx, 1);
-      page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
-      if (page && !page.isClosed()) {
-        page.bringToFront().catch(() => {});
+      const newPopupUrl = newPage.url() || "";
+      if (/homGwPushPopup|PushPopup|notiPopup|alarmPopup|hiddenFrm/i.test(newPopupUrl)) {
+        console.log(`  [🔕 백그라운드 알림 팝업 차단] 녹화 방해 방지를 위해 실시간 푸시 알림 창(${newPopupUrl})을 자동으로 닫습니다.`);
+        await newPage.close().catch(() => {});
+        return;
+      }
+
+      console.log(`\n  [🪟 새 브라우저 창(Popup) 감지] 새 팝업 창이 열렸습니다: ${newPopupUrl || "about:blank"}`);
+      await newPage.setViewportSize(plan.viewport).catch(() => {});
+      attachDialogHandler(newPage);
+      if (!pageStack.includes(newPage)) {
+        pageStack.push(newPage);
+      }
+      page = newPage;
+
+      const popupSeg: ChildPopupVideoSegment = {
+        page: newPage,
+        openedAtMs: Math.max(0, popupDetectedAt - recordingStart),
+      };
+      childPopupSegments.push(popupSeg);
+      newPage.video()?.path().then((p) => { popupSeg.videoPath = p; }).catch(() => {});
+
+      newPage.on("close", () => {
+        if (popupSeg.closedAtMs === undefined) {
+          popupSeg.closedAtMs = Math.max(popupSeg.openedAtMs + 100, Date.now() - recordingStart);
+        }
+        console.log(`  [🪟 팝업 창 닫힘] 팝업이 닫혀 이전 활성 브라우저 창으로 자동 복귀합니다.`);
+        const idx = pageStack.indexOf(newPage);
+        if (idx !== -1) pageStack.splice(idx, 1);
+        while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
+          pageStack.pop();
+        }
+        page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
+        if (page && !page.isClosed()) {
+          page.bringToFront().catch(() => {});
+        }
+      });
+
+      if (isHeaded) {
+        await newPage.bringToFront().catch(() => {});
+        bringWindowToForeground();
+      }
+    })();
+    pendingPopupSettlement = settlement.finally(() => {
+      if (pendingPopupSettlement === settlement) {
+        pendingPopupSettlement = null;
       }
     });
-
-    if (isHeaded) {
-      await newPage.bringToFront().catch(() => {});
-      bringWindowToForeground();
-    }
   });
 
   const recordingStart = Date.now();
@@ -2525,13 +2543,19 @@ async function main() {
 
   try {
     for (let actionIdx = 0; actionIdx < plan.actions.length; actionIdx++) {
-      if (page.isClosed()) {
-        while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
-          pageStack.pop();
-        }
+      if (pendingPopupSettlement && plan.actions[actionIdx]?.type !== "wait") {
+        await Promise.race([pendingPopupSettlement, new Promise((r) => setTimeout(r, 800))]).catch(() => {});
+      }
+      while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
+        pageStack.pop();
+      }
+      if (page.isClosed() || page !== pageStack[pageStack.length - 1]) {
         page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
       }
       const action = plan.actions[actionIdx];
+      if (action.type !== "wait" && action.type !== "closePopup") {
+        lastClickClosedPopup = false;
+      }
       momentId++;
 
       await trackSensitiveElementsAt(Date.now() - recordingStart);
@@ -2600,28 +2624,50 @@ async function main() {
 
         case "closePopup": {
           moment.timestamp = Date.now() - recordingStart;
+          const closedByPriorClick = lastClickClosedPopup;
+          lastClickClosedPopup = false;
           if (pageStack.length > 1) {
-            const childPage = pageStack.pop();
-            if (childPage && !childPage.isClosed()) {
-              const seg = childPopupSegments.find((s) => s.page === childPage && s.closedAtMs === undefined);
-              if (seg) {
-                seg.videoPath = await childPage.video()?.path().catch(() => null);
-                seg.closedAtMs = Math.max(seg.openedAtMs + 100, Date.now() - recordingStart);
+            // Check whether the previous click ALREADY closed the child popup and the next action targets the current page (e.g. popup1)
+            let skipDuplicateClosePopup = false;
+            if (closedByPriorClick) {
+              const nextNonWaitAct = plan.actions.slice(actionIdx + 1).find((a) => a.type !== "wait");
+              if (nextNonWaitAct && nextNonWaitAct.type !== "closePopup" && nextNonWaitAct.selector) {
+                const curEl = await getLocator(page, nextNonWaitAct, false, false, true);
+                const curVis = Boolean(curEl && (await curEl.isVisible().catch(() => false)));
+                const parentPg = pageStack[pageStack.length - 2];
+                const parentEl = parentPg && !parentPg.isClosed()
+                  ? await getLocator(parentPg, nextNonWaitAct, false, false, true)
+                  : null;
+                const parentVis = Boolean(parentEl && (await parentEl.isVisible().catch(() => false)));
+                if (curVis && !parentVis) {
+                  skipDuplicateClosePopup = true;
+                  console.log(`  [🪟 중복 팝업 닫기 스킵] 직전 클릭으로 하위 팝업이 이미 닫혔고 후속 단계("${nextNonWaitAct.description || nextNonWaitAct.type}")가 현재 창(${pageStack.length - 1}단)을 가리키므로 현재 창을 유지합니다.`);
+                }
               }
-              await childPage.evaluate(() => { window.onbeforeunload = null; }).catch(() => {});
-              await Promise.race([
-                childPage.close().catch(() => {}),
-                new Promise((r) => setTimeout(r, 1500)),
-              ]);
             }
-            while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
-              pageStack.pop();
+            if (!skipDuplicateClosePopup) {
+              const childPage = pageStack.pop();
+              if (childPage && !childPage.isClosed()) {
+                const seg = childPopupSegments.find((s) => s.page === childPage && s.closedAtMs === undefined);
+                if (seg) {
+                  seg.videoPath = await childPage.video()?.path().catch(() => null);
+                  seg.closedAtMs = Math.max(seg.openedAtMs + 100, Date.now() - recordingStart);
+                }
+                await childPage.evaluate(() => { window.onbeforeunload = null; }).catch(() => {});
+                await Promise.race([
+                  childPage.close().catch(() => {}),
+                  new Promise((r) => setTimeout(r, 1500)),
+                ]);
+              }
+              while (pageStack.length > 1 && pageStack[pageStack.length - 1].isClosed()) {
+                pageStack.pop();
+              }
+              page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
+              if (page && !page.isClosed()) {
+                await page.bringToFront().catch(() => {});
+              }
+              console.log(`  [🪟 팝업 닫기 완료] 열린 팝업 창을 닫고 ${pageStack.length > 1 ? `직전 팝업 창(${pageStack.length - 1}단)` : "부모 창"}으로 복귀했습니다.`);
             }
-            page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
-            if (page && !page.isClosed()) {
-              await page.bringToFront().catch(() => {});
-            }
-            console.log(`  [🪟 팝업 닫기 완료] 열린 팝업 창을 닫고 부모 창으로 복귀했습니다.`);
           } else {
             console.log(`  [🪟 팝업 닫기 통과] 이미 부모 창 상태이므로 바로 다음 단계로 진행합니다.`);
           }
@@ -2654,8 +2700,22 @@ async function main() {
 
           console.log(`  [🎯 드래그 앤 드롭 실행] "${action.description}" (${srcSelector} ➔ ${tgtSelector})`);
 
-          const hasModal = (await page.locator(".ui-dialog:visible, .modal:visible, [role='dialog']:visible").count().catch(() => 0)) > 0;
-          const topDlg = page.locator(".ui-dialog:visible, .modal:visible, [role='dialog']:visible").last();
+          const dlgSelectorAll = ".ui-dialog:visible, .modal:visible, .layer_pop:visible, .layer_wrap:visible, .equ_select_lyr:visible, [role='dialog']:visible";
+          const hasModal = (await page.locator(dlgSelectorAll).count().catch(() => 0)) > 0;
+          const topModalIdx = hasModal
+            ? await page.evaluate(() => {
+                const dialogs = Array.from(document.querySelectorAll(".ui-dialog, .modal, .layer_pop, .layer_wrap, .equ_select_lyr, [role='dialog']")).filter((el) => {
+                  const s = window.getComputedStyle(el);
+                  const r = el.getBoundingClientRect();
+                  return s.display !== "none" && s.visibility !== "hidden" && r.width > 50 && r.height > 50;
+                });
+                if (dialogs.length === 0) return 0;
+                return dialogs
+                  .map((d, i) => ({ index: i, zIndex: parseInt(window.getComputedStyle(d).zIndex, 10) || 0 }))
+                  .sort((a, b) => b.zIndex - a.zIndex)[0].index;
+              }).catch(() => 0)
+            : 0;
+          const topDlg = page.locator(dlgSelectorAll).nth(topModalIdx);
 
           const expectedSrcMatch =
             srcSelector.match(/dynatree-title[^,]*:(?:has-text|text-is)\(['"]([^'"]+)['"]\)/i) ||
@@ -3146,6 +3206,8 @@ async function main() {
         }
 
         case "click": {
+          const stackDepthBeforeClick = pageStack.length;
+          const pageBeforeClick = page;
           await autoRecoverActiveModals(page, action, moments, recordingStart);
           const descLower = (action.description || "").toLowerCase();
           const selLower = (action.selector || "").toLowerCase();
@@ -3482,6 +3544,9 @@ async function main() {
               }
               page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
               await page.bringToFront().catch(() => {});
+              if (stackDepthBeforeClick > 1 && pageBeforeClick && (pageBeforeClick.isClosed() || !pageStack.includes(pageBeforeClick))) {
+                lastClickClosedPopup = true;
+              }
               break;
             }
             const isExplicitCloseBtn =
@@ -3505,6 +3570,7 @@ async function main() {
                     nextNonWaitAct
                   );
                   if (closedAndRestored) {
+                    lastClickClosedPopup = true;
                     break;
                   }
                 }
@@ -3714,6 +3780,9 @@ async function main() {
           }
 
           await page.waitForTimeout(1000).catch(() => {});
+          if (stackDepthBeforeClick > 1 && pageBeforeClick && (pageBeforeClick.isClosed() || !pageStack.includes(pageBeforeClick))) {
+            lastClickClosedPopup = true;
+          }
           break;
         }
 

@@ -78,6 +78,9 @@ data/ai-usage.json
 data/test-*/
 data/test/
 data/ai_gw_wk*/
+data/ai_gw_ak*/
+data/merge2/
+data/unified-search-ai-summary/
 data/live-demo-*/
 data/merged-demo-*/
 data/visual-test-*/

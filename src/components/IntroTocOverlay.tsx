@@ -44,10 +44,10 @@ function extractSmartTitleFromOpening(openingText: string, fallbackSlug?: string
     }
   }
   const cleanSlug = stripVersionAndConversationalText(
-    String(fallbackSlug || "그룹웨어 주요 기능 안내").replace(/[-_]+/g, " ")
+    String(fallbackSlug || "주요 기능 안내").replace(/[-_]+/g, " ")
   );
   return /^live\s+demo\s+\d+$/i.test(cleanSlug) || /^[a-z0-9\s]+$/i.test(cleanSlug)
-    ? "그룹웨어 기본 화면 및 주요 기능 안내"
+    ? "주요 기능 및 사용 방법 안내"
     : cleanSlug;
 }
 
@@ -100,17 +100,18 @@ function deriveFallbackTocFromEditPlan(editPlan: EditPlan): IntroTocConfig | nul
       description: `${title}의 핵심 기능과 사용 방법을 안내합니다.`,
     });
   }
+  const brandBadge = stripVersionAndConversationalText(narration.siteBrand?.manualBadge || "");
   return {
     enabled: true,
-    badge: "그룹웨어 사용 매뉴얼",
+    badge: brandBadge || "사용 매뉴얼",
     title,
     summary: `${title}의 주요 메뉴 구성과 활용 방법을 안내합니다.`,
     items,
   };
 }
 
-function formatLeftCoverHeading(rawBadge?: string): { line1: string; line2: string } {
-  const clean = stripVersionAndConversationalText(rawBadge || "그룹웨어 사용 매뉴얼");
+function formatLeftCoverHeading(rawBadge?: string, siteName?: string): { line1: string; line2: string } {
+  const clean = stripVersionAndConversationalText(rawBadge || "시스템 사용 매뉴얼");
   if (!clean || clean === "그룹웨어 교육 가이드" || clean === "그룹웨어 사용 매뉴얼") {
     return { line1: "그룹웨어", line2: "사용 매뉴얼" };
   }
@@ -121,7 +122,7 @@ function formatLeftCoverHeading(rawBadge?: string): { line1: string; line2: stri
       line2: words.slice(1).join(" "),
     };
   }
-  return { line1: "그룹웨어", line2: clean };
+  return { line1: siteName || clean, line2: siteName && siteName !== clean ? clean : "사용 매뉴얼" };
 }
 
 export const IntroTocOverlay: React.FC<IntroTocOverlayProps> = ({ editPlan }) => {
@@ -156,10 +157,12 @@ export const IntroTocOverlay: React.FC<IntroTocOverlayProps> = ({ editPlan }) =>
     rawToc && Array.isArray(rawToc.items) && rawToc.items.length > 0
       ? {
           enabled: rawToc.enabled !== false,
-          badge: stripVersionAndConversationalText(rawToc.badge || fallbackToc?.badge || "그룹웨어 사용 매뉴얼"),
+          badge: stripVersionAndConversationalText(
+            rawToc.badge || narration.siteBrand?.manualBadge || fallbackToc?.badge || "사용 매뉴얼"
+          ),
           title:
             !rawToc.title || /^live\s+demo\s+\d+$/i.test(rawToc.title.trim())
-              ? fallbackToc?.title || "그룹웨어 주요 기능 안내"
+              ? fallbackToc?.title || "주요 기능 안내"
               : stripVersionAndConversationalText(rawToc.title.trim()),
           summary: stripVersionAndConversationalText(rawToc.summary || fallbackToc?.summary || ""),
           items: rawToc.items,
@@ -190,7 +193,7 @@ export const IntroTocOverlay: React.FC<IntroTocOverlayProps> = ({ editPlan }) =>
   const primaryColor = siteBrand?.primaryColor || "#0068FF";
   const secondaryColor = siteBrand?.secondaryColor || "#0047B3";
   const accentColor = siteBrand?.accentColor || "#0BB4FA";
-  const siteName = siteBrand?.siteName || "그룹웨어";
+  const siteName = siteBrand?.siteName || "웹 서비스";
   const logoRelPath = siteBrand?.logoUrl ? siteBrand.logoUrl.replace(/^\/+/, "") : "";
 
   const cleanSubtitle = stripVersionAndConversationalText(toc.summary);
@@ -326,7 +329,7 @@ export const IntroTocOverlay: React.FC<IntroTocOverlayProps> = ({ editPlan }) =>
                 borderRadius: 999,
               }}
             >
-              {toc.badge || siteBrand?.manualBadge || "그룹웨어 사용 매뉴얼"}
+              {toc.badge || siteBrand?.manualBadge || "사용 매뉴얼"}
             </span>
           </div>
         </div>

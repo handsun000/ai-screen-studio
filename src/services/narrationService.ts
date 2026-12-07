@@ -443,7 +443,7 @@ export function buildNarrationWindows(
     isIntro: true,
     stepsInWindow: [],
     fallbackLine:
-      "이번 영상에서는 그룹웨어의 핵심 기능 개념을 살펴보고, 주요 메뉴 진입과 업무 처리 절차를 단계별로 안내해 드립니다.",
+      "이번 영상에서는 해당 서비스의 핵심 기능 개념을 살펴보고, 주요 메뉴 진입과 사용 절차를 단계별로 안내해 드립니다.",
   });
 
   for (let i = 0; i < groups.length; i++) {
@@ -518,9 +518,9 @@ function extractSmartTitleFromOpening(openingText: string, fallbackSlug: string)
       return v;
     }
   }
-  const cleanSlug = String(fallbackSlug || "그룹웨어 업무 매뉴얼").replace(/[-_]+/g, " ").trim();
+  const cleanSlug = String(fallbackSlug || "주요 기능 매뉴얼").replace(/[-_]+/g, " ").trim();
   return /^live\s+demo\s+\d+$/i.test(cleanSlug) || /^[a-z0-9\s]+$/i.test(cleanSlug)
-    ? "그룹웨어 주요 기능 사용 매뉴얼"
+    ? "주요 기능 사용 매뉴얼"
     : cleanSlug;
 }
 
@@ -635,7 +635,8 @@ function stripVersionAndConversationalText(raw: string): string {
 function buildFallbackIntroToc(
   slug: string,
   windows: NarrationWindow[],
-  lines: string[]
+  lines: string[],
+  siteBrand?: { siteName?: string; manualBadge?: string }
 ): IntroTocConfig {
   const openingLine = (lines[0] || "").trim();
   const title = extractSmartTitleFromOpening(openingLine, slug);
@@ -683,7 +684,7 @@ function buildFallbackIntroToc(
 
   return {
     enabled: true,
-    badge: "그룹웨어 사용 매뉴얼",
+    badge: siteBrand?.manualBadge || "사용 매뉴얼",
     title,
     summary,
     items,
@@ -693,15 +694,18 @@ function buildFallbackIntroToc(
 function normalizeIntroToc(
   rawToc: any,
   fallback: IntroTocConfig,
-  enabledDefault: boolean = true
+  enabledDefault: boolean = true,
+  siteBrand?: { siteName?: string; manualBadge?: string }
 ): IntroTocConfig {
+  const brandBadge = siteBrand?.manualBadge ? stripVersionAndConversationalText(siteBrand.manualBadge) : "";
   if (!rawToc || typeof rawToc !== "object") {
-    return { ...fallback, enabled: enabledDefault };
+    return { ...fallback, badge: brandBadge || fallback.badge, enabled: enabledDefault };
   }
+  const rawBadge = typeof rawToc.badge === "string" ? stripVersionAndConversationalText(rawToc.badge) : "";
   const badge =
-    typeof rawToc.badge === "string" && stripVersionAndConversationalText(rawToc.badge)
-      ? stripVersionAndConversationalText(rawToc.badge)
-      : fallback.badge || "그룹웨어 사용 매뉴얼";
+    rawBadge && !(brandBadge && !brandBadge.includes("그룹웨어") && rawBadge.includes("그룹웨어"))
+      ? rawBadge
+      : brandBadge || fallback.badge || "사용 매뉴얼";
   const title =
     typeof rawToc.title === "string" && stripVersionAndConversationalText(rawToc.title)
       ? stripVersionAndConversationalText(rawToc.title)
@@ -792,6 +796,7 @@ export async function generateNarrationScript(
   const showSubtitles = options?.showSubtitles ?? existing?.showSubtitles ?? true;
   const showIntroToc = options?.showIntroToc ?? existing?.showIntroToc ?? existing?.introToc?.enabled ?? true;
 
+  const siteBrand = await ensureSiteBrandForScenario(slug);
   const windows = buildNarrationWindows(momentsFile, browsePlan, slug, style);
   const allSteps = windows.flatMap((w) => w.stepsInWindow);
 
@@ -803,7 +808,7 @@ export async function generateNarrationScript(
   const apiKeys = getGeminiApiKeys();
   if (config.aiMode === "cli" || apiKeys.length > 0) {
     const styleInstruction = getStylePromptInstruction(style);
-    const prompt = `당신은 기업용 그룹웨어 온라인 교육(웨비나/매뉴얼)의 전문 기획자이자 해설 작가입니다.
+    const prompt = `당신은 웹 애플리케이션 및 업무 시스템("${siteBrand.siteName}", URL: ${siteBrand.originUrl || "웹 서비스"}) 온라인 교육(웨비나/매뉴얼)의 전문 기획자이자 해설 작가입니다.
 
 아래 [1. 전체 시나리오 원본 액션 흐름 (처음~끝)]은 사용자가 브라우저에서 실제로 시연한 액션과 DOM 요소 정보(\`domSummary\`)입니다.
 그리고 [2. 내레이션 타임라인 구간 목록]은 의미 단위로 묶인 구간(\`index\`)들입니다.
@@ -818,7 +823,7 @@ ${styleInstruction}
 [1. 오프닝 교육 개요 및 목차 슬라이드 (\`introToc\`) 작성 규칙 — 대본(\`cues\`) 문장이나 구어체 대화 복사 절대 금지!]
 - \`introToc\`는 내레이션 대본을 적어 놓는 공간이 아니라, 프레젠테이션 첫 장에 보여주는 **깔끔한 문서형 목차(Contents) 슬라이드**입니다.
 - **절대 금지**: 슬라이드 텍스트(\`badge\`, \`title\`, \`summary\`, \`items\`)에 \`"이번 시간에는 ~"\`, \`"이번 영상에서는 ~"\`, \`"지금부터 ~"\` 같은 구어체 발표 대본을 넣지 마세요. 또한 \`Ver 7.5\` 같은 버전 정보도 절대 넣지 마세요.
-- \`badge\`: 좌측 표지 타이틀 (예: \`"그룹웨어 사용 매뉴얼"\`, \`"전자결재 운영 매뉴얼"\`, \`"스마트워크 사용 매뉴얼"\`)
+- \`badge\`: 좌측 표지/상단 배지 타이틀 (사이트 기본 매뉴얼명: \`"${siteBrand.manualBadge}"\` — 동일 사이트 일관성을 위해 가급적 이 기본 배지를 유지하거나 시나리오 주제에 맞게 간결히 표기. 버전 정보 금지)
 - \`title\`: 이 영상 전체를 대표하는 교육 제목 (예: \`"그룹웨어 접속 및 기본 화면 안내"\`, \`"태스크보드 업무 관리 및 협업 가이드"\`)
 - \`summary\`: 제목 아래에 들어갈 **1줄짜리 간결한 매뉴얼 부제/정의 (35자 이내, 구어체 금지)**
   * (예 1): \`"그룹웨어 접속 및 기본 화면을 안내합니다."\`
@@ -847,7 +852,7 @@ ${styleInstruction}
    - 반드시 아래 JSON 객체 형식으로만 응답하세요:
      {
        "introToc": {
-         "badge": "그룹웨어 사용 매뉴얼",
+         "badge": "${siteBrand.manualBadge}",
          "title": "그룹웨어 접속 및 기본 화면 안내",
          "summary": "그룹웨어 접속 및 기본 화면을 안내합니다.",
          "items": [
@@ -968,9 +973,8 @@ ${JSON.stringify(
     }
   }
 
-  const siteBrand = await ensureSiteBrandForScenario(slug);
-  const fallbackToc = buildFallbackIntroToc(slug, finalWindows, generatedLines);
-  const introToc = normalizeIntroToc(aiIntroTocRaw, fallbackToc, showIntroToc);
+  const fallbackToc = buildFallbackIntroToc(slug, finalWindows, generatedLines, siteBrand);
+  const introToc = normalizeIntroToc(aiIntroTocRaw, fallbackToc, showIntroToc, siteBrand);
   introToc.siteBrand = siteBrand;
 
   const cues: NarrationCue[] = finalWindows.map((w, i) => ({
