@@ -866,7 +866,7 @@ Rules:
 User Request: "${rawPrompt}"`,
       temperature: 0.1,
       jsonMode: true,
-      timeoutMs: 45_000,
+      timeoutMs: 180_000,
     });
 
     const parsed = JSON.parse(aiRes.text || "{}");
@@ -1088,7 +1088,7 @@ Respond ONLY with valid JSON matching this schema:
         jsonMode: true,
         slug: options.slug,
         forceMode: "cli",
-        timeoutMs: 120_000,
+        timeoutMs: 300_000,
       });
 
       options.onProgress?.(

@@ -1,5 +1,5 @@
 // Disk Storage Optimizer Drawer Controller
-import { formatBytesToMbOrGb } from "./dialogs.js";
+import { formatBytesToMbOrGb, showFluentDialog } from "./dialogs.js";
 
 let latestStorageStats = null;
 
@@ -29,7 +29,7 @@ export function updateSelectedStorageReclaimUI() {
 
   if (badgeEl) {
     badgeEl.textContent =
-      selectedBytes > 100 * 1024 ? `약 ${formatBytesToMbOrGb(selectedBytes)} 절감 가능` : "✨ 최적화 완료됨";
+      selectedBytes > 100 * 1024 ? `약 ${formatBytesToMbOrGb(selectedBytes)} 절감 가능` : "최적화 완료됨";
   }
   if (execBtn) {
     execBtn.disabled = selectedBytes <= 0;
@@ -71,18 +71,20 @@ export async function loadStorageStats() {
     if (summaryEl) {
       const savedText =
         stats.hardlinkSavedBytes > 1024 * 1024
-          ? ` · 🔗 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
+          ? ` · 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
           : "";
       summaryEl.innerHTML = `실제 디스크 점유: <strong>${formatBytesToMbOrGb(stats.physicalTotalBytes)}</strong> <span style="opacity:0.8">(논리 합계: ${formatBytesToMbOrGb(stats.logicalTotalBytes)})</span>${savedText}`;
     }
 
     if (toggleBtn) {
       const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
-      toggleBtn.textContent = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `🧹 용량 (-${safeReclaimMb}MB)` : "🧹 용량";
+      const label = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `용량 (-${safeReclaimMb}MB)` : "용량";
+      toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-hard-drive"></use></svg><span>${label}</span>`;
     }
 
     updateSelectedStorageReclaimUI();
   } catch (err) {
+    if (badgeEl) badgeEl.textContent = "분석 실패";
     if (summaryEl) {
       summaryEl.textContent = `용량 분석 실패: ${err.message}`;
     }
@@ -116,6 +118,9 @@ export async function handleExecuteStorageCleanup() {
       execBtn.innerHTML = `<span class="spinner" style="width:12px;height:12px;border-width:2px"></span> 최적화 진행 중...`;
     }
     if (resultEl) resultEl.classList.add("hidden");
+    if (typeof window.releaseVideoFileLock === "function") {
+      await window.releaseVideoFileLock();
+    }
 
     const res = await fetch("/api/storage/cleanup", {
       method: "POST",
@@ -132,16 +137,19 @@ export async function handleExecuteStorageCleanup() {
 
     if (resultEl) {
       const reclaimedStr = formatBytesToMbOrGb(data.reclaimedBytes || 0);
-      resultEl.innerHTML = `✅ <strong>최적화 완료!</strong> 물리 디스크 용량 <strong>${reclaimedStr}</strong> 절감 (🔗 하드링크 통합 ${data.hardlinkedCount || 0}건 · 🗑️ 임시/불필요 파일 정리 ${data.deletedCount || 0}건)`;
+      resultEl.innerHTML = `<strong>최적화 완료</strong> — 물리 디스크 용량 <strong>${reclaimedStr}</strong> 절감 (하드링크 통합 ${data.hardlinkedCount || 0}건 · 임시/불필요 파일 정리 ${data.deletedCount || 0}건)`;
       resultEl.classList.remove("hidden");
     }
 
     await loadStorageStats();
   } catch (err) {
-    alert(`❌ 디스크 용량 최적화 오류: ${err.message}`);
+    void showFluentDialog(`디스크 용량 최적화 오류: ${err.message}`, { title: "용량 최적화 오류" });
   } finally {
+    if (typeof window.restoreVideoFileLockIfReleased === "function") {
+      window.restoreVideoFileLockIfReleased();
+    }
     if (execBtn) {
-      execBtn.innerHTML = origHtml || "⚡ 선택한 항목 즉시 최적화";
+      execBtn.innerHTML = origHtml || '<svg class="ui-icon-sm"><use href="#ico-zap"></use></svg><span>선택한 항목 즉시 최적화</span>';
       updateSelectedStorageReclaimUI();
     }
   }

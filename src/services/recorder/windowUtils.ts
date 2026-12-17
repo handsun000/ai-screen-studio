@@ -1,16 +1,29 @@
 import * as readline from "readline";
 import { spawn } from "child_process";
 
-export function waitForEnter(): Promise<void> {
+export function waitForEnter(signal?: AbortSignal): Promise<void> {
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
   });
   return new Promise((resolve) => {
-    rl.question("", () => {
-      rl.close();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        rl.close();
+      } catch {}
       resolve();
-    });
+    };
+    if (signal) {
+      if (signal.aborted) {
+        finish();
+        return;
+      }
+      signal.addEventListener("abort", finish, { once: true });
+    }
+    rl.question("", finish);
   });
 }
 

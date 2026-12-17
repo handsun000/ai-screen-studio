@@ -32,7 +32,7 @@ graph LR
 | **통합 AI 실행 엔진** | `src/services/aiClient.ts`, `src/services/configManager.ts`, `src/services/aiUsageTracker.ts` | **API 모드**(`Gemini`/`OpenAI`/`Anthropic`/`Custom`) 및 **CLI 모드**(`agy` / `naoncode` / `claude` / `gemini` / `codex` / `ollama` / `copilot`) 통합 실행 및 사용량 추적 |
 | **동작 감지(스포이드)** | `src/services/actionRecorderService.ts` | 실시간 브라우저에서 `click`, `rightclick`, `hover`, `dragAndDrop`, `type`, `selectOption`, `upload`, `scroll`, `windowBounds`/`viewport`, `targetHtml` 포착 |
 | **플랜 정제 & 탐색** | `src/services/planSanitizer.ts`, `src/services/geminiPlanner.ts`, `src/services/groupwareCatalog.ts` | 셀렉터 정규화, `targetHtml` 기반 고유 속성/텍스트 보강, 중복/오탐 이벤트 정리(자연어 플래너 백엔드 API 포함) |
-| **브라우저 녹화 & 치유** | `scripts/record.ts`, `src/services/recorder/*`, `src/services/elementSelfHealer.ts` | Playwright 시나리오 재생, 창 크기/위치 1:1 동기화, 멀티창(`pageStack`)/모달/트리/드래그/업로드/스크롤 제어, 민감요소 추적 및 실시간 DOM 자가 치유 |
+| **브라우저 녹화 & 치유** | `scripts/record.ts`, `src/services/recorder/*`, `src/services/elementSelfHealer.ts`, `src/services/authManager.ts` | Playwright 시나리오 재생, 창 크기/위치 1:1 동기화, 멀티창(`pageStack`)/모달/트리/드래그/업로드/스크롤 제어, 민감요소 추적 및 실시간 DOM 자가 치유, 로딩 대기/자동 컷, `.env` 자동 재로그인 |
 | **AI 대본 & 슬라이드** | `src/services/narrationService.ts`, `scripts/synthesize-tts.py`, `src/services/siteBrandService.ts`, `src/services/slideVideoComposer.ts` | Why/개념 중심 매뉴얼 대본·Edge-TTS 합성, 사이트 헤더 테마 컬러·투명 로고 추출(`data/_site_brands/<host>/`), 오프닝·통합 표지/목차 슬라이드 합성 |
 | **편집/병합 & 렌더링** | `scripts/build-edit-plan.py`, `src/components/FrameMapper.ts`, `src/components/BlurOverlay.tsx`, `src/services/videoEditorService.ts`, `src/services/renderRunner.ts` | 줌/팬 키프레임, 타임워프 커서/줌/블러 동기화, 구간 잘라내기/전체 통합 목차(`Master Contents`) 병합, 격리 MP4 렌더링(30/60fps) |
 
@@ -66,6 +66,9 @@ graph LR
 3. **모달 스코핑, 복구(`autoRecoverActiveModals`), 원자적 타겟 보호, 에디터 이어쓰기**:
    - `.ui-dialog:visible`/`.modal:visible` 모달이 열려 있을 때는 최상단 모달 내부를 우선 탐색하되 달력/시간 피커·자동완성 팝오버는 루트 탐색을 허용하며, 닫힘 전환을 안정적으로 대기합니다.
    - 원자적 컨트롤(`a`, `button`, `label`, `input`)은 내부 자식으로 재탐색하지 않으며(`resolveAtomicTarget`), 기본 템플릿이 있는 리치 에디터는 커서를 본문 끝으로 이동해 이어 씁니다.
+4. **범용 로딩 대기·자동 컷(`loadingUtils.ts`) 및 `.env` 세션 자동 갱신(`authManager.ts`)**:
+   - `click`/`navigate`/`wait` 시 범용 로딩 오버레이·스피너 완료를 대기하고, 장시간 로딩 구간은 나레이션 생성 전 `isFreshBodyRecording` 컷으로 정리합니다.
+   - 세션 만료 시 `tryAutoLoginWithEnv`로 `.env`(`AUTO_LOGIN_HOST`/`AUTO_LOGIN_USER`/`AUTO_LOGIN_PASSWORD`) 기반 헤드리스 자동 로그인을 우선 시도하며, 계정·비밀번호는 절대 코드나 로그에 하드코딩·출력하지 않습니다.
 
 ### 원칙 4. 통합 AI 실행 엔진 (`API 모드 / CLI 모드`) 및 실시간 자가 치유 (`aiClient.ts`, `elementSelfHealer.ts`)
 1. **API 모드(`api`) & 로컬 CLI 모드(`cli`) 이원화 지원**:
@@ -130,4 +133,4 @@ npm run test:merge
 
 ## 5. 현재 프로젝트 상태
 
-* **완료 상태**: `[1번]~[19번]` 기능 구현 및 전수조사 보안·정합성 정리 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
+* **완료 상태**: `v0.3.1` 기준 `[1번]~[19번]` 마일스톤, 중첩 팝업/표지 브랜드/대본 레이아웃·블러 자동저장, `.env` 자동 재로그인, 실측 스크롤 감지·`iframe` 좌표 보정, 및 로컬 CLI(`naoncode`) 타임아웃 안정화 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).

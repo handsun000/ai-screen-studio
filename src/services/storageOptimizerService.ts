@@ -528,6 +528,13 @@ function collectUndoBackupFiles(validSlugs: Set<string>): Array<{ path: string; 
     "edit-plan.orig.json",
     "narration.undo.json",
     "narration.orig.json",
+    "rendered.base.undo.mp4",
+    "rendered.base.undo.json",
+    "rendered.base.orig.mp4",
+    "rendered.base.orig.json",
+    "rendered.undo.mp4",
+    "rendered.orig.mp4",
+    "video-edits.undo.json",
   ];
 
   for (const slug of validSlugs) {
@@ -695,17 +702,20 @@ export function optimizeStorage(options?: StorageCleanupOptions): StorageCleanup
       } catch {}
     }
 
-    // 빈 스테이징 폴더 정리
-    for (const dir of [
-      RENDERS_DIR,
-      path.join(PUBLIC_DIR, "renders"),
-      path.join(BUNDLE_CACHE_PUBLIC_DIR, "renders"),
-      path.join(BUNDLE_CACHE_PUBLIC_DIR, "videos"),
-    ]) {
-      if (fs.existsSync(dir)) {
-        try {
-          fs.rmSync(dir, { recursive: true, force: true });
-        } catch {}
+    // 빈 스테이징 폴더 정리 (실행 중인 렌더링 작업이 있을 때는 절대 삭제하지 않음)
+    const activeTask = renderRunner.getCurrentTask();
+    if (!activeTask || activeTask.status !== "running") {
+      for (const dir of [
+        RENDERS_DIR,
+        path.join(PUBLIC_DIR, "renders"),
+        path.join(BUNDLE_CACHE_PUBLIC_DIR, "renders"),
+        path.join(BUNDLE_CACHE_PUBLIC_DIR, "videos"),
+      ]) {
+        if (fs.existsSync(dir)) {
+          try {
+            fs.rmSync(dir, { recursive: true, force: true });
+          } catch {}
+        }
       }
     }
   }

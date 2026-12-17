@@ -61,6 +61,7 @@ export class ActionRecorderService {
   private mainPage: Page | null = null;
   private active = false;
   private finishedByBrowserHud = false;
+  private stopInFlightPromise: Promise<RecordedRawEvent[]> | null = null;
   private targetUrl = "";
   private slug = "";
   private events: RecordedRawEvent[] = [];
@@ -346,11 +347,12 @@ export class ActionRecorderService {
         return;
       }
 
-      // If user scrolls consecutively within 800ms, accumulate deltaY into a single smooth scroll step
+      // If user scrolls consecutively within 800ms on the same frame & container, accumulate deltaY into a single smooth scroll step
       if (
         raw.kind === "scroll" &&
         last.kind === "scroll" &&
-        (last.selector === raw.selector || !raw.selector || !last.selector) &&
+        (last.iframe || "") === (raw.iframe || "") &&
+        (last.selector || "") === (raw.selector || "") &&
         now - last.timestamp < 800
       ) {
         last.deltaY = (last.deltaY || 0) + (raw.deltaY || 0);
@@ -733,9 +735,9 @@ export class ActionRecorderService {
       }
 
       console.log(`[Live Action Recorder] 사용자가 메인 브라우저 HUD에서 [시범 완료] 버튼을 클릭했습니다.`);
+      await this.stopRecordingSession(true);
       this.finishedByBrowserHud = true;
       this.notifyListeners();
-      await this.stopRecordingSession(true);
       return { handled: true, finished: true };
     });
 
@@ -754,11 +756,13 @@ export class ActionRecorderService {
     });
 
     page.on("close", async () => {
-      if (this.active) {
-        console.log(`[Live Action Recorder] 브라우저 창이 닫혔습니다. 캡처된 동작으로 시범을 완료합니다.`);
-        this.finishedByBrowserHud = true;
-        this.notifyListeners();
-        await this.stopRecordingSession(false);
+      if (this.active && !this.stopInFlightPromise) {
+        console.log(`[Live Action Recorder] 브라우저 창이 닫혔습니다.`);
+        const captured = await this.stopRecordingSession(false);
+        if (captured.length > 0) {
+          this.finishedByBrowserHud = true;
+          this.notifyListeners();
+        }
       }
     });
 
@@ -856,7 +860,12 @@ export class ActionRecorderService {
   }
 
   public async stopRecordingSession(saveAuth = true): Promise<RecordedRawEvent[]> {
-    if (this.active && this.context) {
+    if (this.stopInFlightPromise) {
+      return this.stopInFlightPromise;
+    }
+    this.stopInFlightPromise = (async () => {
+      try {
+        if (this.active && this.context) {
       if (this.mainPage && !this.mainPage.isClosed()) {
         try {
           const metrics = await this.mainPage.evaluate(() => ({
@@ -938,6 +947,11 @@ export class ActionRecorderService {
 
     await this.cleanupBrowser();
     return captured;
+      } finally {
+        this.stopInFlightPromise = null;
+      }
+    })();
+    return this.stopInFlightPromise;
   }
 
   private async cleanupBrowser() {
@@ -1329,7 +1343,7 @@ export function getInjectedEyedropperScript(): string {
       }
 
       // Check any distinguishing non-ephemeral data-* attribute on cur automatically (without requiring a pre-defined attribute whitelist!)
-      const ignoredDataAttrPattern = /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-|unique-id$|start$|full$|end$|time$|date$)/i;
+      const ignoredDataAttrPattern = /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-|unique-id$|start$|full$|end$|time$|date$|message-id$|msg-id$|chat-id$|session-id$|turn-id$)/i;
       if (cur.attributes && cur.attributes.length > 0) {
         for (let i = 0; i < cur.attributes.length; i++) {
           const attr = cur.attributes[i];
@@ -1392,7 +1406,7 @@ export function getInjectedEyedropperScript(): string {
 
     // 1. Automatically extract distinguishing data-* attributes on the element itself ordered by specificity tier
     // (Tier 1: human-readable name/subject/role -> Tier 2: unique entity ID -> skip Tier 3 status/type/ROOT flags)
-    const ignoredDataAttrPattern = /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-|unique-id$|start$|full$|end$|time$|date$)/i;
+    const ignoredDataAttrPattern = /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-|unique-id$|start$|full$|end$|time$|date$|message-id$|msg-id$|chat-id$|session-id$|turn-id$)/i;
     const tier3SharedAttrPattern = /^data-(?!app-type-se$|app-type-ordr$|search-type$)(?:.*status|.*type|.*mode|.*yn|up-.*|parent-.*|reg-emp-id)$/i;
     const elDistClasses = (tag === "button" || tag === "a" || (tag === "li" && el.classList && el.classList.contains("nt_li"))) ? getMeaningfulClasses(el, 2) : [];
     const elClsQual = elDistClasses.length > 0 ? "." + elDistClasses.join(".") : "";
@@ -4303,11 +4317,18 @@ export function getInjectedEyedropperScript(): string {
     }
   }, true);
 
-  // Capture Mouse Wheel Scrolling on scrollable containers or window with debounced accumulation
+  // Capture Mouse Wheel Scrolling by measuring which container/document actually scrolled during the gesture
   let wheelAccumulator = 0;
   let wheelTimer = null;
   let wheelStartTarget = null;
   let wheelCursorCoords = null;
+  let wheelSnapshots = [];
+  let lastActualScrollTarget = null;
+
+  window.addEventListener("scroll", function(se) {
+    if (!wheelTimer || !se || !se.target) return;
+    lastActualScrollTarget = se.target;
+  }, { capture: true, passive: true });
 
   window.addEventListener("wheel", function(e) {
     if (!e || typeof e.deltaY !== "number") return;
@@ -4317,6 +4338,26 @@ export function getInjectedEyedropperScript(): string {
     if (!wheelStartTarget) {
       wheelStartTarget = rawTarget;
       wheelCursorCoords = { x: e.clientX, y: e.clientY };
+      wheelSnapshots = [];
+      lastActualScrollTarget = null;
+      const seen = new Set();
+      let node = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget && rawTarget.parentElement ? rawTarget.parentElement : null);
+      while (node) {
+        if (!seen.has(node)) {
+          seen.add(node);
+          wheelSnapshots.push({ el: node, top: typeof node.scrollTop === "number" ? node.scrollTop : 0 });
+        }
+        node = node.parentElement;
+      }
+      const rootEls = [document.scrollingElement, document.documentElement, document.body, document];
+      for (let ri = 0; ri < rootEls.length; ri++) {
+        const re = rootEls[ri];
+        if (re && !seen.has(re)) {
+          seen.add(re);
+          const rTop = re === document ? (window.scrollY || 0) : (typeof re.scrollTop === "number" ? re.scrollTop : 0);
+          wheelSnapshots.push({ el: re, top: rTop });
+        }
+      }
     }
     wheelAccumulator += e.deltaY;
 
@@ -4325,23 +4366,70 @@ export function getInjectedEyedropperScript(): string {
       const totalDelta = Math.round(wheelAccumulator);
       const targetEl = wheelStartTarget;
       const coords = wheelCursorCoords;
+      const snapshots = wheelSnapshots;
+      const observedScrollTarget = lastActualScrollTarget;
       wheelAccumulator = 0;
       wheelTimer = null;
       wheelStartTarget = null;
       wheelCursorCoords = null;
+      wheelSnapshots = [];
+      lastActualScrollTarget = null;
 
       // Filter out micro vibrations (< 35px)
       if (Math.abs(totalDelta) < 35) return;
 
       flushAllFrames();
 
-      let targetContainer = null;
-      if (targetEl && targetEl.closest) {
-        targetContainer = targetEl.closest(
-          ".scroll_area, .scroll, .mCSB_container, .dynatree-container, .fancytree-container, .tree_menu, .list_area, .doc_view_scroll, .ui-dialog-content, div[style*='overflow']"
-        );
+      const isRootScrollNode = function(n) {
+        return !n || n === document || n === document.body || n === document.documentElement || n === document.scrollingElement;
+      };
+
+      // Priority 1: Pick the element whose scrollTop actually moved the most during this wheel gesture
+      let movedEl = null;
+      let bestDiff = 0;
+      for (let si = 0; si < snapshots.length; si++) {
+        const snap = snapshots[si];
+        const curTop = snap.el === document ? (window.scrollY || 0) : (typeof snap.el.scrollTop === "number" ? snap.el.scrollTop : 0);
+        const diff = Math.abs(curTop - snap.top);
+        if (diff >= 2 && diff > bestDiff) {
+          bestDiff = diff;
+          movedEl = snap.el;
+        }
       }
-      const el = targetContainer || (targetEl && targetEl !== document.body && targetEl !== document.documentElement ? targetEl : null);
+      if (!movedEl && observedScrollTarget) {
+        movedEl = observedScrollTarget;
+      }
+
+      let el = null;
+      if (movedEl) {
+        el = isRootScrollNode(movedEl) ? null : movedEl;
+      } else {
+        // Priority 2 (custom JS scrollbars where native scrollTop does not change):
+        // find nearest ancestor with remaining scroll capacity in the requested wheel direction
+        let cur = targetEl && targetEl.nodeType === 1 ? targetEl : (targetEl && targetEl.parentElement ? targetEl.parentElement : null);
+        while (cur && !isRootScrollNode(cur)) {
+          try {
+            const st = window.getComputedStyle(cur);
+            const oy = (st.overflowY || "").toLowerCase();
+            if ((oy === "auto" || oy === "scroll" || oy === "overlay") && cur.scrollHeight > cur.clientHeight + 4) {
+              const hasRoom = totalDelta > 0
+                ? (cur.scrollTop + cur.clientHeight < cur.scrollHeight - 2)
+                : (cur.scrollTop > 2);
+              if (hasRoom) {
+                el = cur;
+                break;
+              }
+            }
+          } catch (err) {}
+          cur = cur.parentElement;
+        }
+        if (!el && targetEl && targetEl.closest) {
+          el = targetEl.closest(
+            ".mCSB_container, .scroll_area, .doc_view_scroll, .dynatree-container, .fancytree-container, .ui-dialog-content"
+          );
+        }
+      }
+
       const selector = el ? buildRobustSelector(el) : "";
       const isDown = totalDelta > 0;
       const label = isDown ? "화면 아래로 스크롤" : "화면 위로 스크롤";

@@ -8,6 +8,7 @@ const ENV_FILE_PATH = path.resolve(__dirname, "..", "..", ".env");
 
 export type AiExecutionMode = "api" | "cli";
 export type AiCliProvider = "agy" | "naoncode" | "claude" | "gemini" | "codex" | "ollama" | "copilot";
+export type AiCliFallbackProvider = AiCliProvider | "none";
 export type AiApiProvider = "gemini" | "openai" | "anthropic" | "custom";
 
 export interface StudioConfig {
@@ -17,6 +18,8 @@ export interface StudioConfig {
   aiMode: AiExecutionMode;
   aiCliProvider: AiCliProvider;
   aiCliModel: string;
+  aiCliFallbackProvider: AiCliFallbackProvider;
+  aiCliFallbackModel: string;
   // Multi-AI API settings
   aiApiProvider: AiApiProvider;
   geminiApiKey: string;
@@ -53,6 +56,12 @@ function normalizeAiCliProvider(raw?: string): AiCliProvider {
   return "agy";
 }
 
+function normalizeAiCliFallbackProvider(raw?: string): AiCliFallbackProvider {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v || v === "none" || v === "off" || v === "disabled") return "none";
+  return normalizeAiCliProvider(v);
+}
+
 function normalizeAiApiProvider(raw?: string): AiApiProvider {
   const v = String(raw || "").trim().toLowerCase();
   if (v === "openai") return "openai";
@@ -69,13 +78,15 @@ let currentConfig: StudioConfig = {
   geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
   aiMode: normalizeAiMode(process.env.AI_MODE),
   aiCliProvider: normalizeAiCliProvider(process.env.AI_CLI_PROVIDER),
-  aiCliModel: (process.env.AI_CLI_MODEL || "gemini-3.8-flash-low").trim(),
+  aiCliModel: (process.env.AI_CLI_MODEL || "default").trim(),
+  aiCliFallbackProvider: normalizeAiCliFallbackProvider(process.env.AI_CLI_FALLBACK_PROVIDER),
+  aiCliFallbackModel: (process.env.AI_CLI_FALLBACK_MODEL || "").trim(),
   aiApiProvider: normalizeAiApiProvider(process.env.AI_API_PROVIDER),
   geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
   openaiApiKey: (process.env.OPENAI_API_KEY || "").trim(),
   openaiModel: (process.env.OPENAI_MODEL || "gpt-4o-mini").trim(),
   anthropicApiKey: (process.env.ANTHROPIC_API_KEY || "").trim(),
-  anthropicModel: (process.env.ANTHROPIC_MODEL || "claude-3-5-sonnet-20241022").trim(),
+  anthropicModel: (process.env.ANTHROPIC_MODEL || "claude-sonnet-4-6").trim(),
   customApiKey: (process.env.CUSTOM_API_KEY || "").trim(),
   customBaseUrl: (process.env.CUSTOM_BASE_URL || "https://api.deepseek.com/v1").trim(),
   customModel: (process.env.CUSTOM_MODEL || "deepseek-chat").trim(),
@@ -154,6 +165,14 @@ export function updateConfig(newConfig: Partial<StudioConfig>): StudioConfig {
     currentConfig.aiCliModel = newConfig.aiCliModel.trim();
     process.env.AI_CLI_MODEL = currentConfig.aiCliModel;
   }
+  if (newConfig.aiCliFallbackProvider !== undefined) {
+    currentConfig.aiCliFallbackProvider = normalizeAiCliFallbackProvider(newConfig.aiCliFallbackProvider);
+    process.env.AI_CLI_FALLBACK_PROVIDER = currentConfig.aiCliFallbackProvider;
+  }
+  if (newConfig.aiCliFallbackModel !== undefined) {
+    currentConfig.aiCliFallbackModel = newConfig.aiCliFallbackModel.trim();
+    process.env.AI_CLI_FALLBACK_MODEL = currentConfig.aiCliFallbackModel;
+  }
   if (newConfig.aiApiProvider !== undefined) {
     currentConfig.aiApiProvider = normalizeAiApiProvider(newConfig.aiApiProvider);
     process.env.AI_API_PROVIDER = currentConfig.aiApiProvider;
@@ -205,6 +224,8 @@ export function updateConfig(newConfig: Partial<StudioConfig>): StudioConfig {
       AI_MODE: currentConfig.aiMode,
       AI_CLI_PROVIDER: currentConfig.aiCliProvider,
       AI_CLI_MODEL: currentConfig.aiCliModel,
+      AI_CLI_FALLBACK_PROVIDER: currentConfig.aiCliFallbackProvider,
+      AI_CLI_FALLBACK_MODEL: currentConfig.aiCliFallbackModel,
       AI_API_PROVIDER: currentConfig.aiApiProvider,
       GEMINI_API_KEY: currentConfig.geminiApiKey,
       OPENAI_API_KEY: currentConfig.openaiApiKey,

@@ -18,10 +18,28 @@ import {
   deleteScenario,
   setActiveSlug,
   getActiveSlug,
+  loadScenarioLabelsMap,
+  saveScenarioLabels,
+  listAllScenarioLabels,
+  isScenarioLocked,
+  setScenarioLocked,
 } from "../src/services/scenarioManager";
+import {
+  createScenarioSnapshot,
+  listScenarioSnapshots,
+  restoreScenarioSnapshot,
+  deleteScenarioSnapshot,
+} from "../src/services/snapshotManager";
 import { recordRunner } from "../src/services/recordRunner";
 import { renderRunner } from "../src/services/renderRunner";
-import { getConfig, getSafeConfig, updateConfig, analyzeProject } from "../src/services/configManager";
+import {
+  getConfig,
+  getSafeConfig,
+  updateConfig,
+  analyzeProject,
+  type AiApiProvider,
+  type AiCliProvider,
+} from "../src/services/configManager";
 import { UNIVERSAL_TUTORIAL_TEMPLATES } from "../src/services/tutorialTemplates";
 
 import {
@@ -33,14 +51,18 @@ import {
   syncAuthSession,
   triggerLoginComplete,
   normalizeTargetUrl,
+  tryAutoLoginWithEnv,
 } from "../src/services/authManager";
 import { actionRecorderService } from "../src/services/actionRecorderService";
 import {
   getVideoEditStatus,
+  getInsertableSourceInfo,
   cutVideoSegment,
   cutVideoSegments,
   extendVideoSegment,
+  insertVideoClip,
   restoreVideoBackup,
+  restoreSpecificVideoEdit,
   mergeRenderedVideos,
   stopActiveMerge,
   getActiveMergeStatus,
@@ -52,6 +74,12 @@ import {
   saveNarrationFile,
   synthesizeNarrationAudioAsync,
 } from "../src/services/narrationService";
+import {
+  extractStyleGuideFromEdits,
+  getNarrationStyleGuide,
+  saveNarrationStyleGuide,
+} from "../src/services/narrationStyleStore";
+import { lintNarrationQuality } from "../src/services/narrationQualityLint";
 import {
   bakeOpeningSlideIntoRecording,
   ensureRenderedBaseVideo,
@@ -65,6 +93,12 @@ import {
 } from "../src/services/siteBrandService";
 import { getAiUsageSummary, resetAiUsageStore } from "../src/services/aiUsageTracker";
 import { detectAvailableClis, generateAiContent, getGeminiApiKeys } from "../src/services/aiClient";
+import {
+  ensureDailyModelCatalogRefresh,
+  getModelCatalogSummary,
+  refreshSingleApiProviderModels,
+  triggerDailyRefreshInBackground,
+} from "../src/services/modelCatalogService";
 import { appUpdateService } from "../src/services/appUpdateService";
 import { cliInstallerService } from "../src/services/cliInstallerService";
 
@@ -83,7 +117,7 @@ const DATA_DIR = path.join(ROOT_DIR, "data");
 const studioJobBus = new EventEmitter();
 
 function emitStudioJobProgress(
-  jobType: "video-cut" | "video-extend" | "narration-save" | "video-merge",
+  jobType: "video-cut" | "video-extend" | "video-insert" | "video-restore-edit" | "narration-save" | "video-merge",
   slug: string,
   percent: number,
   stage: string,
@@ -131,6 +165,29 @@ app.use("/api", (_req: Request, res: Response, next) => {
   next();
 });
 
+function getAutoLoginMeta(): { configured: boolean; hosts: string[] } {
+  const hosts = String(process.env.AUTO_LOGIN_HOST || "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean);
+  const configured = Boolean(
+    hosts.length > 0 &&
+      String(process.env.AUTO_LOGIN_USER || "").trim() &&
+      String(process.env.AUTO_LOGIN_PASSWORD || "")
+  );
+  return { configured, hosts };
+}
+
+function getFileMtimeIso(filePath?: string | null): string | null {
+  if (!filePath) return null;
+  try {
+    if (fs.existsSync(filePath)) {
+      return fs.statSync(filePath).mtime.toISOString();
+    }
+  } catch {}
+  return null;
+}
+
 // 1. Health & Config Status API
 app.get("/api/status", (_req: Request, res: Response) => {
   const apiKey = getGeminiApiKeys()[0] || "";
@@ -148,6 +205,8 @@ app.get("/api/status", (_req: Request, res: Response) => {
       hasAuth = false;
     }
   }
+  const authSessionUpdatedAt = hasAuth ? getFileMtimeIso(existingAuth) : null;
+  const autoMeta = getAutoLoginMeta();
 
   const safeConfig = getSafeConfig();
   res.json({
@@ -168,12 +227,18 @@ app.get("/api/status", (_req: Request, res: Response) => {
     aiMode: safeConfig.aiMode,
     aiCliProvider: safeConfig.aiCliProvider,
     aiCliModel: safeConfig.aiCliModel,
+    aiCliFallbackProvider: safeConfig.aiCliFallbackProvider,
+    aiCliFallbackModel: safeConfig.aiCliFallbackModel,
     availableClis: detectAvailableClis(),
+    modelCatalog: getModelCatalogSummary(),
     targetProjectPath: safeConfig.targetProjectPath,
     targetProjectExists: analysis.exists,
     targetBaseUrl: safeConfig.targetBaseUrl,
     hasAuthSession: hasAuth,
     authSessionPath: existingAuth,
+    authSessionUpdatedAt,
+    autoLoginConfigured: autoMeta.configured,
+    autoLoginHosts: autoMeta.hosts,
     activeSlug: getActiveSlug(),
     analysis,
     aiUsage: getAiUsageSummary(),
@@ -188,6 +253,8 @@ app.get("/api/ai-usage", (_req: Request, res: Response) => {
     aiMode: safeConfig.aiMode,
     aiCliProvider: safeConfig.aiCliProvider,
     aiCliModel: safeConfig.aiCliModel,
+    aiCliFallbackProvider: safeConfig.aiCliFallbackProvider,
+    aiCliFallbackModel: safeConfig.aiCliFallbackModel,
     aiApiProvider: safeConfig.aiApiProvider || "gemini",
     geminiModel: safeConfig.geminiModel,
     geminiApiKeySet: safeConfig.hasGeminiKey,
@@ -203,10 +270,39 @@ app.get("/api/ai-usage", (_req: Request, res: Response) => {
     customBaseUrl: safeConfig.customBaseUrl,
     customModel: safeConfig.customModel,
     availableClis: detectAvailableClis(),
+    modelCatalog: getModelCatalogSummary(),
   });
 });
 
-app.post("/api/ai-api-config", (req: Request, res: Response) => {
+app.get("/api/ai-models", (_req: Request, res: Response) => {
+  triggerDailyRefreshInBackground();
+  res.json({
+    modelCatalog: getModelCatalogSummary(),
+    availableClis: detectAvailableClis(),
+  });
+});
+
+app.post("/api/ai-models/refresh", async (req: Request, res: Response) => {
+  try {
+    const { scope, apiProvider, cliProvider } = req.body || {};
+    await ensureDailyModelCatalogRefresh({
+      force: true,
+      scope: scope === "api" || scope === "cli" ? scope : "all",
+      apiProviders: apiProvider ? [apiProvider as AiApiProvider] : undefined,
+      cliProviders: cliProvider ? [cliProvider as AiCliProvider] : undefined,
+    });
+    const availableClis = detectAvailableClis(true);
+    res.json({
+      success: true,
+      modelCatalog: getModelCatalogSummary(),
+      availableClis,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "모델 목록 새로고침 실패" });
+  }
+});
+
+app.post("/api/ai-api-config", async (req: Request, res: Response) => {
   try {
     const {
       aiApiProvider,
@@ -233,9 +329,32 @@ app.post("/api/ai-api-config", (req: Request, res: Response) => {
     if (customBaseUrl !== undefined) updates.customBaseUrl = customBaseUrl;
     if (customModel !== undefined) updates.customModel = customModel;
 
-    updateConfig(updates);
+    const updated = updateConfig(updates);
+
+    // Refresh model list immediately when an API key or custom base URL is saved/updated
+    const shouldRefreshModels = Boolean(
+      (geminiApiKey !== undefined && String(geminiApiKey).trim()) ||
+      (openaiApiKey !== undefined && String(openaiApiKey).trim()) ||
+      (anthropicApiKey !== undefined && String(anthropicApiKey).trim()) ||
+      (customApiKey !== undefined && String(customApiKey).trim()) ||
+      (customBaseUrl !== undefined && String(customBaseUrl).trim())
+    );
+    if (shouldRefreshModels) {
+      const targetProvider: AiApiProvider = (aiApiProvider || updated.aiApiProvider || "gemini") as AiApiProvider;
+      try {
+        await refreshSingleApiProviderModels(targetProvider);
+      } catch {
+        // Non-fatal: keep config saved even if model discovery fails
+      }
+    }
+
     const safeConfig = getSafeConfig();
-    res.json({ success: true, config: safeConfig });
+    res.json({
+      success: true,
+      config: safeConfig,
+      modelCatalog: getModelCatalogSummary(),
+      availableClis: detectAvailableClis(true),
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -247,23 +366,38 @@ app.post("/api/ai-usage/reset", (_req: Request, res: Response) => {
 
 app.post("/api/ai-mode", (req: Request, res: Response) => {
   try {
-    const { aiMode, aiCliProvider, aiCliModel, geminiModel, aiApiProvider } = req.body || {};
+    const {
+      aiMode,
+      aiCliProvider,
+      aiCliModel,
+      aiCliFallbackProvider,
+      aiCliFallbackModel,
+      geminiModel,
+      aiApiProvider,
+    } = req.body || {};
     const updated = updateConfig({
       aiMode,
       aiCliProvider,
       aiCliModel,
+      aiCliFallbackProvider,
+      aiCliFallbackModel,
       geminiModel,
       aiApiProvider,
     });
+    const fbLabel =
+      updated.aiMode === "cli" && updated.aiCliFallbackProvider !== "none"
+        ? ` · 폴백: ${updated.aiCliFallbackProvider}/${updated.aiCliFallbackModel || "default"}`
+        : "";
     console.log(
       `[Dashboard AI Mode] 실행 모드 변경: ${updated.aiMode.toUpperCase()} (${
-        updated.aiMode === "cli" ? `${updated.aiCliProvider}/${updated.aiCliModel}` : `${updated.aiApiProvider || "gemini"}`
+        updated.aiMode === "cli" ? `${updated.aiCliProvider}/${updated.aiCliModel}${fbLabel}` : `${updated.aiApiProvider || "gemini"}`
       })`
     );
     res.json({
       success: true,
       config: getSafeConfig(),
       availableClis: detectAvailableClis(),
+      modelCatalog: getModelCatalogSummary(),
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -328,23 +462,65 @@ app.post("/api/ai-mode/test", async (req: Request, res: Response) => {
 app.get("/api/auth/status", async (req: Request, res: Response) => {
   try {
     const config = getConfig();
-    const url = (req.query.url as string) || config.targetBaseUrl || "";
-    if (!url) {
-      res.json({ authenticated: false, message: "접속 URL이 지정되지 않았습니다." });
+    const rawUrl = String(req.query.url || config.targetBaseUrl || "").trim();
+    const autoMeta = getAutoLoginMeta();
+    if (!rawUrl) {
+      res.json({
+        authenticated: false,
+        autoRenewed: false,
+        autoLoginConfigured: autoMeta.configured,
+        updatedAt: null,
+        message: "접속 URL이 지정되지 않았습니다.",
+      });
       return;
     }
-    const slug = (req.query.slug as string) || undefined;
-    const authPath = findExistingAuthSession(slug);
+    const url = normalizeTargetUrl(rawUrl);
+    const rawSlug = typeof req.query.slug === "string" ? req.query.slug.trim() : "";
+    if (rawSlug && !isValidSlug(rawSlug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${rawSlug}'` });
+      return;
+    }
+    const slug = rawSlug || undefined;
+    const noAutoRenew = String(req.query.noAutoRenew || "") === "1" || String(req.query.noAutoRenew || "").toLowerCase() === "true";
+
+    let authPath = findExistingAuthSession(slug);
+    let valid = authPath ? await isSessionValid(url, authPath) : false;
+
+    if (!valid && !noAutoRenew) {
+      const targetPath = authPath || getAuthFilePath(slug);
+      const autoRenewed = await tryAutoLoginWithEnv(url, targetPath);
+      if (autoRenewed) {
+        authPath = targetPath;
+        valid = true;
+        res.json({
+          authenticated: true,
+          autoRenewed: true,
+          autoLoginConfigured: autoMeta.configured,
+          authPath,
+          updatedAt: getFileMtimeIso(authPath),
+          message: "자동 로그인(.env)으로 세션이 갱신되었습니다.",
+        });
+        return;
+      }
+    }
 
     if (!authPath) {
-      res.json({ authenticated: false, message: "저장된 인증 세션이 없습니다." });
+      res.json({
+        authenticated: false,
+        autoRenewed: false,
+        autoLoginConfigured: autoMeta.configured,
+        updatedAt: null,
+        message: "저장된 인증 세션이 없습니다.",
+      });
       return;
     }
 
-    const valid = await isSessionValid(url, authPath);
     res.json({
       authenticated: valid,
+      autoRenewed: false,
+      autoLoginConfigured: autoMeta.configured,
       authPath,
+      updatedAt: getFileMtimeIso(authPath),
       message: valid ? "로그인 세션이 유효합니다." : "로그인 세션이 만료되었습니다.",
     });
   } catch (err: any) {
@@ -401,6 +577,49 @@ app.post("/api/auth/login", async (req: Request, res: Response) => {
   }
 });
 
+app.post("/api/auth/auto-login", async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.body?.url || "").trim();
+    const config = getConfig();
+    const effectiveRawUrl = rawUrl || config.targetBaseUrl || "";
+    if (!effectiveRawUrl) {
+      res.status(400).json({ error: "접속 대상 서비스 URL을 먼저 입력하거나 설정해 주세요." });
+      return;
+    }
+    const url = normalizeTargetUrl(effectiveRawUrl);
+
+    const rawSlug = req.body?.slug;
+    if (rawSlug !== undefined && rawSlug !== "" && !isValidSlug(rawSlug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${rawSlug}'` });
+      return;
+    }
+    const slug = rawSlug ? String(rawSlug).trim() : undefined;
+    const autoMeta = getAutoLoginMeta();
+    if (!autoMeta.configured) {
+      res.status(400).json({
+        success: false,
+        error: ".env에 AUTO_LOGIN_HOST / AUTO_LOGIN_USER / AUTO_LOGIN_PASSWORD 설정이 없습니다.",
+      });
+      return;
+    }
+
+    const targetAuth = findExistingAuthSession(slug) || getAuthFilePath(slug);
+    const success = await tryAutoLoginWithEnv(url, targetAuth);
+    const updatedAt = success ? getFileMtimeIso(targetAuth) : null;
+    res.json({
+      success,
+      authPath: targetAuth,
+      updatedAt,
+      message: success
+        ? "자동 로그인(.env)으로 세션이 성공적으로 갱신되었습니다."
+        : "자동 로그인 갱신에 실패했습니다. 대상 호스트(.env AUTO_LOGIN_HOST) 또는 계정 정보를 확인해 주세요.",
+    });
+  } catch (err: any) {
+    console.error(`[Auth Auto-Login API 오류]`, err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post("/api/auth/complete", (_req: Request, res: Response) => {
   const triggered = triggerLoginComplete();
   res.json({ success: triggered, message: triggered ? "로그인 완료 신호가 전송되었습니다." : "대기 중인 로그인 창이 없습니다." });
@@ -440,7 +659,38 @@ app.get("/api/templates", (_req: Request, res: Response) => {
 app.get("/api/scenarios", (_req: Request, res: Response) => {
   try {
     const list = listScenarios();
-    res.json({ scenarios: list, activeSlug: getActiveSlug() });
+    res.json({ scenarios: list, activeSlug: getActiveSlug(), allLabels: listAllScenarioLabels() });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/scenario-labels", (_req: Request, res: Response) => {
+  try {
+    res.json({
+      labelsBySlug: loadScenarioLabelsMap(),
+      allLabels: listAllScenarioLabels(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/scenarios/:slug/labels", (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || "").trim();
+    const rawLabels = req.body?.labels;
+    if (!Array.isArray(rawLabels)) {
+      res.status(400).json({ error: "labels 배열이 필요합니다." });
+      return;
+    }
+    const labels = saveScenarioLabels(slug, rawLabels);
+    res.json({
+      success: true,
+      slug,
+      labels,
+      allLabels: listAllScenarioLabels(),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -464,6 +714,10 @@ app.delete("/api/scenarios/:slug", (req: Request, res: Response) => {
       res.status(400).json({ error: "삭제할 시나리오 ID가 필요합니다." });
       return;
     }
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 먼저 잠금을 해제한 뒤 삭제해주세요.` });
+      return;
+    }
 
     const activeRecord = recordRunner.getCurrentTask();
     if (activeRecord && activeRecord.status === "running" && activeRecord.slug === slug) {
@@ -478,6 +732,76 @@ app.delete("/api/scenarios/:slug", (req: Request, res: Response) => {
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message || "시나리오 삭제 실패" });
+  }
+});
+
+// Scenario Lock & Snapshot Backup/Restore APIs
+app.post("/api/scenarios/:slug/lock", (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || "").trim();
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
+    const locked = Boolean(req.body?.locked);
+    const result = setScenarioLocked(slug, locked);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "잠금 상태 변경 실패" });
+  }
+});
+
+app.get("/api/scenarios/:slug/snapshots", (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || "").trim();
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
+      return;
+    }
+    const snapshots = listScenarioSnapshots(slug);
+    res.json({ slug, snapshots });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/scenarios/:slug/snapshots/restore", (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || "").trim();
+    const snapshotId = String(req.body?.snapshotId || "").trim();
+    if (!isValidSlug(slug) || !snapshotId) {
+      res.status(400).json({ error: "유효한 slug와 snapshotId가 필요합니다." });
+      return;
+    }
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 복원하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
+    const activeRecord = recordRunner.getCurrentTask();
+    if (activeRecord && activeRecord.status === "running" && activeRecord.slug === slug) {
+      res.status(400).json({ error: `현재 '${slug}' 녹화가 실행 중입니다. 중단 후 복원해주세요.` });
+      return;
+    }
+    renderRunner.stopCurrentTask(slug);
+    const result = restoreScenarioSnapshot(slug, snapshotId);
+    res.json({ success: true, slug, snapshotId, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "스냅샷 복원 실패" });
+  }
+});
+
+app.delete("/api/scenarios/:slug/snapshots/:snapshotId", (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || "").trim();
+    const snapshotId = String(req.params.snapshotId || "").trim();
+    if (!isValidSlug(slug) || !snapshotId) {
+      res.status(400).json({ error: "유효한 slug와 snapshotId가 필요합니다." });
+      return;
+    }
+    const ok = deleteScenarioSnapshot(slug, snapshotId);
+    res.json({ success: ok });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -538,6 +862,11 @@ app.post("/api/recorder/start", async (req: Request, res: Response) => {
       res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${slug}'` });
       return;
     }
+    const cleanRecSlug = slug ? String(slug).trim() : "";
+    if (cleanRecSlug && isScenarioLocked(cleanRecSlug)) {
+      res.status(423).json({ error: `🔒 '${cleanRecSlug}' 시나리오는 잠금 보호 상태입니다. 새 시나리오 ID로 진행하거나 잠금을 해제해주세요.` });
+      return;
+    }
     const status = await actionRecorderService.startRecordingSession({
       url,
       slug: slug ? String(slug).trim() : undefined,
@@ -573,9 +902,19 @@ app.get("/api/recorder/stream", (req: Request, res: Response) => {
 app.post("/api/recorder/stop", async (req: Request, res: Response) => {
   try {
     const { customTitleHint, slug, directingStyle } = req.body || {};
+    const targetStopSlug = slug ? String(slug).trim() : "";
+    if (targetStopSlug && isScenarioLocked(targetStopSlug)) {
+      res.status(423).json({ error: `🔒 '${targetStopSlug}' 시나리오는 잠금 보호 상태라 덮어쓸 수 없습니다. 새 시나리오 ID로 저장해주세요.` });
+      return;
+    }
     const result = await actionRecorderService.stopAndBuildScenario({ customTitleHint, slug, directingStyle });
     if (result.events && result.events.length > 0 && result.suggestedSlug && result.plan) {
       try {
+        if (isScenarioLocked(result.suggestedSlug)) {
+          res.status(423).json({ error: `🔒 '${result.suggestedSlug}' 시나리오는 잠금 보호 상태입니다.` });
+          return;
+        }
+        createScenarioSnapshot(result.suggestedSlug, "before_eyedropper");
         saveBrowsePlan(result.suggestedSlug, result.plan);
         ensureSessionForSlug(result.suggestedSlug);
       } catch (saveErr: any) {
@@ -628,6 +967,14 @@ app.post("/api/scenarios/generate", async (req: Request, res: Response) => {
     if (!prompt) {
       res.status(400).json({ error: "시나리오 설명(prompt)을 입력해주세요." });
       return;
+    }
+    const preGenSlug = slug ? String(slug).trim() : "";
+    if (preGenSlug && isScenarioLocked(preGenSlug)) {
+      res.status(423).json({ error: `🔒 '${preGenSlug}' 시나리오는 잠금 보호 상태입니다. 새 시나리오 ID를 입력하거나 잠금을 해제해주세요.` });
+      return;
+    }
+    if (preGenSlug) {
+      createScenarioSnapshot(preGenSlug, "before_ai_plan");
     }
 
     const currentConfig = getConfig();
@@ -687,6 +1034,10 @@ app.post("/api/scenarios/save", (req: Request, res: Response) => {
       return;
     }
     const cleanSlug = slug.trim();
+    if (isScenarioLocked(cleanSlug)) {
+      res.status(423).json({ error: `🔒 '${cleanSlug}' 시나리오는 잠금 보호 상태입니다. 재녹화하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
 
     const saved = saveBrowsePlan(cleanSlug, plan);
     try {
@@ -701,7 +1052,7 @@ app.post("/api/scenarios/save", (req: Request, res: Response) => {
 // 6. Record Pipeline Execution API
 app.post("/api/scenarios/record", (req: Request, res: Response) => {
   try {
-    const { slug, headed, login } = req.body;
+    const { slug, headed, login, generateNarration, generateSlide } = req.body;
     if (!slug) {
       res.status(400).json({ error: "slug가 필요합니다." });
       return;
@@ -711,13 +1062,44 @@ app.post("/api/scenarios/record", (req: Request, res: Response) => {
       return;
     }
     const cleanSlug = slug.trim();
+    const bpPath = path.join(DATA_DIR, cleanSlug, "browse-plan.json");
+    if (!fs.existsSync(bpPath)) {
+      res.status(404).json({ error: `'${cleanSlug}' 시나리오의 browse-plan.json 파일이 없습니다. 먼저 플랜을 저장해주세요.` });
+      return;
+    }
+    if (isScenarioLocked(cleanSlug)) {
+      res.status(423).json({ error: `🔒 '${cleanSlug}' 시나리오는 잠금 보호 상태입니다. 재녹화하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
 
     // Ensure session is propagated to the scenario folder before recording starts
     try {
       ensureSessionForSlug(cleanSlug);
     } catch {}
 
-    const task = recordRunner.startRecord(cleanSlug, { headed, login });
+    let effectiveNar = typeof generateNarration === "boolean" ? generateNarration : undefined;
+    let effectiveSlide = typeof generateSlide === "boolean" ? generateSlide : undefined;
+    if (effectiveNar === undefined || effectiveSlide === undefined) {
+      try {
+        const bpPath = path.join(DATA_DIR, cleanSlug, "browse-plan.json");
+        if (fs.existsSync(bpPath)) {
+          const bp = JSON.parse(fs.readFileSync(bpPath, "utf-8"));
+          if (effectiveNar === undefined && typeof bp?.recordOptions?.generateNarration === "boolean") {
+            effectiveNar = bp.recordOptions.generateNarration;
+          }
+          if (effectiveSlide === undefined && typeof bp?.recordOptions?.generateSlide === "boolean") {
+            effectiveSlide = bp.recordOptions.generateSlide;
+          }
+        }
+      } catch {}
+    }
+
+    const task = recordRunner.startRecord(cleanSlug, {
+      headed,
+      login,
+      generateNarration: effectiveNar !== false,
+      generateSlide: effectiveSlide !== false,
+    });
     res.json({ success: true, task });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -1059,10 +1441,36 @@ app.get("/api/narration/:slug", (req: Request, res: Response) => {
   }
 });
 
+app.get("/api/narration-style", (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, guide: getNarrationStyleGuide() });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "스타일 가이드 조회 실패" });
+  }
+});
+
+app.put("/api/narration-style", (req: Request, res: Response) => {
+  try {
+    const guide = saveNarrationStyleGuide(req.body || {});
+    res.json({ success: true, guide });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "스타일 가이드 저장 실패" });
+  }
+});
+
+app.post("/api/narration-style/extract", (_req: Request, res: Response) => {
+  try {
+    const result = extractStyleGuideFromEdits();
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "수정 이력 스타일 추출 실패" });
+  }
+});
+
 app.post("/api/narration/:slug/generate", async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
-    const { voice, rate, pitch, style, enabled, showSubtitles, showIntroToc } = req.body || {};
+    const { voice, rate, pitch, style, enabled, showSubtitles, showIntroToc, briefHint } = req.body || {};
     await ensureRenderedBaseVideo(slug).catch(() => {});
     const narration = await generateNarrationScript(slug, {
       voice,
@@ -1072,6 +1480,7 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
       enabled,
       showSubtitles,
       showIntroToc,
+      briefHint,
       synthesizeAudio: true,
     });
     const fastRender = await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
@@ -1080,11 +1489,13 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
     const momentsPath = path.join(DATA_DIR, slug, "moments.json");
     const editPlan = fs.existsSync(editPlanPath) ? JSON.parse(fs.readFileSync(editPlanPath, "utf-8")) : undefined;
     const moments = fs.existsSync(momentsPath) ? JSON.parse(fs.readFileSync(momentsPath, "utf-8")) : undefined;
+    const lintReport = lintNarrationQuality(finalNarration, moments?.metadata?.totalDurationMs);
     res.json({
       success: true,
       narration: finalNarration,
       editPlan,
       moments,
+      lintReport,
       renderedVideoUpdated: fastRender.updated,
     });
   } catch (err: any) {
@@ -1095,34 +1506,56 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
 
 app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
   const slug = req.params.slug as string;
+  const silentProgress = Boolean(req.body?.silentProgress);
+  const emitSaveProgress = (percent: number, stage: string, done: boolean = false) => {
+    if (!silentProgress) {
+      emitStudioJobProgress("narration-save", slug, percent, stage, done);
+    }
+  };
   try {
-    const { narration, synthesize, bakeSlide } = req.body || {};
+    const { narration, synthesize, bakeSlide, skipFastSync } = req.body || {};
     if (!narration) {
       res.status(400).json({ error: "저장할 대본 데이터가 없습니다." });
       return;
     }
-    emitStudioJobProgress("narration-save", slug, 10, "1/4 수정된 대본 저장 중...");
-    await ensureRenderedBaseVideo(slug).catch(() => {});
+    emitSaveProgress(10, "1/4 수정된 대본 저장 중...");
+    if (!skipFastSync) {
+      await ensureRenderedBaseVideo(slug).catch(() => {});
+    }
+    const existingDiskNarration = getNarration(slug);
+    if (existingDiskNarration) {
+      if (existingDiskNarration.introBakedIntoVideo !== undefined) {
+        narration.introBakedIntoVideo = existingDiskNarration.introBakedIntoVideo;
+      }
+      if (existingDiskNarration.bakedIntroDurationMs !== undefined) {
+        narration.bakedIntroDurationMs = existingDiskNarration.bakedIntroDurationMs;
+      }
+      if ((existingDiskNarration as any)._bakedSlideSig !== undefined) {
+        (narration as any)._bakedSlideSig = (existingDiskNarration as any)._bakedSlideSig;
+      }
+    }
     let saved = saveNarrationFile(slug, narration);
     if (synthesize !== false) {
-      emitStudioJobProgress("narration-save", slug, 30, "2/4 Edge-TTS 변경 구간 음성 합성 중...");
+      emitSaveProgress(30, "2/4 Edge-TTS 변경 구간 음성 합성 중...");
       saved = (await synthesizeNarrationAudioAsync(slug, saved.voice, saved.rate, saved.pitch)) || saved;
-      emitStudioJobProgress("narration-save", slug, 65, "3/4 오프닝 슬라이드 및 본문 싱크 확인 중...");
+      emitSaveProgress(65, "3/4 오프닝 슬라이드 및 본문 싱크 확인 중...");
       await bakeOpeningSlideIntoRecording(slug, { force: Boolean(bakeSlide) });
       saved = getNarration(slug) || saved;
     } else if (bakeSlide) {
-      emitStudioJobProgress("narration-save", slug, 65, "3/4 오프닝 슬라이드 재합성 중...");
+      emitSaveProgress(65, "3/4 오프닝 슬라이드 재합성 중...");
       await bakeOpeningSlideIntoRecording(slug, { force: true });
       saved = getNarration(slug) || saved;
     }
-    emitStudioJobProgress("narration-save", slug, 85, "4/4 타임라인 및 최종 렌더링 반영 중...");
-    const fastRender = await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
+    emitSaveProgress(85, "4/4 타임라인 및 최종 렌더링 반영 중...");
+    const fastRender = skipFastSync
+      ? { updated: false }
+      : await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
     saved = getNarration(slug) || saved;
     const editPlanPath = path.join(DATA_DIR, slug, "edit-plan.json");
     const momentsPath = path.join(DATA_DIR, slug, "moments.json");
     const editPlan = fs.existsSync(editPlanPath) ? JSON.parse(fs.readFileSync(editPlanPath, "utf-8")) : undefined;
     const moments = fs.existsSync(momentsPath) ? JSON.parse(fs.readFileSync(momentsPath, "utf-8")) : undefined;
-    emitStudioJobProgress("narration-save", slug, 100, "대본 저장 및 재합성 완료!", true);
+    emitSaveProgress(100, "대본 저장 및 재합성 완료!", true);
     res.json({
       success: true,
       narration: saved,
@@ -1131,7 +1564,7 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
       renderedVideoUpdated: fastRender.updated,
     });
   } catch (err: any) {
-    emitStudioJobProgress("narration-save", slug, 100, "오류로 작업 중단", true);
+    emitSaveProgress(100, "오류로 작업 중단", true);
     console.error("[Narration Save Error]", err);
     res.status(500).json({ error: err.message || "대본 저장 및 음성 합성 중 오류가 발생했습니다." });
   }
@@ -1143,6 +1576,18 @@ app.post("/api/narration/:slug/bake-slide", async (req: Request, res: Response) 
     const { narration } = req.body || {};
     await ensureRenderedBaseVideo(slug).catch(() => {});
     if (narration) {
+      const existingDiskNarration = getNarration(slug);
+      if (existingDiskNarration) {
+        if (existingDiskNarration.introBakedIntoVideo !== undefined) {
+          narration.introBakedIntoVideo = existingDiskNarration.introBakedIntoVideo;
+        }
+        if (existingDiskNarration.bakedIntroDurationMs !== undefined) {
+          narration.bakedIntroDurationMs = existingDiskNarration.bakedIntroDurationMs;
+        }
+        if ((existingDiskNarration as any)._bakedSlideSig !== undefined) {
+          (narration as any)._bakedSlideSig = (existingDiskNarration as any)._bakedSlideSig;
+        }
+      }
       saveNarrationFile(slug, narration);
     }
     const bakeResult = await bakeOpeningSlideIntoRecording(slug, { force: true });
@@ -1271,7 +1716,11 @@ app.get("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
 app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
-    const { blurRegions, applyRender } = req.body || {};
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
+    const { blurRegions, applyRender, fps } = req.body || {};
     if (!Array.isArray(blurRegions)) {
       res.status(400).json({ error: "blurRegions 배열 데이터가 필요합니다." });
       return;
@@ -1288,7 +1737,8 @@ app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
     const hasOutMp4 = fs.existsSync(path.join(ROOT_DIR, "output", `${slug}.mp4`));
     let renderTask: any = null;
     if (applyRender) {
-      renderTask = renderRunner.startRender(slug);
+      const targetFps: 30 | 60 | undefined = Number(fps) === 60 ? 60 : Number(fps) === 30 ? 30 : undefined;
+      renderTask = renderRunner.startRender(slug, targetFps ? { fps: targetFps } : undefined);
     }
 
     res.json({
@@ -1825,6 +2275,10 @@ app.get("/api/video-edit/:slug/status", (req: Request, res: Response) => {
 
 app.post("/api/video-edit/:slug/cut", async (req: Request, res: Response) => {
   const slug = req.params.slug as string;
+  if (isScenarioLocked(slug)) {
+    res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+    return;
+  }
   try {
     const { startSec, endSec, ranges, fastSyncRendered } = req.body || {};
     const cutRanges =
@@ -1849,6 +2303,10 @@ app.post("/api/video-edit/:slug/cut", async (req: Request, res: Response) => {
 
 app.post("/api/video-edit/:slug/extend", async (req: Request, res: Response) => {
   const slug = req.params.slug as string;
+  if (isScenarioLocked(slug)) {
+    res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+    return;
+  }
   try {
     const { atSec, extendSec, fastSyncRendered } = req.body || {};
     const result = await extendVideoSegment(
@@ -1868,15 +2326,92 @@ app.post("/api/video-edit/:slug/extend", async (req: Request, res: Response) => 
   }
 });
 
+app.get("/api/video-edit/:slug/source-info", (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug as string;
+    res.json({ info: getInsertableSourceInfo(slug) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/video-edit/:slug/insert", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  if (isScenarioLocked(slug)) {
+    res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+    return;
+  }
+  try {
+    const { atSec, sourceSlug, srcStartSec, srcEndSec, useBodyOnly, includeNarration, includeBlurs } = req.body || {};
+    if (!isValidSlug(sourceSlug)) {
+      res.status(400).json({ error: "유효한 삽입 소스 시나리오를 선택해주세요." });
+      return;
+    }
+    const result = await insertVideoClip(
+      slug,
+      {
+        atSec: Number(atSec),
+        sourceSlug: String(sourceSlug).trim(),
+        srcStartSec:
+          srcStartSec !== undefined && srcStartSec !== null && srcStartSec !== "" ? Number(srcStartSec) : undefined,
+        srcEndSec: srcEndSec !== undefined && srcEndSec !== null && srcEndSec !== "" ? Number(srcEndSec) : undefined,
+        useBodyOnly: useBodyOnly !== false,
+        includeNarration: includeNarration !== false,
+        includeBlurs: includeBlurs !== false,
+      },
+      (pct, stage) => {
+        emitStudioJobProgress("video-insert", slug, pct, stage, pct >= 100);
+      }
+    );
+    res.json(result);
+  } catch (err: any) {
+    emitStudioJobProgress("video-insert", slug, 100, "녹화 구간 끼워넣기 중단", true);
+    console.error("[Video Insert Error]", err);
+    res.status(400).json({ error: err.message || "녹화 구간 끼워넣기 중 오류가 발생했습니다." });
+  }
+});
+
 app.post("/api/video-edit/:slug/restore", (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
     const mode = req.body?.mode === "orig" ? "orig" : "undo";
     const result = restoreVideoBackup(slug, mode);
     res.json(result);
   } catch (err: any) {
     console.error("[Video Restore Error]", err);
     res.status(400).json({ error: err.message || "영상 복원 중 오류가 발생했습니다." });
+  }
+});
+
+app.post("/api/video-edit/:slug/restore-edit", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  if (isScenarioLocked(slug)) {
+    res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 편집하려면 먼저 잠금을 해제해주세요.` });
+    return;
+  }
+  try {
+    const { editId, fastSyncRendered } = req.body || {};
+    if (!editId || typeof editId !== "string") {
+      res.status(400).json({ error: "복원할 편집 구간 ID(editId)가 필요합니다." });
+      return;
+    }
+    const result = await restoreSpecificVideoEdit(
+      slug,
+      editId,
+      (pct, stage) => {
+        emitStudioJobProgress("video-restore-edit", slug, pct, stage, pct >= 100);
+      },
+      { fastSyncRendered: fastSyncRendered !== false }
+    );
+    res.json(result);
+  } catch (err: any) {
+    emitStudioJobProgress("video-restore-edit", slug, 100, "선택 구간 복원 중단", true);
+    console.error("[Video Selective Restore Error]", err);
+    res.status(400).json({ error: err.message || "선택 구간 복원 중 오류가 발생했습니다." });
   }
 });
 
@@ -1897,6 +2432,10 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
       return;
     }
     const cleanOutputSlug = outputSlug ? String(outputSlug).trim() : undefined;
+    if (cleanOutputSlug && isScenarioLocked(cleanOutputSlug)) {
+      res.status(423).json({ error: `🔒 '${cleanOutputSlug}' 시나리오는 잠금 보호 상태라 병합 결과로 덮어쓸 수 없습니다.` });
+      return;
+    }
     lastProgressSlug = cleanOutputSlug || "merged-demo";
     emitStudioJobProgress("video-merge", lastProgressSlug, 3, "병합 작업 시작 중...", false, {
       status: "running",
@@ -2025,11 +2564,21 @@ app.post("/api/cli-tools/install", async (req: Request, res: Response) => {
       return res.status(400).json({ error: "cliId 파라미터가 필요합니다." });
     }
     const result = await cliInstallerService.installCli(cliId);
+    try {
+      await ensureDailyModelCatalogRefresh({
+        force: true,
+        scope: "cli",
+        cliProviders: [cliId as AiCliProvider],
+      });
+    } catch {
+      // Non-fatal
+    }
     // 재감지된 최신 CLI 목록 함께 반환
     const availableClis = detectAvailableClis(true);
     res.json({
       ...result,
       availableClis,
+      modelCatalog: getModelCatalogSummary(),
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || "CLI 설치 실패" });
@@ -2078,10 +2627,19 @@ app.use((_req: Request, res: Response) => {
 
 app.listen(PORT, () => {
   const config = getConfig();
+  const refreshStarted = triggerDailyRefreshInBackground();
+  const summary = getModelCatalogSummary();
   console.log(`\n======================================================`);
   console.log(`🎬 Screen Demo AI Studio Web Dashboard Started!`);
   console.log(`👉 http://localhost:${PORT}`);
   console.log(`   - Google AI Studio: ${config.geminiModel} (Connected)`);
+  console.log(
+    `   - AI Model Catalog: ${
+      refreshStarted
+        ? `오늘(${summary.todayKey}) 최초 모델 목록 백그라운드 조회 시작`
+        : `오늘(${summary.lastRefreshDateKey}) 이미 조회 완료 — 캐시 사용`
+    }`
+  );
   console.log(`   - Target Project:   ${config.targetProjectPath || '(None - Live URL Direct Mode)'}`);
   console.log(`   - Target URL:       ${config.targetBaseUrl}`);
   console.log(`======================================================\n`);

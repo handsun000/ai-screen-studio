@@ -1,10 +1,18 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { spawn, spawnSync, execSync, type ChildProcess } from "child_process";
+import { spawn, spawnSync, type ChildProcess } from "child_process";
 import { GoogleGenAI } from "@google/genai";
 import { getConfig, AiExecutionMode, AiCliProvider, AiApiProvider } from "./configManager";
 import { recordAiUsage } from "./aiUsageTracker";
+import {
+  discoverCliBinaries,
+  getCliModelOptions,
+  getDefaultModelForApiProvider,
+  getDefaultModelForCliProvider,
+  getGeminiFallbackModels,
+  triggerDailyRefreshInBackground,
+} from "./modelCatalogService";
 
 export interface CliModelOption {
   id: string;
@@ -71,205 +79,13 @@ export function getGeminiApiKeys(): string[] {
 export function normalizeApiModelId(configured: string): string {
   const m = (configured || "").trim();
   if (!m || m === "gemini-3.8-flash" || m === "gemini-3-flash") {
-    return "gemini-3.1-flash-lite-preview";
+    return getDefaultModelForApiProvider("gemini");
   }
   return m;
 }
 
-function findExecutablePath(candidates: string[], whichName: string): string {
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) {
-      return c;
-    }
-  }
-  try {
-    const cmd = process.platform === "win32" ? `where.exe ${whichName}` : `which ${whichName}`;
-    const out = execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 2500 }).trim();
-    const firstLine = out.split(/\r?\n/)[0]?.trim();
-    if (firstLine && fs.existsSync(firstLine)) {
-      return firstLine;
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
-
 let cachedClis: AvailableCliInfo[] | null = null;
 let cachedClisAt = 0;
-
-const DEFAULT_AGY_MODELS: CliModelOption[] = [
-  { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low · 초고속 추천)" },
-  { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium · 균형)" },
-  { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High · 정밀)" },
-  { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low · 고속)" },
-  { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium · 고성능)" },
-  { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High · 최고성능)" },
-  { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" },
-  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
-  { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
-  { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
-  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
-  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
-  { id: "gpt-oss-120b-medium", label: "GPT-OSS 120B (Medium)" },
-];
-
-function queryAgyModelsDynamic(agyPath: string): CliModelOption[] {
-  if (!agyPath) return DEFAULT_AGY_MODELS;
-  try {
-    const res = spawnSync(agyPath, ["models"], {
-      encoding: "utf-8",
-      timeout: 3500,
-      windowsHide: true,
-    });
-    const combined = `${res.stdout || ""}\n${res.stderr || ""}`;
-    const parsed: CliModelOption[] = [];
-    const seen = new Set<string>();
-    const labelOverrides = new Map(DEFAULT_AGY_MODELS.map((m) => [m.id, m.label]));
-
-    for (const rawLine of combined.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      const m = line.match(/^([a-z0-9._-]+)\t(.+)$/i);
-      if (m) {
-        const id = m[1].trim();
-        const rawLabel = m[2].trim();
-        if (id && !seen.has(id)) {
-          seen.add(id);
-          parsed.push({
-            id,
-            label: labelOverrides.get(id) || rawLabel,
-          });
-        }
-      }
-    }
-
-    if (parsed.length > 0) {
-      // Ensure gemini-3.8-flash-low is placed first as the recommended fast model
-      parsed.sort((a, b) => {
-        if (a.id === "gemini-3.8-flash-low") return -1;
-        if (b.id === "gemini-3.8-flash-low") return 1;
-        return 0;
-      });
-      return parsed;
-    }
-  } catch {
-    // fallback to DEFAULT_AGY_MODELS
-  }
-  return DEFAULT_AGY_MODELS;
-}
-
-const DEFAULT_OLLAMA_MODELS: CliModelOption[] = [
-  { id: "qwen3:8b", label: "Qwen 3 (8B · 로컬 추천)" },
-  { id: "gemma3:12b", label: "Gemma 3 (12B)" },
-  { id: "llama3.3:latest", label: "Llama 3.3 (Latest)" },
-  { id: "deepseek-r1:8b", label: "DeepSeek R1 (8B)" },
-];
-
-function queryOllamaModelsDynamic(ollamaPath: string): CliModelOption[] {
-  if (!ollamaPath) return DEFAULT_OLLAMA_MODELS;
-  try {
-    const res = spawnSync(ollamaPath, ["list"], {
-      encoding: "utf-8",
-      timeout: 2500,
-      windowsHide: true,
-    });
-    const out = String(res.stdout || "").trim();
-    if (!out) return DEFAULT_OLLAMA_MODELS;
-    const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const models: CliModelOption[] = [];
-    const seen = new Set<string>();
-    for (let i = 0; i < lines.length; i++) {
-      if (i === 0 && /^NAME\s+ID/i.test(lines[i])) continue;
-      const cols = lines[i].split(/\s{2,}/);
-      const modelId = cols[0]?.trim();
-      const sizeStr = cols[2]?.trim();
-      if (modelId && !seen.has(modelId)) {
-        seen.add(modelId);
-        models.push({
-          id: modelId,
-          label: sizeStr ? `${modelId} (${sizeStr} · 로컬 설치됨)` : `${modelId} (로컬 설치됨)`,
-        });
-      }
-    }
-    if (models.length > 0) {
-      for (const fallback of DEFAULT_OLLAMA_MODELS) {
-        if (!seen.has(fallback.id)) {
-          models.push(fallback);
-        }
-      }
-      return models;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_OLLAMA_MODELS;
-}
-
-const NAON_DEFAULT_MODEL_ID = "qwen38-fn-NAON";
-
-const DEFAULT_NAONCODE_MODELS: CliModelOption[] = [
-  { id: "qwen38-fn-NAON", label: "Qwen38-fn-NAON (NAON AI Gateway · 기본 추천)" },
-  { id: "deepseek-v4.1-flash-1017", label: "Deepseek-v4.1-flash-1017 (사내 전용 게이트웨이)" },
-];
-
-function queryNaoncodeModelsDynamic(home: string): CliModelOption[] {
-  const models: CliModelOption[] = [];
-  const seen = new Set<string>();
-  const labelMap = new Map(DEFAULT_NAONCODE_MODELS.map((m) => [m.id, m.label]));
-
-  try {
-    const selectedModelPath = path.join(home, ".nmscode", "selected-model");
-    if (fs.existsSync(selectedModelPath)) {
-      const selected = fs.readFileSync(selectedModelPath, "utf-8").trim();
-      if (selected && !seen.has(selected)) {
-        seen.add(selected);
-        const baseLabel = labelMap.get(selected) || `${selected} (NAON AI Gateway)`;
-        models.push({
-          id: selected,
-          label: baseLabel.includes("현재 선택됨") ? baseLabel : `${baseLabel.replace(/\)$/, " · 현재 선택됨)")}`,
-        });
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  for (const fallback of DEFAULT_NAONCODE_MODELS) {
-    if (!seen.has(fallback.id)) {
-      seen.add(fallback.id);
-      models.push(fallback);
-    }
-  }
-
-  return models;
-}
-
-function resolveNaoncodeEntryPath(appData: string, localAppData: string): string {
-  const directCandidates = [
-    path.join(appData, "npm", "node_modules", "naoncode", "dist", "index.js"),
-    path.join(localAppData, "npm", "node_modules", "naoncode", "dist", "index.js"),
-  ];
-  for (const c of directCandidates) {
-    if (c && fs.existsSync(c)) {
-      return c;
-    }
-  }
-  const foundBin = findExecutablePath(
-    [
-      path.join(appData, "npm", "naoncode.cmd"),
-      path.join(localAppData, "npm", "naoncode.cmd"),
-    ],
-    "naoncode"
-  );
-  if (foundBin) {
-    const adjacentEntry = path.join(path.dirname(foundBin), "node_modules", "naoncode", "dist", "index.js");
-    if (fs.existsSync(adjacentEntry)) {
-      return adjacentEntry;
-    }
-    return foundBin;
-  }
-  return "";
-}
 
 export function detectAvailableClis(forceRefresh = false): AvailableCliInfo[] {
   const now = Date.now();
@@ -277,141 +93,67 @@ export function detectAvailableClis(forceRefresh = false): AvailableCliInfo[] {
     return cachedClis;
   }
 
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
-  const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  // Trigger daily-once non-blocking background refresh if not yet refreshed today
+  triggerDailyRefreshInBackground();
 
-  const agyPath = findExecutablePath(
-    [
-      path.join(localAppData, "agy", "bin", "agy.exe"),
-      path.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"),
-    ],
-    "agy"
-  );
-
-  const naoncodePath = resolveNaoncodeEntryPath(appData, localAppData);
-
-  const claudePath = findExecutablePath(
-    [
-      path.join(home, ".local", "bin", "claude.exe"),
-      path.join(appData, "npm", "claude.cmd"),
-      path.join(localAppData, "Programs", "claude", "claude.exe"),
-    ],
-    "claude"
-  );
-
-  const geminiPath = findExecutablePath(
-    [
-      path.join(appData, "npm", "gemini.cmd"),
-      path.join(localAppData, "npm", "gemini.cmd"),
-    ],
-    "gemini"
-  );
-
-  const codexPath = findExecutablePath(
-    [
-      path.join(appData, "npm", "codex.cmd"),
-      path.join(localAppData, "npm", "codex.cmd"),
-      path.join(home, ".local", "bin", "codex.exe"),
-    ],
-    "codex"
-  );
-
-  const ollamaPath = findExecutablePath(
-    [
-      path.join(localAppData, "Programs", "Ollama", "ollama.exe"),
-      "C:\\Program Files\\Ollama\\ollama.exe",
-    ],
-    "ollama"
-  );
-
-  const copilotPath = findExecutablePath(
-    [
-      path.join(appData, "npm", "copilot.cmd"),
-      path.join(localAppData, "Programs", "GitHub Copilot CLI", "copilot.exe"),
-      path.join(home, ".local", "bin", "copilot.exe"),
-    ],
-    "copilot"
-  );
+  const binaries = discoverCliBinaries();
+  const agyModels = getCliModelOptions("agy");
 
   const rawList: AvailableCliInfo[] = [
     {
       id: "agy",
       name: "Antigravity CLI (agy)",
-      installed: Boolean(agyPath),
-      binaryPath: agyPath,
-      models: queryAgyModelsDynamic(agyPath),
-      note: "Google Antigravity 로그인 세션 (API 키 불필요 · 요금 ₩0 · 13종 모델 실시간 조회)",
+      installed: Boolean(binaries.agy),
+      binaryPath: binaries.agy,
+      models: agyModels,
+      note: `Google Antigravity 로그인 세션 (API 키 불필요 · 요금 ₩0 · ${agyModels.length}종 모델)`,
     },
     {
       id: "naoncode",
       name: "NAON CODE CLI (naoncode)",
-      installed: Boolean(naoncodePath),
-      binaryPath: naoncodePath,
-      models: queryNaoncodeModelsDynamic(home),
+      installed: Boolean(binaries.naoncode),
+      binaryPath: binaries.naoncode,
+      models: getCliModelOptions("naoncode"),
       note: "나온소프트 사내 NAON AI Gateway 로그인 세션 (API 키 불필요 · 요금 ₩0 · ACP JSON-RPC 스트림)",
     },
     {
       id: "claude",
       name: "Claude Code CLI (claude)",
-      installed: Boolean(claudePath),
-      binaryPath: claudePath,
-      models: [
-        { id: "default", label: "Claude 기본 모델 (Default)" },
-        { id: "sonnet", label: "Claude Sonnet (표준 · 추천)" },
-        { id: "haiku", label: "Claude Haiku (초고속)" },
-        { id: "opus", label: "Claude Opus (최고성능)" },
-        { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-        { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-        { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-      ],
+      installed: Boolean(binaries.claude),
+      binaryPath: binaries.claude,
+      models: getCliModelOptions("claude"),
       note: "Claude Code 구독 로그인 세션 사용 (API 키 불필요 · 요금 ₩0)",
     },
     {
       id: "gemini",
       name: "Google Gemini CLI (gemini)",
-      installed: Boolean(geminiPath),
-      binaryPath: geminiPath,
-      models: [
-        { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (고속 추천)" },
-        { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (고성능)" },
-        { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (초경량)" },
-        { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview" },
-        { id: "gemini-3-pro-preview", label: "Gemini 3 Pro Preview" },
-      ],
+      installed: Boolean(binaries.gemini),
+      binaryPath: binaries.gemini,
+      models: getCliModelOptions("gemini"),
       note: "Google Gemini CLI 로그인 세션 사용",
     },
     {
       id: "codex",
       name: "OpenAI Codex CLI (codex)",
-      installed: Boolean(codexPath),
-      binaryPath: codexPath,
-      models: [
-        { id: "gpt-5-codex", label: "GPT-5 Codex (표준 추천)" },
-        { id: "gpt-5", label: "GPT-5 (고성능)" },
-        { id: "o4-mini", label: "o4-mini (초고속 추론)" },
-        { id: "o3", label: "o3 (심층 추론)" },
-      ],
+      installed: Boolean(binaries.codex),
+      binaryPath: binaries.codex,
+      models: getCliModelOptions("codex"),
       note: "ChatGPT Plus/Pro/Team 로그인 세션 사용 (@openai/codex)",
     },
     {
       id: "ollama",
       name: "Ollama Local LLM (ollama)",
-      installed: Boolean(ollamaPath),
-      binaryPath: ollamaPath,
-      models: queryOllamaModelsDynamic(ollamaPath),
+      installed: Boolean(binaries.ollama),
+      binaryPath: binaries.ollama,
+      models: getCliModelOptions("ollama"),
       note: "완전 오프라인 로컬 GPU/CPU LLM 실행 (API 요금 ₩0 · ollama list 연동)",
     },
     {
       id: "copilot",
       name: "GitHub Copilot CLI (copilot)",
-      installed: Boolean(copilotPath),
-      binaryPath: copilotPath,
-      models: [
-        { id: "claude-sonnet-4.5", label: "Claude Sonnet 4.5 (Copilot)" },
-        { id: "gpt-5", label: "GPT-5 (Copilot)" },
-        { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Copilot)" },
-      ],
+      installed: Boolean(binaries.copilot),
+      binaryPath: binaries.copilot,
+      models: getCliModelOptions("copilot"),
       note: "GitHub Copilot 구독 로그인 세션 사용 (@github/copilot)",
     },
   ];
@@ -543,10 +285,10 @@ async function spawnAgyCli(
   timeoutMs: number,
   extraDirs: string[] = []
 ): Promise<{ text: string; usage?: any }> {
-  const effectiveModel = model && model !== "default" ? model : "gemini-3.8-flash-low";
+  const candidateModel = model && model !== "default" ? model : getDefaultModelForCliProvider("agy");
+  const modelArgs = candidateModel && candidateModel !== "default" ? ["--model", candidateModel] : [];
   const args = [
-    "--model",
-    effectiveModel,
+    ...modelArgs,
     "--input-format",
     "stream-json",
     "--output-format",
@@ -1076,16 +818,18 @@ async function spawnNaoncodeCli(
   binaryPath: string,
   model: string,
   fullPrompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  jsonMode = false
 ): Promise<{ text: string; usage?: any }> {
   const trimmedModel = String(model || "").trim();
+  const fallbackNaon = getDefaultModelForCliProvider("naoncode");
   const effectiveModel =
     trimmedModel &&
       trimmedModel !== "default" &&
       !trimmedModel.startsWith("gemini-3.8-") &&
       !trimmedModel.startsWith("gemini-4-")
       ? trimmedModel
-      : NAON_DEFAULT_MODEL_ID;
+      : fallbackNaon;
 
   let entryJs = binaryPath;
   if (!entryJs.toLowerCase().endsWith(".js")) {
@@ -1135,10 +879,17 @@ async function spawnNaoncodeCli(
     let sentPrompt = false;
     let errorDetail = "";
 
-    const finishWithSuccess = () => {
+    const finishWithSuccess = (fromTimeout = false) => {
       if (finished) return true;
       const cleanedText = responseText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
       if (!cleanedText) return false;
+      if (fromTimeout && jsonMode) {
+        try {
+          JSON.parse(cleanJsonResponse(cleanedText));
+        } catch {
+          return false;
+        }
+      }
       finished = true;
       clearTimeout(timer);
       try {
@@ -1163,7 +914,7 @@ async function spawnNaoncodeCli(
 
     const timer = setTimeout(() => {
       if (finished) return;
-      if (finishWithSuccess()) return;
+      if (finishWithSuccess(true)) return;
       finished = true;
       killProcessTree(child);
       reject(new Error(`NAON CODE CLI (naoncode) 응답 시간 초과 (${Math.round(timeoutMs / 1000)}s)`));
@@ -1335,31 +1086,32 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
   const config = getConfig();
   const available = detectAvailableClis();
   const preferredProvider: AiCliProvider = options.cliProviderOverride || config.aiCliProvider || "agy";
-  const preferredModel: string = options.cliModelOverride || config.aiCliModel || "gemini-3.8-flash-low";
-  const timeoutMs = options.timeoutMs || 90_000;
+  const preferredModel: string =
+    options.cliModelOverride || config.aiCliModel || getDefaultModelForCliProvider(preferredProvider);
+  const timeoutMs = options.timeoutMs || 180_000;
 
-  // Build ordered list of installed providers starting with user's preferred provider
+  // Build ordered list: primary CLI + optional user-configured fallback CLI only
   const providerOrder: AvailableCliInfo[] = [];
   const primaryEntry = available.find((c) => c.id === preferredProvider);
-  if (options.disableCliFallback) {
-    if (!primaryEntry || !primaryEntry.installed) {
-      throw new Error(
-        `선택한 로컬 CLI 도구(${primaryEntry?.name || preferredProvider})가 PC에 설치되어 있지 않습니다.`
-      );
-    }
+  if (primaryEntry && primaryEntry.installed) {
     providerOrder.push(primaryEntry);
-  } else {
-    if (primaryEntry && primaryEntry.installed) {
-      providerOrder.push(primaryEntry);
-    }
-    for (const c of available) {
-      if (c.installed && !providerOrder.some((p) => p.id === c.id)) {
-        providerOrder.push(c);
+  }
+  if (!options.disableCliFallback) {
+    const fbProvider = config.aiCliFallbackProvider || "none";
+    if (fbProvider !== "none" && fbProvider !== preferredProvider) {
+      const fbEntry = available.find((c) => c.id === fbProvider);
+      if (fbEntry && fbEntry.installed) {
+        providerOrder.push(fbEntry);
       }
     }
   }
 
   if (providerOrder.length === 0) {
+    if (!primaryEntry || !primaryEntry.installed) {
+      throw new Error(
+        `선택한 로컬 CLI 도구(${primaryEntry?.name || preferredProvider})가 PC에 설치되어 있지 않습니다. 대시보드 AI 설정에서 설치하거나 다른 CLI/API 모드를 선택해 주세요.`
+      );
+    }
     throw new Error(
       "설치된 로컬 AI CLI 도구(Antigravity, NAON CODE, Claude, Gemini, Codex, Ollama, Copilot)를 찾을 수 없습니다. 대시보드에서 API 모드로 전환하거나 CLI를 설치해주세요."
     );
@@ -1381,37 +1133,49 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
       const rawModelForCli =
         cliInfo.id === preferredProvider
           ? preferredModel
-          : cliInfo.models[0]?.id || "default";
+          : config.aiCliFallbackModel || getDefaultModelForCliProvider(cliInfo.id);
       const modelForCli =
         cliInfo.id === "naoncode"
           ? !rawModelForCli ||
             rawModelForCli === "default" ||
             rawModelForCli.startsWith("gemini-3.8-") ||
             rawModelForCli.startsWith("gemini-4-")
-            ? NAON_DEFAULT_MODEL_ID
+            ? getDefaultModelForCliProvider("naoncode")
             : rawModelForCli
           : rawModelForCli;
 
       try {
+        const effectiveTimeoutMs =
+          cliInfo.id === "naoncode"
+            ? Math.max(timeoutMs, 240_000)
+            : cliInfo.id === "ollama"
+            ? Math.max(timeoutMs, 180_000)
+            : timeoutMs;
         console.log(
-          `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli})${staged.imagePaths.length > 0 ? ` · 이미지 ${staged.imagePaths.length}장 첨부` : ""
+          `  💻 [AI CLI 요청] ${options.feature} -> ${cliInfo.name} (모델: ${modelForCli}, 제한: ${Math.round(effectiveTimeoutMs / 1000)}s)${staged.imagePaths.length > 0 ? ` · 이미지 ${staged.imagePaths.length}장 첨부` : ""
           }`
         );
         let res: { text: string; usage?: any };
         if (cliInfo.id === "agy") {
-          res = await spawnAgyCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+          res = await spawnAgyCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs, extraDirs);
         } else if (cliInfo.id === "naoncode") {
-          res = await spawnNaoncodeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+          res = await spawnNaoncodeCli(
+            cliInfo.binaryPath,
+            modelForCli,
+            fullPrompt,
+            effectiveTimeoutMs,
+            Boolean(options.jsonMode)
+          );
         } else if (cliInfo.id === "claude") {
-          res = await spawnClaudeCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+          res = await spawnClaudeCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs, extraDirs);
         } else if (cliInfo.id === "codex") {
-          res = await spawnCodexCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+          res = await spawnCodexCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs);
         } else if (cliInfo.id === "ollama") {
-          res = await spawnOllamaCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+          res = await spawnOllamaCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs);
         } else if (cliInfo.id === "copilot") {
-          res = await spawnCopilotCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs);
+          res = await spawnCopilotCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs);
         } else {
-          res = await spawnGeminiCli(cliInfo.binaryPath, modelForCli, fullPrompt, timeoutMs, extraDirs);
+          res = await spawnGeminiCli(cliInfo.binaryPath, modelForCli, fullPrompt, effectiveTimeoutMs, extraDirs);
         }
 
         const finalText = options.jsonMode ? cleanJsonResponse(res.text) : res.text.trim();
@@ -1438,8 +1202,9 @@ export async function runCliPrompt(options: GenerateAiOptions): Promise<Generate
         };
       } catch (err: any) {
         lastError = err;
+        const firstLineErr = String(err?.message || err || "").split(/\r?\n/)[0].trim();
         console.warn(
-          `  ⚠️ [AI CLI 폴백] ${cliInfo.name} 호출 실패: ${err.message || err}`
+          `  [AI CLI 폴백] ${cliInfo.name} 호출 실패: ${firstLineErr}`
         );
       }
     }
@@ -1460,9 +1225,7 @@ export async function runGeminiApiPrompt(options: GenerateAiOptions): Promise<Ge
 
   const config = getConfig();
   const primaryModel = normalizeApiModelId(options.apiModelOverride || config.geminiModel);
-  const candidateModels = Array.from(
-    new Set([primaryModel, "gemini-2.5-flash", "gemini-3.1-flash-lite-preview", "gemini-2.0-flash"])
-  );
+  const candidateModels = getGeminiFallbackModels(primaryModel);
 
   const contentsParts: any[] = [];
   if (Array.isArray(options.imagesBase64)) {
@@ -1647,7 +1410,7 @@ export async function runOpenAiApiPrompt(options: GenerateAiOptions, isCustom = 
 export async function runAnthropicApiPrompt(options: GenerateAiOptions): Promise<GenerateAiResult> {
   const config = getConfig();
   const apiKey = config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || "";
-  const model = options.apiModelOverride || config.anthropicModel || "claude-3-5-sonnet-20241022";
+  const model = options.apiModelOverride || config.anthropicModel || getDefaultModelForApiProvider("anthropic");
 
   if (!apiKey) {
     throw new Error("Anthropic Claude API Key가 설정되지 않았습니다. 대시보드 상단 AI 모달에서 API 키를 입력해주세요.");

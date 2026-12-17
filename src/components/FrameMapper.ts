@@ -96,7 +96,14 @@ export function evaluateBlurRegionsAtFrame(params: {
   const effectiveVh = viewportHeight && viewportHeight > 0 ? viewportHeight : 1080;
   const scaleX = windowWidth / effectiveVw;
   const scaleY = windowHeight / effectiveVh;
+  const fps = Math.max(1, editPlan.fps || 60);
+  const frameDurationMs = 1000 / fps;
+  const totalCompMs =
+    editPlan.totalDurationFrames && editPlan.totalDurationFrames > 0
+      ? (editPlan.totalDurationFrames / fps) * 1000
+      : Infinity;
   const FADE_WINDOW_MS = 120;
+  const EPSILON_MS = 1.0;
 
   const boxes: ResolvedBlurBox[] = [];
   for (let idx = 0; idx < blurRegions.length; idx++) {
@@ -115,7 +122,7 @@ export function evaluateBlurRegionsAtFrame(params: {
       ? videoTimeMsToCompTimeMs(region.endMs!, editPlan)
       : Infinity;
 
-    if (compTimeMs < compStartMs || compTimeMs > compEndMs) {
+    if (compTimeMs + EPSILON_MS < compStartMs || compTimeMs - EPSILON_MS > compEndMs) {
       continue;
     }
 
@@ -135,10 +142,13 @@ export function evaluateBlurRegionsAtFrame(params: {
     }
 
     let opacity = region.opacity != null ? Math.max(0, Math.min(1, region.opacity)) : 1.0;
-    if (hasStart && compTimeMs - compStartMs < FADE_WINDOW_MS) {
-      opacity *= (compTimeMs - compStartMs) / FADE_WINDOW_MS;
-    } else if (hasEnd && compEndMs - compTimeMs < FADE_WINDOW_MS) {
-      opacity *= (compEndMs - compTimeMs) / FADE_WINDOW_MS;
+    const startsAtBodyBegin = hasStart && compStartMs <= bakedIntroDurationMs + frameDurationMs;
+    const endsAtVideoEnd = hasEnd && Number.isFinite(totalCompMs) && compEndMs >= totalCompMs - frameDurationMs;
+
+    if (hasStart && !startsAtBodyBegin && compTimeMs - compStartMs < FADE_WINDOW_MS) {
+      opacity *= Math.max(0, Math.min(1, (compTimeMs - compStartMs) / FADE_WINDOW_MS));
+    } else if (hasEnd && !endsAtVideoEnd && compEndMs - compTimeMs < FADE_WINDOW_MS) {
+      opacity *= Math.max(0, Math.min(1, (compEndMs - compTimeMs) / FADE_WINDOW_MS));
     }
 
     const left = Math.round(clipX0 * scaleX);

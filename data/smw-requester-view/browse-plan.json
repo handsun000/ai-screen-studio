@@ -1,0 +1,722 @@
+{
+  "url": "https://gwdev.bc.ac.kr/",
+  "viewport": {
+    "width": 1920,
+    "height": 944
+  },
+  "requiresLogin": true,
+  "actions": [
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "1a. 포털 메인 홈 로딩 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button.btn_svc_open:visible",
+      "description": "1b. 상단 포탈 전체메뉴 버튼 클릭",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "전체메뉴 드로어 열림 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#all_svc_inner a[title='스마트워크']:visible, #all_svc_inner a:has-text('스마트워크'):visible",
+      "description": "1c. 전체메뉴에서 '스마트워크' 클릭해 스마트워크 홈 진입",
+      "_lastHumanTarget": "스마트워크"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "1d. 스마트워크 홈 위젯 로딩 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwInfoTable_workBoxList a.workBoxLink:has-text('AI 크레딧'):visible",
+      "description": "2. [AID사업] AI 크레딧(토큰) 추가 신청 업무함 카드 클릭",
+      "_lastHumanTarget": "AI 크레딧"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "AI 크레딧 업무함 목록 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkHeader_info:visible",
+      "description": "3. 상단 ⓘ(업무함 정보) 버튼 클릭해 업무함 설명·담당자 안내 확인",
+      "_lastHumanTarget": "#smwWorkHeader_info"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "업무함 정보 다이얼로그 안내 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": ".ui-dialog:visible button._cmmDialogClose:visible, .ui-dialog:visible .ui-dialog-titlebar-close:visible",
+      "description": "4. 업무함 정보 레이어 닫기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "정보 레이어 닫힘 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkList_workStatusFilter button.select_value:visible",
+      "description": "5. 상태 필터 드롭다운 열어 목록 상태 구분 확인",
+      "_lastHumanTarget": "#smwWorkList_workStatusFilter"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "상태 필터 옵션 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "label[for='smwWorkList_lflt1']:visible, #smwWorkList_workStatusFilter label:has-text('전체 업무'):visible",
+      "description": "6. '전체 업무' 선택해 필터 드롭다운 닫기",
+      "_lastHumanTarget": "전체 업무"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "목록 필터 복귀 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkList_workReg:visible",
+      "description": "7. 우측 상단 [등록] 클릭해 AI 크레딧 신청서 작성 화면 열기",
+      "_lastHumanTarget": "등록"
+    },
+    {
+      "type": "wait",
+      "ms": 1800,
+      "description": "8-9. 담당자 자동 지정, 비공개 기본 옵션 및 3단계(신청 내용 입력→접수 및 검토→승인 처리) 확인",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 300,
+      "description": "10. 신청 안내(문의 내선 0126) 및 작성 안내(예시) 영역으로 스크롤",
+      "_lastHumanTarget": "#smwWorkMain_content_area"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "신청 안내 및 작성 안내 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "input#smwWorkReg_subject:visible",
+      "text": "[AI 크레딧 신청] 2026학년도 2학기 교양 AI 실습용 크레딧 증량",
+      "description": "11. 신청 제목 입력",
+      "_lastHumanTarget": "#smwWorkReg_subject"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "제목 입력 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_canvas label.rdobtn:has-text('교육'):visible",
+      "description": "13. *주요 사용 유형에서 '교육' 선택",
+      "_lastHumanTarget": "교육"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "주요 사용 유형 선택 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "#smwWorkReg_canvas input[name='colValList.SC19917125797538067554']:visible",
+      "text": "2026학년도 2학기 교양 AI 기초 실습 교과목 운영을 위한 학생 실습용 크레딧 추가 신청",
+      "description": "14. *신청 사유 입력",
+      "_lastHumanTarget": "#smwWorkReg_canvas"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "신청 사유 입력 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 320,
+      "description": "15. 하단 '접수 및 검토' 영역(담당자 처리 영역) 확인을 위해 스크롤",
+      "_lastHumanTarget": "접수 및 검토"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "접수 및 검토 영역 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_bttmMenuBox button._save:visible",
+      "description": "16a. 하단 [저장] 클릭해 AI 크레딧 신청서 제출",
+      "_lastHumanTarget": "저장"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "등록 완료 알림창 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#naon-cmm-alert-confirm:visible, .ui-dialog:visible button:has-text('확인'):visible",
+      "description": "16b. 등록 완료 알림창 [확인] 클릭",
+      "_lastHumanTarget": "확인"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "상세 화면 반영 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkView_docToolbar button.listBtn:visible",
+      "description": "17a. [목록] 클릭해 AI 크레딧 신청 목록 최상단 등록 확인",
+      "_lastHumanTarget": "목록"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "17b. 방금 제출한 AI 크레딧 신청 건 목록 최상단 등록 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkList_list a.subject:has-text('AI 크레딧 신청'):visible",
+      "description": "18. 방금 등록한 AI 크레딧 신청 건 클릭해 상세 조회",
+      "_lastHumanTarget": "AI 크레딧 신청"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "19. 현재 단계(신청 내용 입력), 비공개 옵션 및 신청 내용 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "a#smwWorkHeader_mainLink:visible",
+      "description": "20. 상단 [스마트워크] 타이틀 클릭해 홈 복귀",
+      "_lastHumanTarget": "스마트워크"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "스마트워크 홈 복귀 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwInfoTable_workBoxList a.workBoxLink:has-text('그룹웨어 교육 신청'):visible",
+      "description": "21. [그룹웨어 교육 신청] 업무함 카드 클릭",
+      "_lastHumanTarget": "그룹웨어 교육 신청"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "22. 교육 신청 현황 목록 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkList_chartViewBtn:visible",
+      "description": "23. [차트 보기] 클릭해 현황 차트 확인",
+      "_lastHumanTarget": "차트 보기"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "현황 차트 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkList_chartHideBtn:visible",
+      "description": "24. [차트 숨김] 클릭",
+      "_lastHumanTarget": "차트 숨김"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "차트 숨김 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "input#smwWorkHeader_searchWord:visible",
+      "text": "교육",
+      "description": "25. 검색창에 '교육' 입력",
+      "_lastHumanTarget": "교육"
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkHeader_btnSearch:visible",
+      "description": "26. 검색 버튼 클릭해 신청 현황 필터링",
+      "_lastHumanTarget": "#smwWorkHeader_btnSearch"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "검색 결과 목록 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkHeader_btnSearchReset:visible",
+      "description": "27. 검색 초기화 버튼 클릭",
+      "_lastHumanTarget": "#smwWorkHeader_btnSearchReset"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "목록 초기화 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button#smwWorkList_workReg:visible",
+      "description": "28. 우측 상단 [등록] 클릭해 교육 신청서 작성 화면 열기",
+      "_lastHumanTarget": "등록"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "29. 4단계 처리 흐름(교육 신청→일정 검토→교육 일정 안내→사용자 확인) 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "input#smwWorkReg_subject:visible",
+      "text": "[교육신청] 2026학년도 2학기 교직원 스마트워크 활용 교육",
+      "description": "30. 교육 신청 제목 입력",
+      "_lastHumanTarget": "#smwWorkReg_subject"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "제목 입력 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "button._smwUserTree._mngSel:visible",
+      "description": "31. 담당자 선택 버튼 클릭해 담당자 선택 팝업 열기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "담당자 선택 다이얼로그 로딩 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwBoxChrgSelect label.chkbox:visible",
+      "description": "32b. 검색된 담당자 체크 선택",
+      "_lastHumanTarget": "#smwBoxChrgSelect"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "담당자 선택 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwBoxChrgSelect button._confirm:visible, .ui-dialog:visible button._confirm:visible",
+      "description": "33. [확인] 클릭해 담당자 지정 완료",
+      "_lastHumanTarget": "확인"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "담당자 지정 반영 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_regForm label.chkbox:has(input[name='emercyYn']):visible",
+      "description": "34a. 옵션 '긴급' 체크",
+      "_lastHumanTarget": "긴급"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "긴급 옵션 체크 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_regForm label.chkbox:has(input[name='emercyYn']):visible",
+      "description": "34b. 옵션 '긴급' 다시 해제",
+      "_lastHumanTarget": "긴급"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "옵션 해제 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_canvas input[name='colValList.SC1829530164942693130']:visible",
+      "description": "35a. *교육 희망일 입력란 클릭해 캘린더 열기",
+      "_lastHumanTarget": "#smwWorkReg_canvas"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "캘린더 팝업 표시 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#ui-datepicker-div a:text-is('15'):visible, .ui-datepicker-calendar a:text-is('15'):visible",
+      "description": "35b. 캘린더에서 '15일' 선택해 교육 희망일 지정",
+      "_lastHumanTarget": "15"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "교육 희망일 선택 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "#smwWorkReg_canvas input[name='colValList.SC1830863116167026436']:visible",
+      "text": "25명",
+      "description": "36. *교육인원 '25명' 입력",
+      "_lastHumanTarget": "25명"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "교육인원 입력 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_canvas button.drop_tgl:has-text('템플릿'):visible",
+      "description": "37a. 에디터 상단 [템플릿] 드롭다운 열기",
+      "_lastHumanTarget": "템플릿"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "템플릿 메뉴 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_canvas button.drop_tgl:has-text('템플릿'):visible",
+      "description": "37b. [템플릿] 드롭다운 닫기",
+      "_lastHumanTarget": "템플릿"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "템플릿 메뉴 닫힘 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 380,
+      "description": "에디터 본문 및 하단 영역 확인을 위해 스크롤",
+      "_lastHumanTarget": "#smwWorkMain_content_area"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "스크롤 안정화 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "#smwWorkReg_canvas div.se-contents:visible",
+      "text": "\n신규 임용 교직원 대상 스마트워크 신청 및 업무함 활용 실습 교육 요청드립니다.",
+      "description": "38. 교육 요청 내용 에디터 본문 이어서 입력",
+      "_lastHumanTarget": "#smwWorkReg_canvas"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "본문 입력 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 420,
+      "description": "39. 하단 교육 일정 안내(교육일·시간·장소) 영역 스크롤",
+      "_lastHumanTarget": "#smwWorkMain_content_area"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "담당자 입력 영역(교육 일정 안내) 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkReg_bttmMenuBox button._save:visible",
+      "description": "42a. 하단 [저장] 클릭해 교육 신청 제출",
+      "_lastHumanTarget": "저장"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "등록 완료 알림창 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#naon-cmm-alert-confirm:visible, .ui-dialog:visible button:has-text('확인'):visible",
+      "description": "42b. 등록 완료 알림창 [확인] 클릭",
+      "_lastHumanTarget": "확인"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "상세 화면 반영 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 550,
+      "description": "42c. 상세 화면 하단 처리 내역·댓글 영역 스크롤",
+      "_lastHumanTarget": "#smwWorkMain_content_area"
+    },
+    {
+      "type": "wait",
+      "ms": 1200,
+      "description": "하단 댓글 영역 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "[id^='smwTimeLine_chgSeBtn'] button:has-text('댓글'):visible",
+      "description": "42d. 하단 [댓글] 탭 선택",
+      "_lastHumanTarget": "댓글"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "댓글 작성란 활성화 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "[id^='smwTimeLine_writeBox'] button._fileUploadBtn:visible",
+      "description": "42e. 댓글 [첨부] 버튼 클릭해 파일 첨부 창 열기",
+      "_lastHumanTarget": "첨부"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "파일 첨부 레이어 열림 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "upload",
+      "selector": "[id^='naonUploadLayer_']:visible input[type='file'], .ui-dialog:visible input[type='file']",
+      "filePath": "교육_대상자_명단_2026_2학기.txt",
+      "description": "42f. 참고 파일(교육 대상자 명단) 첨부",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "첨부파일 목록 반영 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "[id^='naonUploadLayer_'][id$='_submitBtn']:visible, .ui-dialog:visible button:has-text('저장'):visible",
+      "description": "42g. 파일 첨부 창 [저장] 클릭",
+      "_lastHumanTarget": "저장"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "댓글 첨부 반영 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "type",
+      "selector": "[id^='smwTimeLine_writeBox'] div.bn-editor[contenteditable='true']:visible",
+      "value": "교육 대상자 명단 파일 첨부드립니다. 일정 검토 부탁드립니다.",
+      "description": "42h. 댓글 본문에 안내 메시지 입력",
+      "_lastHumanTarget": "",
+      "text": "교육 대상자 명단 공유 드립니다."
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "댓글 입력 내용 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "[id^='smwTimeLine_writeBox'] button._writeBtn:visible",
+      "description": "42i. 댓글 [등록] 클릭해 첨부파일 포함 댓글 등록",
+      "_lastHumanTarget": "등록"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "등록된 댓글 및 첨부파일 반영 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkView_docToolbar button.listBtn:visible",
+      "description": "43a. [목록] 클릭해 교육 신청 목록 등록 확인",
+      "_lastHumanTarget": "목록"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "43b. [교육신청] 최상단 등록 확인 대기",
+      "_lastHumanTarget": "교육신청"
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkMenu_treeTab1 .tree_myWork a:has-text('나의 업무함'):visible",
+      "description": "44. 좌측 메뉴 [나의 업무함] 클릭",
+      "_lastHumanTarget": "나의 업무함"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "나의 업무함 목록 로딩 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwMyWorkList_comboBox button.drop_value:visible",
+      "description": "45. [전체보기] 필터 드롭다운 열기",
+      "_lastHumanTarget": "전체보기"
+    },
+    {
+      "type": "wait",
+      "ms": 1000,
+      "description": "역할 필터 옵션 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwMyWorkList_comboBox a._filterCheck:has-text('지시/요청'):visible",
+      "description": "46-47. '지시/요청'(내가 신청한 업무) 선택해 신청 내역만 필터링",
+      "_lastHumanTarget": "지시/요청"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "48. 방금 신청한 2건(교육 신청, AI 크레딧 신청) 상태·진척도 한눈에 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwMyWorkList_list a.subject:has-text('교직원 스마트워크 활용 교육'):visible",
+      "description": "49. 교육 신청 건 클릭해 상세 조회 진입",
+      "_lastHumanTarget": "교직원 스마트워크 활용 교육"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "50. 신청 내용, 첨부파일, 현재 단계(교육 신청) 및 담당자 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 380,
+      "description": "51. 하단 처리 내역/타임라인 영역 확인을 위해 스크롤",
+      "_lastHumanTarget": "#smwWorkMain_content_area"
+    },
+    {
+      "type": "wait",
+      "ms": 1500,
+      "description": "타임라인 영역 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwWorkView_docToolbar button.listBtn:visible",
+      "description": "52. 상단 [목록] 버튼 클릭해 나의 업무함 목록 복귀",
+      "_lastHumanTarget": "목록"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "나의 업무함 목록 복귀 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "#smwMyWorkList_list a.subject:has-text('AI 크레딧 신청'):visible",
+      "description": "53. AI 크레딧 신청 건 클릭해 상세 조회 진입",
+      "_lastHumanTarget": "AI 크레딧 신청"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "54. 현재 단계(신청 내용 입력), 비공개 상태 확인 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "click",
+      "selector": "a#smwWorkHeader_mainLink:visible",
+      "description": "55. 상단 [스마트워크] 타이틀 클릭해 홈 복귀",
+      "_lastHumanTarget": "스마트워크"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "스마트워크 홈 복귀 대기",
+      "_lastHumanTarget": ""
+    },
+    {
+      "type": "scroll",
+      "selector": "#smwWorkMain_content_area div.doc_view_scroll:visible",
+      "deltaY": 620,
+      "description": "56. 홈 [지시/요청 업무] 위젯으로 스크롤해 신청 건 상태·진척도 재확인",
+      "_lastHumanTarget": "지시/요청 업무"
+    },
+    {
+      "type": "wait",
+      "ms": 1600,
+      "description": "57. 신청자 관점 시연 마무리 확인 대기",
+      "_lastHumanTarget": ""
+    }
+  ]
+}

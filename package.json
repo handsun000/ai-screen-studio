@@ -19,10 +19,16 @@
     "verify:package": "tsx scripts/verify-packaged-pipeline.ts",
     "test:update": "tsx scripts/test-auto-updater.ts",
     "test:cli": "tsx scripts/test-cli-installer.ts",
+    "test:models": "tsx scripts/test-model-catalog.ts",
     "test:blur": "tsx scripts/test-blur-pipeline.ts",
     "test:scroll": "tsx scripts/test-scroll-capture.ts",
     "test:merge": "tsx scripts/test-merge-modes.ts",
     "test:core": "tsx scripts/test-core-safety.ts",
+    "test:heal": "tsx scripts/test-self-healer.ts",
+    "test:safety": "tsx scripts/test-safety-guard.ts",
+    "test:narration": "tsx scripts/test-narration-quality.ts",
+    "test:cut": "tsx scripts/test-selective-cut-restore.ts",
+    "test:insert": "tsx scripts/test-insert-clip.ts",
     "build:exe": "tsx scripts/bundle-resources.ts && tsx scripts/verify-packaged-pipeline.ts && electron-builder --win"
   },
   "dependencies": {

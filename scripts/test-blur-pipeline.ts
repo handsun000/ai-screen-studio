@@ -16,6 +16,7 @@ import { execSync, spawnSync } from "child_process";
 import type { BlurRegion, EditPlan, MomentsFile } from "../src/types";
 import { computeDirtyBlurFrameRanges, probeVideoStreamFrames } from "../src/services/partialBlurRenderer";
 import { renderRunner } from "../src/services/renderRunner";
+import { evaluateBlurRegionsAtFrame } from "../src/components/FrameMapper";
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const DATA_DIR = path.join(ROOT_DIR, "data");
@@ -406,8 +407,51 @@ async function runTests() {
     try { fs.rmSync(tmpOutMp4, { force: true }); } catch {}
   }
 
+  console.log("\n[7/7] Checking end-of-video blur opacity protection & mid-video fade-out...");
+  const endTestPlan: EditPlan = {
+    fps: 30,
+    defaultZoom: 1,
+    rawDurationFrames: 120,
+    totalDurationFrames: 150, // 5.0s rendered (end held)
+    segments: [],
+    timeRegions: [
+      { videoStartFrame: 0, videoEndFrame: 115, compStartFrame: 0, compEndFrame: 115, speed: 1 },
+      { videoStartFrame: 115, videoEndFrame: 120, compStartFrame: 115, compEndFrame: 150, speed: 5 / 35 },
+    ],
+    blurRegions: [
+      { id: "mid-fade", name: "중간종료", x: 100, y: 100, width: 200, height: 40, startMs: 1000, endMs: 2500 },
+      { id: "end-hold", name: "끝맞닿음", x: 100, y: 200, width: 200, height: 40, startMs: 2000, endMs: 4000 },
+    ],
+  };
+  const midFadeBoxes = evaluateBlurRegionsAtFrame({
+    blurRegions: endTestPlan.blurRegions,
+    editPlan: endTestPlan,
+    compTimeMs: 2450, // 50ms before 2500ms end
+    rawVideoTimeMs: 2450,
+    viewportWidth: 1920,
+    viewportHeight: 1080,
+    windowWidth: 1920,
+    windowHeight: 1080,
+  });
+  const midBox = midFadeBoxes.find((b) => b.key === "mid-fade");
+  assert(Boolean(midBox) && midBox!.opacity > 0.2 && midBox!.opacity < 0.7, `Mid-video blur preserves 120ms fade-out (opacity=${midBox?.opacity?.toFixed(3)})`);
+
+  const finalFrameMs = (149 / 30) * 1000;
+  const endHoldBoxes = evaluateBlurRegionsAtFrame({
+    blurRegions: endTestPlan.blurRegions,
+    editPlan: endTestPlan,
+    compTimeMs: finalFrameMs,
+    rawVideoTimeMs: 3980,
+    viewportWidth: 1920,
+    viewportHeight: 1080,
+    windowWidth: 1920,
+    windowHeight: 1080,
+  });
+  const endBox = endHoldBoxes.find((b) => b.key === "end-hold");
+  assert(Boolean(endBox) && endBox!.opacity === 1, `End-aligned blur stays full opacity=1 at final frame (opacity=${endBox?.opacity})`);
+
   console.log("\n=======================================================");
-  console.log("🎉 All 6 Video Partial Blur verification suites passed successfully! (0 errors)");
+  console.log("🎉 All 7 Video Partial Blur verification suites passed successfully! (0 errors)");
   console.log("=======================================================\n");
 }
 

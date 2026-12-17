@@ -9,7 +9,14 @@ export function createBlurEditorController(deps) {
   let blurDrawStart = null;
   let pendingSensitiveSuggestions = [];
   let blurBoxDragState = null;
+  let blurBoxResizeState = null;
+  let suppressNextBlurBoxClick = false;
+  let currentBlurSlug = null;
   let hasUnsavedBlurEdits = false;
+  let autoSaveBlurTimer = null;
+  let isAutoSavingBlurs = false;
+  let blurEditVersion = 0;
+  let lastBlurAutoSaveAt = 0;
 
   const getVideoPlayer = () => deps.getVideoPlayer();
   const getSelectedScenario = () => deps.getSelectedScenario();
@@ -23,13 +30,30 @@ export function createBlurEditorController(deps) {
   const getIsScenarioOutdated = (slug) =>
     typeof deps.getIsScenarioOutdated === "function" ? Boolean(deps.getIsScenarioOutdated(slug)) : false;
 
+  function scheduleAutoSaveBlurs() {
+    if (autoSaveBlurTimer) {
+      clearTimeout(autoSaveBlurTimer);
+      autoSaveBlurTimer = null;
+    }
+    const targetSlug = getSelectedScenario();
+    if (!targetSlug) return;
+    autoSaveBlurTimer = setTimeout(() => {
+      autoSaveBlurTimer = null;
+      if (getSelectedScenario() === targetSlug) {
+        void handleSaveBlurRegions({ applyRender: false, silent: true });
+      }
+    }, 400);
+  }
+
   function markBlurDirty() {
+    blurEditVersion++;
     hasUnsavedBlurEdits = true;
     const details = getScenarioDetails(getSelectedScenario());
     if (details && details.hasRenderedVideo) {
       details.blurOutdated = true;
     }
     updateBlurBakeStatusBadge();
+    scheduleAutoSaveBlurs();
   }
 
   function isActiveBlurBakedInRenderedMp4(details, slug) {
@@ -48,25 +72,38 @@ export function createBlurEditorController(deps) {
       return;
     }
     badge.classList.remove("hidden", "is-baked", "is-pending", "is-saved");
+    if (isAutoSavingBlurs) {
+      badge.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>자동 저장 중...</span>';
+      badge.classList.add("is-pending");
+      return;
+    }
     if (currentBlurRegions.length === 0) {
-      if (details.hasRenderedVideo && (hasUnsavedBlurEdits || details.blurOutdated)) {
-        badge.textContent = "🟠 블러 변경됨 · [저장 & MP4 적용] 필요";
+      if (hasUnsavedBlurEdits) {
+        badge.innerHTML = '<span class="status-inline-dot dot-pending"></span><span>변경 중 (자동 저장 대기)</span>';
+        badge.classList.add("is-pending");
+      } else if (details.hasRenderedVideo && details.blurOutdated) {
+        badge.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-zap"></use></svg><span>자동 저장됨 · MP4 적용 필요</span>';
         badge.classList.add("is-pending");
       } else {
         badge.classList.add("hidden");
       }
       return;
     }
+    if (hasUnsavedBlurEdits) {
+      badge.innerHTML = '<span class="status-inline-dot dot-pending"></span><span>변경 중 (자동 저장 대기)</span>';
+      badge.classList.add("is-pending");
+      return;
+    }
     if (!details.hasRenderedVideo) {
-      badge.textContent = hasUnsavedBlurEdits ? "🟠 임시 편집중 (저장 필요)" : "📋 저장됨 (렌더링 시 반영)";
-      badge.classList.add(hasUnsavedBlurEdits ? "is-pending" : "is-saved");
+      badge.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-save"></use></svg><span>자동 저장됨 (렌더링 시 반영)</span>';
+      badge.classList.add("is-saved");
       return;
     }
     if (isActiveBlurBakedInRenderedMp4(details, slug)) {
-      badge.textContent = "✅ 최종 MP4 실제 반영됨";
+      badge.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-check"></use></svg><span>최종 MP4 반영됨</span>';
       badge.classList.add("is-baked");
     } else {
-      badge.textContent = "🟠 미리보기 상태 (MP4 미반영 · 적용 필요)";
+      badge.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-zap"></use></svg><span>자동 저장됨 · MP4 적용 필요</span>';
       badge.classList.add("is-pending");
     }
   }
@@ -102,6 +139,20 @@ export function createBlurEditorController(deps) {
     }
     const last = regions[regions.length - 1];
     return Math.round(last.compEndFrame + Math.max(0, videoFrame - last.videoEndFrame));
+  }
+
+  function rawMsToPlayerSec(rawMs, details) {
+    const safeRawMs = Math.max(0, Number(rawMs || 0));
+    const nar = details?.narration || details?.editPlan?.narration;
+    const isMergedScenario =
+      (Array.isArray(nar?.mergedFromSlugs) && nar.mergedFromSlugs.length > 0) ||
+      (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
+    if (getVideoMode() === "rendered" && !isMergedScenario && details?.editPlan) {
+      const fps = Number(details.editPlan.fps || 60);
+      const compFrame = videoFrameToCompFrameJS((safeRawMs / 1000) * fps, details.editPlan);
+      return compFrame / fps;
+    }
+    return safeRawMs / 1000;
   }
 
   function getCameraStateAtCompTimeJS(compTimeMs, editPlan, canvasW, canvasH, vw, vh) {
@@ -191,7 +242,7 @@ export function createBlurEditorController(deps) {
       if (!glideToNext) {
         const zoomEnd = seg.endFrame + easeOut;
         if (frame > seg.endFrame && frame <= zoomEnd) {
-          const t = easeInCubic((zoomEnd - frame) / Math.max(1, zoomEnd - seg.endFrame));
+          const t = 1 - easeInCubic((frame - seg.endFrame) / Math.max(1, zoomEnd - seg.endFrame));
           return { scale: 1 + (seg.zoom - 1) * t, translateX: maxTx * t, translateY: maxTy * t };
         }
       }
@@ -199,8 +250,12 @@ export function createBlurEditorController(deps) {
     return defaultState;
   }
 
-  function getActiveRenderedMapping(box, details) {
-    const isRendered = getVideoMode() === "rendered";
+  function getActiveRenderedMapping(box, details, compTimeMsOverride = null) {
+    const narration = details?.narration || details?.editPlan?.narration;
+    const isMergedScenario =
+      (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
+      (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
+    const isRendered = getVideoMode() === "rendered" && !isMergedScenario;
     const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
     const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
     if (!isRendered) {
@@ -215,13 +270,13 @@ export function createBlurEditorController(deps) {
         winW: nativeVw,
         winH: nativeVh,
         cam: { scale: 1, translateX: 0, translateY: 0 },
-        compTimeMs: (getVideoPlayer()?.currentTime || 0) * 1000,
+        compTimeMs: compTimeMsOverride !== null ? compTimeMsOverride : (getVideoPlayer()?.currentTime || 0) * 1000,
         hiddenByIntro: false,
       };
     }
     const canvasW = box.vw || 1920;
     const canvasH = box.vh || 1080;
-    const compTimeMs = (getVideoPlayer()?.currentTime || 0) * 1000;
+    const compTimeMs = compTimeMsOverride !== null ? compTimeMsOverride : (getVideoPlayer()?.currentTime || 0) * 1000;
     const editPlan = details?.editPlan;
     const bakedIntroMs = editPlan?.narration?.introBakedIntoVideo
       ? Number(editPlan.narration.bakedIntroDurationMs || 0)
@@ -306,11 +361,15 @@ export function createBlurEditorController(deps) {
     const winW = rw / safeScale;
     const winH = rh / safeScale;
 
+    const rawX = Math.max(0, Math.min(m.nativeVw - 8, Math.round((winX - m.winLeft) * (m.nativeVw / m.winW))));
+    const rawY = Math.max(0, Math.min(m.nativeVh - 8, Math.round((winY - m.winTop) * (m.nativeVh / m.winH))));
+    const rawW = Math.max(8, Math.min(m.nativeVw - rawX, Math.round(winW * (m.nativeVw / m.winW))));
+    const rawH = Math.max(8, Math.min(m.nativeVh - rawY, Math.round(winH * (m.nativeVh / m.winH))));
     return {
-      x: Math.max(0, Math.round((winX - m.winLeft) * (m.nativeVw / m.winW))),
-      y: Math.max(0, Math.round((winY - m.winTop) * (m.nativeVh / m.winH))),
-      width: Math.max(8, Math.round(winW * (m.nativeVw / m.winW))),
-      height: Math.max(8, Math.round(winH * (m.nativeVh / m.winH))),
+      x: rawX,
+      y: rawY,
+      width: rawW,
+      height: rawH,
     };
   }
 
@@ -437,8 +496,8 @@ export function createBlurEditorController(deps) {
     if (nameInput) nameInput.value = region.name || "";
     if (styleSelect) styleSelect.value = region.style || "blur";
     if (radiusInput) radiusInput.value = region.blurRadius || 16;
-    if (startInput) startInput.value = region.startMs != null && region.startMs > 0 ? (region.startMs / 1000).toFixed(1) : "";
-    if (endInput) endInput.value = region.endMs != null && region.endMs > 0 ? (region.endMs / 1000).toFixed(1) : "";
+    if (startInput) startInput.value = region.startMs != null && region.startMs > 0 ? (region.startMs / 1000).toFixed(2) : "";
+    if (endInput) endInput.value = region.endMs != null && region.endMs > 0 ? (region.endMs / 1000).toFixed(2) : "";
     if (labelInput) labelInput.value = region.label || "";
 
     const kfBadge = document.getElementById("blur-keyframe-badge");
@@ -446,7 +505,7 @@ export function createBlurEditorController(deps) {
     const kfCount = Array.isArray(region.keyframes) ? region.keyframes.length : 0;
     if (kfBadge) {
       kfBadge.classList.toggle("hidden", kfCount < 1);
-      kfBadge.textContent = `🎬 ${kfCount}키프레임`;
+      kfBadge.textContent = `${kfCount}키프레임`;
     }
     if (btnClearKf) {
       btnClearKf.classList.toggle("hidden", kfCount < 1);
@@ -463,7 +522,12 @@ export function createBlurEditorController(deps) {
 
     const videoPlayer = getVideoPlayer();
     if (region.startMs != null && region.startMs > 0 && videoPlayer) {
-      videoPlayer.currentTime = region.startMs / 1000;
+      const curRawMs = getRawSecNow() * 1000;
+      const hasEnd = region.endMs != null && region.endMs > 0;
+      const isInsideRange = curRawMs >= region.startMs && (!hasEnd || curRawMs <= region.endMs);
+      if (!isInsideRange) {
+        videoPlayer.currentTime = rawMsToPlayerSec(region.startMs, getScenarioDetails(getSelectedScenario()));
+      }
     }
     updateLiveVideoBlurOverlay();
   }
@@ -474,7 +538,7 @@ export function createBlurEditorController(deps) {
     listEl.innerHTML = "";
 
     if (currentBlurRegions.length === 0) {
-      listEl.innerHTML = `<span class="blur-empty-hint">등록된 블러 영역이 없습니다. [✏️ 화면 드래그로 영역 추가]를 누르거나 [💡 민감필드 자동감지]를 클릭하세요.</span>`;
+      listEl.innerHTML = `<span class="blur-empty-hint">등록된 블러 영역이 없습니다. [화면 드래그로 영역 추가]를 누르거나 [민감필드 자동감지]를 클릭하세요.</span>`;
       const form = document.getElementById("blur-region-form");
       if (form) form.classList.add("hidden");
       return;
@@ -483,8 +547,8 @@ export function createBlurEditorController(deps) {
     currentBlurRegions.forEach((r, idx) => {
       const card = document.createElement("div");
       card.className = `blur-region-card ${r.id === selectedBlurId ? "selected" : ""}`;
-      const startSec = r.startMs != null && r.startMs > 0 ? (r.startMs / 1000).toFixed(1) + "s" : "처음";
-      const endSec = r.endMs != null && r.endMs > 0 ? (r.endMs / 1000).toFixed(1) + "s" : "끝";
+      const startSec = r.startMs != null && r.startMs > 0 ? (r.startMs / 1000).toFixed(2) + "s" : "처음";
+      const endSec = r.endMs != null && r.endMs > 0 ? (r.endMs / 1000).toFixed(2) + "s" : "끝";
       const styleLabel =
         r.style === "blackout"
           ? "암전"
@@ -495,13 +559,13 @@ export function createBlurEditorController(deps) {
           : "블러";
 
       const kfCount = Array.isArray(r.keyframes) ? r.keyframes.length : 0;
-      const kfTag = kfCount >= 2 ? `<span class="badge-style" title="스크롤·이동 키프레임 ${kfCount}개 추적">🎬 ${kfCount}kf</span>` : "";
+      const kfTag = kfCount >= 2 ? `<span class="badge-style" title="스크롤·이동 키프레임 ${kfCount}개 추적">${kfCount}kf</span>` : "";
 
       card.innerHTML = `
-        <span>🛡️ ${escapeHtmlAttr(r.name || `영역 ${idx + 1}`)}</span>
+        <span class="blur-card-name"><svg class="ui-icon-xs"><use href="#ico-shield"></use></svg><span class="blur-card-name-text">${escapeHtmlAttr(r.name || `영역 ${idx + 1}`)}</span></span>
         <span class="badge-style">${styleLabel}</span>
         ${kfTag}
-        <span style="font-family: var(--font-mono); color: var(--text-3); font-size: 10px;">${startSec}~${endSec}</span>
+        <span class="blur-card-time">${startSec}~${endSec}</span>
         <span class="btn-card-del" title="삭제">&times;</span>
       `;
 
@@ -545,11 +609,15 @@ export function createBlurEditorController(deps) {
     if (radiusInput) region.blurRadius = Math.max(4, parseInt(radiusInput.value, 10) || 16);
     if (startInput) {
       const val = parseFloat(startInput.value);
-      region.startMs = isNaN(val) ? undefined : Math.round(val * 1000);
+      region.startMs = isNaN(val) ? undefined : Math.max(0, Math.round(val * 1000));
     }
     if (endInput) {
       const val = parseFloat(endInput.value);
-      region.endMs = isNaN(val) ? undefined : Math.round(val * 1000);
+      region.endMs = isNaN(val) ? undefined : Math.max(0, Math.round(val * 1000));
+    }
+    if (region.startMs != null && region.endMs != null && region.endMs > 0 && region.startMs > region.endMs) {
+      region.endMs = region.startMs + 500;
+      if (endInput) endInput.value = (region.endMs / 1000).toFixed(2);
     }
     if (labelInput) region.label = labelInput.value.trim();
 
@@ -638,13 +706,13 @@ export function createBlurEditorController(deps) {
       .map((s, idx) => {
         const startSec = s.startMs / 1000;
         const endSec = s.endMs / 1000;
-        const durSec = ((s.endMs - s.startMs) / 1000).toFixed(1);
+        const durSec = ((s.endMs - s.startMs) / 1000).toFixed(2);
         const isPwd = /비밀번호|pwd|pass|credential/i.test(`${s.reason || ""} ${s.category || ""}`);
         const badgeCls = isPwd ? "badge-password" : "badge-ssn";
         const badgeText = escapeHtmlAttr(s.reason || (isPwd ? "비밀번호" : "민감정보"));
         const modalTag = s.inModal ? '<span style="color:var(--text-muted); font-size:11px;">[팝업/모달]</span>' : "";
         const kfCount = Array.isArray(s.keyframes) ? s.keyframes.length : 0;
-        const kfTag = kfCount >= 2 ? `<span style="color:#0f766e; font-size:11px; font-weight:600;">[🎬 스크롤 ${kfCount}키프레임]</span>` : "";
+        const kfTag = kfCount >= 2 ? `<span class="blur-kf-badge" style="font-size:11px;">[스크롤 ${kfCount}키프레임]</span>` : "";
 
         return `
           <div class="sensitive-detect-item-card is-selected" data-index="${idx}">
@@ -686,7 +754,7 @@ export function createBlurEditorController(deps) {
 
       card.addEventListener("mouseenter", () => {
         if (videoPlayer && item && Number.isFinite(item.startMs)) {
-          videoPlayer.currentTime = Math.max(0, item.startMs / 1000);
+          videoPlayer.currentTime = rawMsToPlayerSec(item.startMs, getScenarioDetails(getSelectedScenario()));
         }
       });
     });
@@ -747,8 +815,10 @@ export function createBlurEditorController(deps) {
     updateLiveVideoBlurOverlay();
 
     showFluentDialog(
-      `${appliedCount}개의 민감 정보 영역이 블러로 등록되었습니다.\n[🚀 저장 & MP4 적용]을 누르면 실제 최종 영상에 구워집니다.`,
-      { title: "블러 영역 등록 완료" }
+      appliedCount > 0
+        ? `${appliedCount}개의 민감 정보 영역이 블러로 등록되었습니다.\n[🚀 저장 & MP4 적용]을 누르면 실제 최종 영상에 구워집니다.`
+        : "선택한 항목은 이미 블러 목록에 등록되어 있습니다.",
+      { title: appliedCount > 0 ? "블러 영역 등록 완료" : "이미 등록된 영역" }
     );
   }
 
@@ -776,7 +846,7 @@ export function createBlurEditorController(deps) {
     const selectedScenario = getSelectedScenario();
     if (!selectedScenario) return;
     const btn = document.getElementById("btn-blur-auto-suggest");
-    const origText = btn ? btn.textContent : "";
+    const origHtml = btn ? btn.innerHTML : "";
     if (btn) {
       btn.disabled = true;
       btn.textContent = "탐색 중...";
@@ -789,66 +859,114 @@ export function createBlurEditorController(deps) {
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = origText;
+        btn.innerHTML = origHtml;
       }
     }
   }
 
-  async function handleSaveBlurRegions({ applyRender = false } = {}) {
-    const selectedScenario = getSelectedScenario();
-    if (!selectedScenario) return;
+  async function handleSaveBlurRegions({ applyRender = false, silent = false } = {}) {
+    const targetSlug = getSelectedScenario();
+    if (!targetSlug) return;
+    if (autoSaveBlurTimer) {
+      clearTimeout(autoSaveBlurTimer);
+      autoSaveBlurTimer = null;
+    }
+    const saveVersion = blurEditVersion;
+    const payloadRegions = JSON.parse(JSON.stringify(currentBlurRegions));
     const btnSave = document.getElementById("btn-save-blurs");
     const btnRender = document.getElementById("btn-save-and-render-blurs");
-    const origSave = btnSave ? btnSave.textContent : "";
-    const origRender = btnRender ? btnRender.textContent : "";
-    if (btnSave) {
-      btnSave.disabled = true;
-      if (!applyRender) btnSave.textContent = "저장 중...";
+    const origSaveHtml = btnSave ? btnSave.innerHTML : "";
+    const origRenderHtml = btnRender ? btnRender.innerHTML : "";
+
+    if (silent) {
+      isAutoSavingBlurs = true;
+      updateBlurBakeStatusBadge();
+    } else {
+      if (btnSave) {
+        btnSave.disabled = true;
+        if (!applyRender) btnSave.textContent = "저장 중...";
+      }
+      if (btnRender) {
+        btnRender.disabled = true;
+        if (applyRender) btnRender.textContent = "렌더링 시작 중...";
+      }
     }
-    if (btnRender) {
-      btnRender.disabled = true;
-      if (applyRender) btnRender.textContent = "렌더링 시작 중...";
-    }
+    const fpsSelectEl = document.getElementById("render-fps-select");
+    const targetFps = fpsSelectEl && fpsSelectEl.value === "60" ? 60 : 30;
     try {
-      const res = await fetch(`/api/scenarios/${selectedScenario}/blurs`, {
+      if (applyRender && !silent && getVideoMode() === "rendered" && typeof window.releaseVideoFileLock === "function") {
+        await window.releaseVideoFileLock();
+      }
+      const res = await fetch(`/api/scenarios/${targetSlug}/blurs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ blurRegions: currentBlurRegions, applyRender }),
+        body: JSON.stringify({
+          blurRegions: payloadRegions,
+          applyRender: silent ? false : applyRender,
+          ...(applyRender && !silent ? { fps: targetFps } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "블러 저장 실패");
       }
-      hasUnsavedBlurEdits = false;
-      const details = getScenarioDetails(selectedScenario);
-      if (details) {
-        if (details.editPlan) details.editPlan.blurRegions = currentBlurRegions;
-        details.blurOutdated = Boolean(data.isOutdatedRender);
+      lastBlurAutoSaveAt = Date.now();
+      if (typeof deps.markLocalScenarioMutation === "function") {
+        deps.markLocalScenarioMutation(targetSlug);
+      }
+      if (data.renderStarted && data.renderTask && typeof deps.onRenderStarted === "function") {
+        deps.onRenderStarted(data.renderTask);
+      }
+      if (typeof deps.refreshScenarios === "function" && (!silent || data.isOutdatedRender)) {
+        void deps.refreshScenarios();
+      }
+      if (getSelectedScenario() === targetSlug) {
+        const details = getScenarioDetails(targetSlug);
+        if (details) {
+          if (details.editPlan) details.editPlan.blurRegions = payloadRegions;
+          details.blurOutdated = Boolean(data.isOutdatedRender);
+        }
+        if (blurEditVersion === saveVersion) {
+          hasUnsavedBlurEdits = false;
+        } else {
+          scheduleAutoSaveBlurs();
+        }
+      }
+      if (!silent) {
+        if (applyRender) {
+          showFluentDialog(
+            "블러 설정을 저장하고 백그라운드 MP4 렌더링을 시작했습니다.\n우측 하단 렌더링 창 완료 시 최종 영상에 실제 반영됩니다.",
+            { title: "MP4 적용(렌더링) 시작" }
+          );
+        } else {
+          showFluentDialog(
+            "블러 마스킹 설정을 임시 저장했습니다.\n최종 MP4 파일에 실제 반영하려면 [🚀 저장 & MP4 적용]을 눌러주세요.",
+            { title: "블러 임시 저장 완료" }
+          );
+        }
+      }
+    } catch (err) {
+      if (silent) {
+        console.warn("블러 자동 저장 실패:", err);
+        hasUnsavedBlurEdits = true;
+      } else {
+        showFluentDialog(`블러 저장 중 오류가 발생했습니다: ${err.message}`, { title: "오류" });
+      }
+    } finally {
+      if (silent) {
+        isAutoSavingBlurs = false;
+      } else {
+        if (btnSave) {
+          btnSave.disabled = false;
+          btnSave.innerHTML = origSaveHtml;
+        }
+        if (btnRender) {
+          btnRender.disabled = false;
+          btnRender.innerHTML = origRenderHtml;
+        }
       }
       updateBlurBakeStatusBadge();
       updateLiveVideoBlurOverlay();
-      if (applyRender) {
-        showFluentDialog(
-          "블러 설정을 저장하고 백그라운드 MP4 렌더링을 시작했습니다.\n우측 하단 렌더링 창 완료 시 최종 영상에 실제 반영됩니다.",
-          { title: "MP4 적용(렌더링) 시작" }
-        );
-      } else {
-        showFluentDialog(
-          "블러 마스킹 설정을 임시 저장했습니다.\n최종 MP4 파일에 실제 반영하려면 [🚀 저장 & MP4 적용]을 눌러주세요.",
-          { title: "블러 임시 저장 완료" }
-        );
-      }
-    } catch (err) {
-      showFluentDialog(`블러 저장 중 오류가 발생했습니다: ${err.message}`, { title: "오류" });
-    } finally {
-      if (btnSave) {
-        btnSave.disabled = false;
-        btnSave.textContent = origSave;
-      }
-      if (btnRender) {
-        btnRender.disabled = false;
-        btnRender.textContent = origRender;
-      }
     }
   }
 
@@ -933,6 +1051,26 @@ export function createBlurEditorController(deps) {
     const rawRect = unprojectDomRectToRaw({ left: domLeft, top: domTop, width: domW, height: domH }, box, mapping);
 
     const curSec = getRawSecNow();
+    const narration = details?.narration || details?.editPlan?.narration;
+    const bakedIntroMs = narration?.introBakedIntoVideo ? Number(narration.bakedIntroDurationMs || 0) : 0;
+    if (bakedIntroMs > 0 && curSec * 1000 < bakedIntroMs - 50) {
+      void showFluentDialog(
+        `현재 위치(${curSec.toFixed(1)}s)는 오프닝 슬라이드 구간(0.0~${(bakedIntroMs / 1000).toFixed(1)}s)입니다.\n오프닝 슬라이드 이후 본문 구간으로 이동한 뒤 블러 영역을 추가해주세요.`,
+        { title: "오프닝 슬라이드 구간 안내" }
+      );
+      setBlurDrawMode(false);
+      blurDrawStart = null;
+      return;
+    }
+    const rawTotalMs = Number(details?.moments?.metadata?.totalDurationMs || 0);
+    let startMs = Math.round(Math.max(0, curSec - 0.5) * 1000);
+    if (bakedIntroMs > 0 && curSec * 1000 >= bakedIntroMs - 50) {
+      startMs = Math.max(bakedIntroMs, startMs);
+    }
+    let endMs = Math.round((curSec + 4.0) * 1000);
+    if (rawTotalMs > startMs + 200) {
+      endMs = Math.min(rawTotalMs, endMs);
+    }
     const newRegion = {
       id: `blur-${Date.now().toString(36)}`,
       name: `블러 영역 ${currentBlurRegions.length + 1}`,
@@ -940,8 +1078,8 @@ export function createBlurEditorController(deps) {
       y: rawRect.y,
       width: rawRect.width,
       height: rawRect.height,
-      startMs: Math.round(Math.max(0, curSec - 0.5) * 1000),
-      endMs: Math.round((curSec + 4.0) * 1000),
+      startMs,
+      endMs,
       blurRadius: 16,
       style: "blur",
       label: "",
@@ -958,9 +1096,25 @@ export function createBlurEditorController(deps) {
   }
 
   function loadBlurRegionsForScenario(slug, existingBlurs = null) {
+    if (autoSaveBlurTimer) {
+      clearTimeout(autoSaveBlurTimer);
+      autoSaveBlurTimer = null;
+    }
+    if (currentBlurSlug && currentBlurSlug !== slug && hasUnsavedBlurEdits) {
+      const prevSlug = currentBlurSlug;
+      const prevPayload = JSON.parse(JSON.stringify(currentBlurRegions));
+      void fetch(`/api/scenarios/${prevSlug}/blurs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blurRegions: prevPayload, applyRender: false }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+    currentBlurSlug = slug;
     hasUnsavedBlurEdits = false;
+    isAutoSavingBlurs = false;
     if (Array.isArray(existingBlurs)) {
-      currentBlurRegions = existingBlurs.slice();
+      currentBlurRegions = JSON.parse(JSON.stringify(existingBlurs));
       selectedBlurId = currentBlurRegions[0]?.id || null;
       renderBlurRegionsList();
       if (selectedBlurId) {
@@ -995,7 +1149,7 @@ export function createBlurEditorController(deps) {
     }
   }
 
-  function updateLiveVideoBlurOverlay(rawCurSec = null) {
+  function updateLiveVideoBlurOverlay(rawCurSec = null, compCurMs = null) {
     const layer = document.getElementById("video-blur-layer");
     const videoPlayer = getVideoPlayer();
     if (!layer || !videoPlayer) return;
@@ -1008,15 +1162,15 @@ export function createBlurEditorController(deps) {
 
     const slug = getSelectedScenario();
     const details = getScenarioDetails(slug);
-    const mapping = getActiveRenderedMapping(box, details);
+    const mapping = getActiveRenderedMapping(box, details, compCurMs);
     if (mapping.hiddenByIntro) {
       Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
       return;
     }
 
     const curTimeMs = (rawCurSec !== null ? rawCurSec : getRawSecNow()) * 1000;
-    const barEl = document.getElementById("video-blur-editor-bar");
-    const isBlurEditorOpen = Boolean(barEl && !barEl.classList.contains("hidden"));
+    const blurPane = document.getElementById("subtab-blur");
+    const isBlurEditorOpen = Boolean(blurPane && blurPane.classList.contains("active"));
     const alreadyBakedInMp4 = mapping.isRendered && isActiveBlurBakedInRenderedMp4(details, slug);
 
     Array.from(layer.querySelectorAll(".video-blur-preview-box")).forEach((el) => el.remove());
@@ -1076,7 +1230,7 @@ export function createBlurEditorController(deps) {
 
       if (r.label || alreadyBakedInMp4) {
         const lbl = document.createElement("span");
-        lbl.textContent = alreadyBakedInMp4 ? `✅ MP4 반영됨${r.label ? ` · ${r.label}` : ""}` : r.label;
+        lbl.textContent = alreadyBakedInMp4 ? `MP4 반영됨${r.label ? ` · ${r.label}` : ""}` : r.label;
         lbl.style.cssText =
           "font-size: 10px; font-weight: bold; color: #222; background: rgba(255,255,255,0.78); padding: 1px 4px; border-radius: 3px; position: absolute; top: 2px; left: 2px;";
         boxEl.appendChild(lbl);
@@ -1106,12 +1260,49 @@ export function createBlurEditorController(deps) {
             nativeVw: mapping.nativeVw,
             nativeVh: mapping.nativeVh,
             curTimeMs,
+            moved: false,
           };
         }
       });
 
+      if (selectedBlurId === r.id) {
+        const resizeHandle = document.createElement("div");
+        resizeHandle.className = "blur-resize-handle";
+        resizeHandle.title = "드래그하여 블러 영역 크기 조절";
+        resizeHandle.addEventListener("mousedown", (ev) => {
+          if (isBlurDrawMode) return;
+          ev.stopPropagation();
+          ev.preventDefault();
+          const curScaleFactorX = mapping.isRendered
+            ? (mapping.canvasW / box.renderW / Math.max(0.1, mapping.cam.scale)) * (mapping.nativeVw / mapping.winW)
+            : mapping.nativeVw / box.renderW;
+          const curScaleFactorY = mapping.isRendered
+            ? (mapping.canvasH / box.renderH / Math.max(0.1, mapping.cam.scale)) * (mapping.nativeVh / mapping.winH)
+            : mapping.nativeVh / box.renderH;
+          blurBoxResizeState = {
+            regionId: r.id,
+            startClientX: ev.clientX,
+            startClientY: ev.clientY,
+            origX: resolvedBox.x,
+            origY: resolvedBox.y,
+            origW: resolvedBox.width,
+            origH: resolvedBox.height,
+            scaleX: curScaleFactorX,
+            scaleY: curScaleFactorY,
+            nativeVw: mapping.nativeVw,
+            nativeVh: mapping.nativeVh,
+            moved: false,
+          };
+        });
+        boxEl.appendChild(resizeHandle);
+      }
+
       boxEl.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (suppressNextBlurBoxClick) {
+          suppressNextBlurBoxClick = false;
+          return;
+        }
         selectBlurRegion(r.id);
       });
 
@@ -1131,27 +1322,31 @@ export function createBlurEditorController(deps) {
     const btnSetOut = document.getElementById("btn-set-blur-time-out");
     const blurLayer = document.getElementById("video-blur-layer");
 
-    if (btnToggle && bar) {
+    window.onStudioSubtabChanged = (targetId) => {
+      if (targetId === "subtab-blur") {
+        renderBlurRegionsList();
+        updateBlurBakeStatusBadge();
+      } else {
+        setBlurDrawMode(false);
+      }
+      updateLiveVideoBlurOverlay();
+    };
+
+    if (btnToggle) {
       btnToggle.addEventListener("click", () => {
-        const isHidden = bar.classList.contains("hidden");
-        bar.classList.toggle("hidden", !isHidden);
-        btnToggle.classList.toggle("active", isHidden);
-        if (isHidden) {
-          renderBlurRegionsList();
-          updateBlurBakeStatusBadge();
-        } else {
-          setBlurDrawMode(false);
+        const blurPane = document.getElementById("subtab-blur");
+        const isOpen = Boolean(blurPane && blurPane.classList.contains("active"));
+        if (typeof window.switchStudioSubtab === "function") {
+          window.switchStudioSubtab(isOpen ? "subtab-narration" : "subtab-blur");
         }
-        updateLiveVideoBlurOverlay();
       });
     }
 
-    if (btnClose && bar) {
+    if (btnClose) {
       btnClose.addEventListener("click", () => {
-        bar.classList.add("hidden");
-        if (btnToggle) btnToggle.classList.remove("active");
-        setBlurDrawMode(false);
-        updateLiveVideoBlurOverlay();
+        if (typeof window.switchStudioSubtab === "function") {
+          window.switchStudioSubtab("subtab-narration");
+        }
       });
     }
 
@@ -1164,7 +1359,7 @@ export function createBlurEditorController(deps) {
 
     if (btnSetIn) {
       btnSetIn.addEventListener("click", () => {
-        const curSec = getRawSecNow().toFixed(1);
+        const curSec = getRawSecNow().toFixed(2);
         const inInput = document.getElementById("blur-start-input");
         if (inInput) {
           inInput.value = curSec;
@@ -1175,7 +1370,7 @@ export function createBlurEditorController(deps) {
 
     if (btnSetOut) {
       btnSetOut.addEventListener("click", () => {
-        const curSec = getRawSecNow().toFixed(1);
+        const curSec = getRawSecNow().toFixed(2);
         const outInput = document.getElementById("blur-end-input");
         if (outInput) {
           outInput.value = curSec;
@@ -1198,7 +1393,7 @@ export function createBlurEditorController(deps) {
     const btnFromHereEnd = document.getElementById("btn-blur-from-here-end");
     if (btnFromHereEnd) {
       btnFromHereEnd.addEventListener("click", () => {
-        const curSec = getRawSecNow().toFixed(1);
+        const curSec = getRawSecNow().toFixed(2);
         const inInput = document.getElementById("blur-start-input");
         const outInput = document.getElementById("blur-end-input");
         if (inInput) inInput.value = curSec;
@@ -1246,13 +1441,37 @@ export function createBlurEditorController(deps) {
     });
 
     if (blurLayer) {
+      const videoPlayerEl = getVideoPlayer();
+      if (videoPlayerEl && typeof ResizeObserver === "function" && !videoPlayerEl.dataset.blurRoBound) {
+        videoPlayerEl.dataset.blurRoBound = "1";
+        const blurRo = new ResizeObserver(() => requestAnimationFrame(() => updateLiveVideoBlurOverlay()));
+        blurRo.observe(videoPlayerEl);
+      }
       blurLayer.addEventListener("mousedown", handleBlurMouseDown);
       window.addEventListener("mousemove", (ev) => {
+        if (blurBoxResizeState) {
+          const region = currentBlurRegions.find((r) => r.id === blurBoxResizeState.regionId);
+          if (!region) return;
+          const dxDom = ev.clientX - blurBoxResizeState.startClientX;
+          const dyDom = ev.clientY - blurBoxResizeState.startClientY;
+          if (Math.hypot(dxDom, dyDom) >= 3) blurBoxResizeState.moved = true;
+          const nextW = Math.max(12, Math.min(blurBoxResizeState.nativeVw - blurBoxResizeState.origX, Math.round(blurBoxResizeState.origW + dxDom * blurBoxResizeState.scaleX)));
+          const nextH = Math.max(12, Math.min(blurBoxResizeState.nativeVh - blurBoxResizeState.origY, Math.round(blurBoxResizeState.origH + dyDom * blurBoxResizeState.scaleY)));
+          if (Array.isArray(region.keyframes) && region.keyframes.length > 0) {
+            upsertBlurKeyframeAtCurrentTime(region, { x: blurBoxResizeState.origX, y: blurBoxResizeState.origY, width: nextW, height: nextH });
+          } else {
+            region.width = nextW;
+            region.height = nextH;
+          }
+          updateLiveVideoBlurOverlay();
+          return;
+        }
         if (blurBoxDragState) {
           const region = currentBlurRegions.find((r) => r.id === blurBoxDragState.regionId);
           if (!region) return;
           const dxDom = ev.clientX - blurBoxDragState.startClientX;
           const dyDom = ev.clientY - blurBoxDragState.startClientY;
+          if (Math.hypot(dxDom, dyDom) >= 3) blurBoxDragState.moved = true;
           const nextX = Math.max(0, Math.min(blurBoxDragState.nativeVw - blurBoxDragState.origW, Math.round(blurBoxDragState.origX + dxDom * blurBoxDragState.scaleX)));
           const nextY = Math.max(0, Math.min(blurBoxDragState.nativeVh - blurBoxDragState.origH, Math.round(blurBoxDragState.origY + dyDom * blurBoxDragState.scaleY)));
           if (Array.isArray(region.keyframes) && region.keyframes.length > 0) {
@@ -1267,8 +1486,27 @@ export function createBlurEditorController(deps) {
         handleBlurMouseMove(ev);
       });
       window.addEventListener("mouseup", (ev) => {
+        if (blurBoxResizeState) {
+          const region = currentBlurRegions.find((r) => r.id === blurBoxResizeState.regionId);
+          if (blurBoxResizeState.moved) {
+            suppressNextBlurBoxClick = true;
+            setTimeout(() => { suppressNextBlurBoxClick = false; }, 100);
+          }
+          blurBoxResizeState = null;
+          if (region) {
+            populateBlurForm(region);
+            markBlurDirty();
+          }
+          renderBlurRegionsList();
+          updateLiveVideoBlurOverlay();
+          return;
+        }
         if (blurBoxDragState) {
           const region = currentBlurRegions.find((r) => r.id === blurBoxDragState.regionId);
+          if (blurBoxDragState.moved) {
+            suppressNextBlurBoxClick = true;
+            setTimeout(() => { suppressNextBlurBoxClick = false; }, 100);
+          }
           blurBoxDragState = null;
           if (region) {
             populateBlurForm(region);
@@ -1300,7 +1538,7 @@ export function createBlurEditorController(deps) {
     if (btnVisionModal) {
       btnVisionModal.addEventListener("click", async () => {
         const currentOnly = Boolean(document.getElementById("sensitive-vision-current-only")?.checked);
-        const orig = btnVisionModal.textContent;
+        const origHtml = btnVisionModal.innerHTML;
         btnVisionModal.disabled = true;
         btnVisionModal.textContent = currentOnly ? "⏳ 현재 장면 분석 중..." : "⏳ 영상 전체 대표 장면 분석 중...";
         try {
@@ -1315,7 +1553,7 @@ export function createBlurEditorController(deps) {
           showFluentDialog(`AI 화면 분석 오류: ${err.message}`, { title: "오류" });
         } finally {
           btnVisionModal.disabled = false;
-          btnVisionModal.textContent = orig;
+          btnVisionModal.innerHTML = origHtml;
         }
       });
     }
@@ -1348,5 +1586,8 @@ export function createBlurEditorController(deps) {
     updateLiveVideoBlurOverlay,
     renderBlurRegionsList,
     handleAutoSuggestBlurs,
+    isBlurEditingBusy: () =>
+      Boolean(hasUnsavedBlurEdits || isAutoSavingBlurs || autoSaveBlurTimer || isBlurDrawMode || blurBoxDragState),
+    getLastAutoSaveAt: () => lastBlurAutoSaveAt,
   };
 }

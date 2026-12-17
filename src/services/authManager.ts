@@ -2,6 +2,9 @@ import { chromium, Browser } from "playwright";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
+import * as dotenv from "dotenv";
+
+dotenv.config();
 
 export interface EnsureAuthOptions {
   url: string;
@@ -35,6 +38,168 @@ export function getAuthFilePath(slug?: string): string {
   }
 
   return path.join(rootDataDir, "auth.json");
+}
+
+/**
+ * Attempts headless automatic login using `.env` (`AUTO_LOGIN_HOST`, `AUTO_LOGIN_USER`, `AUTO_LOGIN_PASSWORD`)
+ * when the target URL hostname matches an allowed host and existing session cookies are missing or expired.
+ */
+export async function tryAutoLoginWithEnv(
+  url: string,
+  targetAuthPath: string,
+  viewport: { width: number; height: number } = { width: 1920, height: 944 },
+  onProgress?: (message: string) => void
+): Promise<boolean> {
+  if (!process.env.AUTO_LOGIN_HOST || !process.env.AUTO_LOGIN_USER || !process.env.AUTO_LOGIN_PASSWORD) {
+    dotenv.config();
+  }
+  const rawHosts = String(process.env.AUTO_LOGIN_HOST || "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  const user = String(process.env.AUTO_LOGIN_USER || "").trim();
+  const password = String(process.env.AUTO_LOGIN_PASSWORD || "");
+
+  if (rawHosts.length === 0 || !user || !password) {
+    return false;
+  }
+
+  let targetHost = "";
+  try {
+    targetHost = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!rawHosts.includes(targetHost)) {
+    return false;
+  }
+
+  onProgress?.(`🔐 [자동 로그인 시도] '${targetHost}' 만료 세션을 계정(${user})으로 자동 갱신 중...`);
+  let loginBrowser: Browser | null = null;
+  try {
+    loginBrowser = await chromium.launch({ headless: true });
+    const loginContext = await loginBrowser.newContext({ viewport });
+    const page = await loginContext.newPage();
+
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
+    await page
+      .locator(
+        "input#userId:visible, input[name='userId']:visible, input[name='username']:visible, input[type='email']:visible, #svc_lst:visible, button.btn_svc_open:visible, #layout_header:visible"
+      )
+      .first()
+      .waitFor({ state: "visible", timeout: 15000 })
+      .catch(() => {});
+    await page.waitForTimeout(500);
+
+    const passwordInput = page.locator("input#password:visible, input[type='password']:visible").first();
+    const userInput = page
+      .locator(
+        "input#userId:visible, input[name='userId']:visible, input[name='username']:visible, input[type='email']:visible"
+      )
+      .first();
+
+    const hasLoginForm = (await passwordInput.count()) > 0 && (await userInput.count()) > 0;
+    const hasPortalAlready =
+      !hasLoginForm &&
+      (await page
+        .locator("#svc_lst:visible, button.btn_svc_open:visible, #layout_header:visible, .user_info:visible, .portal_wrap:visible")
+        .count()
+        .catch(() => 0)) > 0;
+
+    if (hasPortalAlready) {
+      fs.mkdirSync(path.dirname(targetAuthPath), { recursive: true });
+      await loginContext.storageState({ path: targetAuthPath });
+      syncAuthSession(targetAuthPath);
+      onProgress?.(`✅ [자동 로그인 완료] 기존 포털 세션을 확보했습니다 (${user}).`);
+      await loginBrowser.close().catch(() => {});
+      return true;
+    }
+
+    if (!hasLoginForm) {
+      console.log(`⚠️ [자동 로그인 실패] 로그인 입력 양식을 찾지 못했습니다 (url=${page.url()}).`);
+      await loginBrowser.close().catch(() => {});
+      return false;
+    }
+
+    await userInput.fill(user);
+    await passwordInput.fill(password);
+
+    const submitBtn = page
+      .locator("button#btnLogin:visible, button[type='submit']:visible, input[type='submit']:visible")
+      .first();
+    if ((await submitBtn.count()) > 0) {
+      await submitBtn.click();
+    } else {
+      await passwordInput.press("Enter");
+    }
+
+    const deadline = Date.now() + 15000;
+    let modalClicked = false;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(500);
+
+      // Check for duplicate-session confirm or error alert modals
+      const modalBtn = page
+        .locator("#naon-cmm-confirm-ok:visible, #naon-cmm-alert-confirm:visible, .ui-dialog:visible button:has-text('확인'):visible")
+        .first();
+      if ((await modalBtn.count().catch(() => 0)) > 0) {
+        const modalMsg = await page
+          .locator(".ui-dialog:visible .ui-dialog-content, #alert_lyr:visible, #confirm_lyr:visible")
+          .first()
+          .innerText()
+          .catch(() => "");
+        const cleanedMsg = modalMsg.trim().replace(/\s+/g, " ");
+        if (/불일치|틀렸|실패|오류|존재하지|잠금|만료|잘못/.test(cleanedMsg)) {
+          console.warn(`❌ [자동 로그인 실패] 서버 알림: ${cleanedMsg}`);
+          onProgress?.(`❌ [자동 로그인 실패] ${cleanedMsg}`);
+          await loginBrowser.close().catch(() => {});
+          return false;
+        }
+        if (!modalClicked) {
+          modalClicked = true;
+          console.log(`  ℹ️ [자동 로그인 알림 확인] '${cleanedMsg || "확인 팝업"}' 버튼 클릭`);
+          await modalBtn.click().catch(() => {});
+          continue;
+        }
+      }
+
+      const curUrl = page.url().toLowerCase();
+      const leftAuthPage =
+        !curUrl.includes("/sign-in") && !curUrl.includes("/login") && !curUrl.includes("/oauth2");
+      const portalCount = await page
+        .locator(
+          "#svc_lst:visible, button.btn_svc_open:visible, #layout_header:visible, .user_info:visible, .portal_wrap:visible, a:has-text('로그아웃'):visible"
+        )
+        .count()
+        .catch(() => 0);
+      if (leftAuthPage && portalCount > 0) {
+        fs.mkdirSync(path.dirname(targetAuthPath), { recursive: true });
+        await loginContext.storageState({ path: targetAuthPath });
+        syncAuthSession(targetAuthPath);
+        console.log(`✅ [자동 로그인 성공] '${targetHost}' 세션을 계정(${user})으로 자동 갱신했습니다.`);
+        onProgress?.(`✅ [자동 로그인 성공] 계정(${user})으로 세션이 자동 갱신되었습니다.`);
+        await loginBrowser.close().catch(() => {});
+        return true;
+      }
+    }
+
+    const fallbackErrText = await page
+      .locator(".error:visible, .err_msg:visible, .alert:visible, #errMsg:visible")
+      .first()
+      .innerText()
+      .catch(() => "");
+    console.warn(
+      `⚠️ [자동 로그인 시간 초과] '${targetHost}' 포털 진입 확인 실패 (url=${page.url()}${fallbackErrText ? `, msg=${fallbackErrText.trim()}` : ""})`
+    );
+    await loginBrowser.close().catch(() => {});
+    return false;
+  } catch (err: any) {
+    console.warn(`❌ [자동 로그인 예외] ${err?.message || err}`);
+    if (loginBrowser) {
+      await loginBrowser.close().catch(() => {});
+    }
+    return false;
+  }
 }
 
 /**
@@ -688,6 +853,19 @@ export async function ensureAuthenticatedSession(
     }
   } else {
     options.onProgress?.("🔐 [최초 인증 필요] 저장된 로그인 세션이 없어 신규 로그인이 필요합니다.");
+  }
+
+  // 1.5 Try automatic headless login via .env credentials before interactive browser prompt
+  if (!options.forceLogin) {
+    const autoLoggedIn = await tryAutoLoginWithEnv(
+      options.url,
+      targetAuthPath,
+      options.viewport,
+      options.onProgress
+    );
+    if (autoLoggedIn && fs.existsSync(targetAuthPath)) {
+      return { success: true, authPath: targetAuthPath };
+    }
   }
 
   // 2. Launch Interactive Login to obtain a fresh session

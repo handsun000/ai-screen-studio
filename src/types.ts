@@ -8,8 +8,10 @@ export interface ActionHealInfo {
 }
 
 export interface BrowsePlanAction {
-  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "type" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
+  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "type" | "upload" | "scrape" | "dragAndDrop" | "closePopup" | "press";
   filePath?: string;
+  key?: string;
+  autoInsertedByHealer?: boolean;
   force?: boolean;
   url?: string;
   selector?: string;
@@ -57,12 +59,19 @@ export interface WindowBounds {
   windowState?: "normal" | "maximized" | "minimized" | "fullscreen";
 }
 
+export interface RecordOptions {
+  generateNarration?: boolean;
+  generateSlide?: boolean;
+}
+
 export interface BrowsePlan {
   url: string;
   viewport: { width: number; height: number };
   windowBounds?: WindowBounds;
   requiresLogin?: boolean;
   recordedByEyedropper?: boolean;
+  locked?: boolean;
+  recordOptions?: RecordOptions;
   cursor?: CursorSettings;
   actions: BrowsePlanAction[];
 }
@@ -92,7 +101,7 @@ export interface BoundingBox {
 
 export interface Moment {
   id: number;
-  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "drag" | "type" | "key" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
+  type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "drag" | "type" | "key" | "press" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
   timestamp: number;
   url?: string;
   cursor?: CursorPosition;
@@ -133,10 +142,20 @@ export interface SensitiveElementCandidate {
   keyframes?: BlurKeyframe[];
 }
 
+export interface TimelineSpanItem {
+  startMs: number;
+  endMs: number;
+  actionIdx?: number;
+  reason?: string;
+  resolutionType?: string;
+}
+
 export interface MomentsFile {
   metadata: MomentsMetadata;
   moments: Moment[];
   sensitiveElements?: SensitiveElementCandidate[];
+  loadingSpans?: TimelineSpanItem[];
+  selfHealSpans?: TimelineSpanItem[];
 }
 
 // -- Edit Plan (drives Remotion composition) --
@@ -247,6 +266,7 @@ export interface NarrationFile {
   siteBrand?: SiteBrandProfile;
   introBakedIntoVideo?: boolean;
   bakedIntroDurationMs?: number;
+  briefHint?: string;
   updatedAt: string;
   cues: NarrationCue[];
 }

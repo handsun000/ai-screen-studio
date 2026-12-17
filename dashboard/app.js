@@ -8,13 +8,18 @@ import {
   showAppConfirm,
 } from "./modules/dialogs.js";
 import { initAppUpdateWidget } from "./modules/app-update.js";
-import { createBlurEditorController } from "./modules/blur-editor.js";
+import { createBlurEditorController } from "./modules/blur-editor.js?v=20261209_v1";
 import {
   loadStorageStats,
   updateSelectedStorageReclaimUI,
   toggleStorageDrawer,
   handleExecuteStorageCleanup,
 } from "./modules/storage-optimizer.js";
+
+function uiIcon(name, size = "sm") {
+  const cls = size === "xs" ? "ui-icon-xs" : size === "md" ? "ui-icon" : "ui-icon-sm";
+  return `<svg class="${cls}"><use href="#ico-${name}"></use></svg>`;
+}
 
 // State Management
 let currentPlan = null;
@@ -26,9 +31,61 @@ let sseSource = null;
 let currentProjectAnalysis = null;
 let allScenariosList = [];
 let scenarioFilterMode = "all";
+let scenarioLabelFilter = "all";
+let scenarioSortMode = "recent";
+let scenarioGroupMode = (() => {
+  try {
+    return localStorage.getItem("sd_scenario_group_mode") === "label" ? "label" : "domain";
+  } catch {
+    return "domain";
+  }
+})();
 let scenarioSearchQuery = "";
 let compactWaitsEnabled = true;
 let videoMergeQueue = [];
+const recentLocalMutationAt = {};
+
+function markLocalScenarioMutation(slug) {
+  if (slug) recentLocalMutationAt[slug] = Date.now();
+}
+
+const SCENARIO_LABEL_PRESETS = ["1차시", "2차시", "3차시", "4차시", "핵심", "검수완료", "수정필요", "보관"];
+
+function getScenarioLabelTheme(label) {
+  const s = String(label || "").trim();
+  const presets = {
+    "1차시": { accent: "#3b82f6", soft: "rgba(59,130,246,0.14)", color: "#2563eb", border: "rgba(59,130,246,0.34)" },
+    "2차시": { accent: "#8b5cf6", soft: "rgba(139,92,246,0.14)", color: "#7c3aed", border: "rgba(139,92,246,0.34)" },
+    "3차시": { accent: "#0ea5e9", soft: "rgba(14,165,233,0.14)", color: "#0284c7", border: "rgba(14,165,233,0.34)" },
+    "4차시": { accent: "#f59e0b", soft: "rgba(245,158,11,0.15)", color: "#d97706", border: "rgba(245,158,11,0.36)" },
+    검수완료: { accent: "#10b981", soft: "rgba(16,185,129,0.14)", color: "#059669", border: "rgba(16,185,129,0.35)" },
+    완료: { accent: "#10b981", soft: "rgba(16,185,129,0.14)", color: "#059669", border: "rgba(16,185,129,0.35)" },
+    수정필요: { accent: "#ef4444", soft: "rgba(239,68,68,0.14)", color: "#dc2626", border: "rgba(239,68,68,0.34)" },
+    오류: { accent: "#ef4444", soft: "rgba(239,68,68,0.14)", color: "#dc2626", border: "rgba(239,68,68,0.34)" },
+    핵심: { accent: "#2563eb", soft: "rgba(37,99,235,0.14)", color: "#2563eb", border: "rgba(37,99,235,0.34)" },
+    배포용: { accent: "#2563eb", soft: "rgba(37,99,235,0.14)", color: "#2563eb", border: "rgba(37,99,235,0.34)" },
+    보관: { accent: "#64748b", soft: "rgba(100,116,139,0.14)", color: "#64748b", border: "rgba(100,116,139,0.3)" },
+  };
+  if (presets[s]) return presets[s];
+  const palette = [
+    { accent: "#6366f1", soft: "rgba(99,102,241,0.14)", color: "#4f46e5", border: "rgba(99,102,241,0.32)" },
+    { accent: "#06b6d4", soft: "rgba(6,182,212,0.14)", color: "#0891b2", border: "rgba(6,182,212,0.32)" },
+    { accent: "#a855f7", soft: "rgba(168,85,247,0.14)", color: "#7e22ce", border: "rgba(168,85,247,0.32)" },
+    { accent: "#ec4899", soft: "rgba(236,72,153,0.14)", color: "#db2777", border: "rgba(236,72,153,0.32)" },
+    { accent: "#14b8a6", soft: "rgba(20,184,166,0.14)", color: "#0f766e", border: "rgba(20,184,166,0.32)" },
+    { accent: "#f97316", soft: "rgba(249,115,22,0.14)", color: "#ea580c", border: "rgba(249,115,22,0.32)" },
+  ];
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return palette[hash % palette.length];
+}
+
+function getScenarioLabelStyle(label) {
+  const t = getScenarioLabelTheme(label);
+  return `background:${t.soft};color:${t.color};border-color:${t.border};`;
+}
 
 const blurEditor = createBlurEditorController({
   getSelectedScenario: () => selectedScenario,
@@ -38,6 +95,16 @@ const blurEditor = createBlurEditorController({
   getCurrentRawTimeSec: () => getCurrentRawVideoTimeSec(),
   getVideoMode: () => currentVideoMode,
   getIsScenarioOutdated: (slug) => Boolean(allScenariosList.find((s) => s.slug === slug)?.isOutdatedRender),
+  markLocalScenarioMutation: (slug) => markLocalScenarioMutation(slug),
+  onRenderStarted: (task) => {
+    if (task) {
+      if (task.status === "running" || !activeRenderTask) {
+        activeRenderTask = task;
+      }
+      updateRenderUI(true);
+    }
+  },
+  refreshScenarios: () => fetchScenarios(),
 });
 const {
   initBlurEditor,
@@ -45,6 +112,8 @@ const {
   updateLiveVideoBlurOverlay,
   renderBlurRegionsList,
   handleAutoSuggestBlurs,
+  isBlurEditingBusy,
+  getLastAutoSaveAt,
 } = blurEditor;
 
 // DOM Elements
@@ -194,9 +263,31 @@ function initTabs() {
   });
 }
 
+let studioLoadedSlug = null;
+
 function switchTab(tabId) {
   tabBtns.forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tabId));
   tabPanes.forEach((p) => p.classList.toggle("active", p.id === tabId));
+
+  const gridEl = document.getElementById("scenarios-grid");
+  const expandBtn = document.getElementById("btn-expand-library");
+  const isTerminal = tabId === "tab-terminal";
+  if (gridEl) {
+    gridEl.classList.toggle("terminal-fullscreen", isTerminal);
+  }
+  if (expandBtn && gridEl) {
+    const isCollapsed = gridEl.classList.contains("library-collapsed");
+    expandBtn.classList.toggle("hidden", isTerminal || !isCollapsed);
+  }
+
+  if (tabId === "tab-generator" && selectedScenario && selectedScenario !== currentSlug) {
+    loadScenarioIntoEditor(selectedScenario, false);
+  } else if (tabId === "tab-scenarios") {
+    const targetStudioSlug = selectedScenario || currentSlug;
+    if (targetStudioSlug && targetStudioSlug !== studioLoadedSlug) {
+      selectScenario(targetStudioSlug);
+    }
+  }
 }
 
 const directingStyleSelect = document.getElementById("directing-style-select");
@@ -231,7 +322,7 @@ function updateProjectAnalysisUI(analysis, targetUrlOverride) {
   }
 
   if (pillProjectName) {
-    pillProjectName.textContent = `🌐 ${hostLabel}`;
+    pillProjectName.textContent = hostLabel;
   }
   if (dot) {
     dot.style.background = "var(--ok)";
@@ -279,7 +370,9 @@ async function handleSaveConfig() {
 let latestAiStatusData = {
   aiMode: "api",
   aiCliProvider: "agy",
-  aiCliModel: "gemini-3.8-flash-low",
+  aiCliModel: "default",
+  aiCliFallbackProvider: "none",
+  aiCliFallbackModel: "",
   aiApiProvider: "gemini",
   geminiModel: "gemini-2.5-flash",
   geminiApiKeySet: false,
@@ -287,7 +380,7 @@ let latestAiStatusData = {
   openaiModel: "gpt-4o-mini",
   openaiApiKeySet: false,
   openaiApiKeyPreview: "미설정",
-  anthropicModel: "claude-3-5-sonnet-20241022",
+  anthropicModel: "claude-sonnet-4-6",
   anthropicApiKeySet: false,
   anthropicApiKeyPreview: "미설정",
   customModel: "deepseek-chat",
@@ -295,6 +388,7 @@ let latestAiStatusData = {
   customApiKeyPreview: "미설정",
   customBaseUrl: "https://api.deepseek.com/v1",
   availableClis: [],
+  modelCatalog: null,
 };
 
 function getActiveApiProviderInfo(data = latestAiStatusData) {
@@ -312,7 +406,7 @@ function getActiveApiProviderInfo(data = latestAiStatusData) {
     return {
       provider: "anthropic",
       label: "Claude",
-      model: data.anthropicModel || "claude-3-5-sonnet-20241022",
+      model: data.anthropicModel || "claude-sonnet-4-6",
       hasKey: Boolean(data.anthropicApiKeySet),
       keyPreview: data.anthropicApiKeyPreview || "미설정",
     };
@@ -355,9 +449,9 @@ function syncAiModeUI(data) {
 
   if (mode === "cli") {
     const provider = escapeHtmlAttr(latestAiStatusData.aiCliProvider || "agy");
-    const cliModel = escapeHtmlAttr(latestAiStatusData.aiCliModel || "gemini-3.8-flash-low");
+    const cliModel = escapeHtmlAttr(latestAiStatusData.aiCliModel || "default");
     pillAi.innerHTML = `<span class="status-dot" style="background:var(--ok)"></span><span>CLI · ${provider} (${cliModel})</span>`;
-    pillAi.title = `현재 💻 로컬 CLI 모드 활성 (${latestAiStatusData.aiCliProvider || "agy"}/${latestAiStatusData.aiCliModel || "gemini-3.8-flash-low"} · API 요금 ₩0) — 클릭하여 모델 변경 및 사용량 보기`;
+    pillAi.title = `현재 💻 로컬 CLI 모드 활성 (${latestAiStatusData.aiCliProvider || "agy"}/${latestAiStatusData.aiCliModel || "default"} · API 요금 ₩0) — 클릭하여 모델 변경 및 사용량 보기`;
   } else {
     const activeApi = getActiveApiProviderInfo(latestAiStatusData);
     const safeLabel = escapeHtmlAttr(activeApi.label);
@@ -386,12 +480,29 @@ async function switchAiExecutionModeQuick(nextMode, extra = {}) {
       syncAiModeUI({
         ...data.config,
         availableClis: data.availableClis || latestAiStatusData.availableClis,
+        modelCatalog: data.modelCatalog || latestAiStatusData.modelCatalog,
       });
     }
     await fetchStatus();
   } catch (err) {
     showAppAlert("AI 실행 모드 전환 실패: " + err.message);
   }
+}
+
+let latestAuthStatusData = {
+  hasAuthSession: false,
+  authSessionPath: "",
+  authSessionUpdatedAt: null,
+  autoLoginConfigured: false,
+  autoLoginHosts: [],
+  targetBaseUrl: "",
+};
+
+function formatAuthTimestamp(isoStr) {
+  if (!isoStr) return "기록 없음";
+  const dt = new Date(isoStr);
+  if (isNaN(dt.getTime())) return String(isoStr);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")} ${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}:${String(dt.getSeconds()).padStart(2, "0")}`;
 }
 
 async function fetchStatus() {
@@ -401,6 +512,15 @@ async function fetchStatus() {
 
     syncAiModeUI(data);
 
+    latestAuthStatusData = {
+      hasAuthSession: Boolean(data.hasAuthSession),
+      authSessionPath: data.authSessionPath || "",
+      authSessionUpdatedAt: data.authSessionUpdatedAt || null,
+      autoLoginConfigured: Boolean(data.autoLoginConfigured),
+      autoLoginHosts: Array.isArray(data.autoLoginHosts) ? data.autoLoginHosts : [],
+      targetBaseUrl: data.targetBaseUrl || "",
+    };
+
     const pillAuth = document.getElementById("pill-auth");
     const authDot = document.getElementById("auth-status-dot");
     const authLabel = document.getElementById("pill-auth-label");
@@ -408,16 +528,232 @@ async function fetchStatus() {
       if (data.hasAuthSession) {
         if (authDot) authDot.style.background = "var(--ok)";
         authLabel.textContent = "로그인 활성";
-        pillAuth.title = `인증 세션: ${data.authSessionPath || "auth.json"} (클릭하여 계정 변경/재로그인)`;
+        pillAuth.title = `인증 세션: ${data.authSessionPath || "auth.json"} (클릭하여 세션 상태 확인 및 재로그인)`;
       } else {
         if (authDot) authDot.style.background = "var(--warn)";
         authLabel.textContent = "로그인 필요 (클릭)";
-        pillAuth.title = "저장된 세션이 없습니다. 클릭하여 브라우저에서 1회 로그인합니다.";
+        pillAuth.title = "저장된 세션이 없습니다. 클릭하여 로그인 세션을 설정합니다.";
       }
     }
   } catch (err) {
     console.error("fetchStatus failed:", err);
   }
+}
+
+async function startInteractiveLoginFlow(rawUrlOverride) {
+  let url = (rawUrlOverride !== undefined ? String(rawUrlOverride) : targetBaseUrlInput ? targetBaseUrlInput.value : "").trim();
+  if (url && !/^https?:\/\//i.test(url)) {
+    url = "http://" + url;
+    if (targetBaseUrlInput) targetBaseUrlInput.value = url;
+  }
+
+  const authLabel = document.getElementById("pill-auth-label");
+  if (authLabel) authLabel.textContent = "로그인 창 여는 중...";
+
+  const loginModalOverlay = document.getElementById("login-modal-overlay");
+  const loginModalStatusText = document.getElementById("login-modal-status-text");
+  const closeLoginOverlay = () => {
+    if (loginModalOverlay) loginModalOverlay.classList.add("hidden");
+  };
+
+  if (loginModalOverlay) {
+    loginModalOverlay.classList.remove("hidden");
+    if (loginModalStatusText) {
+      loginModalStatusText.textContent = `브라우저 창(${url || "설정 URL"})에서 로그인 대기 중... 완료 후 버튼을 눌러주세요`;
+    }
+  }
+
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: url || undefined }),
+    });
+    const result = await res.json();
+    closeLoginOverlay();
+
+    if (result.success) {
+      showAppAlert("🎉 로그인 세션이 성공적으로 저장되었습니다!");
+    } else {
+      showAppAlert(result.message || "로그인이 완료되지 않았습니다.");
+    }
+  } catch (e) {
+    closeLoginOverlay();
+    showAppAlert("로그인 요청 실패: " + e.message);
+  } finally {
+    await fetchStatus();
+  }
+}
+
+function openAuthSessionModal() {
+  const existing = document.querySelector(".fluent-dialog-overlay");
+  if (existing) existing.remove();
+
+  const effectiveUrl = (targetBaseUrlInput?.value || latestAuthStatusData.targetBaseUrl || "").trim();
+  const hasSession = Boolean(latestAuthStatusData.hasAuthSession);
+  const autoConfigured = Boolean(latestAuthStatusData.autoLoginConfigured);
+  const autoHostsText =
+    autoConfigured && latestAuthStatusData.autoLoginHosts.length > 0
+      ? `설정됨 (${latestAuthStatusData.autoLoginHosts.join(", ")})`
+      : autoConfigured
+      ? "설정됨"
+      : "미설정";
+
+  const overlay = document.createElement("div");
+  overlay.className = "fluent-dialog-overlay";
+
+  overlay.innerHTML = `
+    <div class="fluent-dialog-card" style="max-width:640px;width:94vw;" role="dialog" aria-modal="true">
+      <div class="fluent-dialog-header" style="padding:14px 20px 10px;">
+        <div class="fluent-dialog-icon type-info">${uiIcon("lock")}</div>
+        <div class="fluent-dialog-title">로그인 세션 관리</div>
+        <button type="button" class="fluent-dialog-close" id="btn-close-auth-modal" title="닫기 (Esc)">✕</button>
+      </div>
+      <div class="fluent-dialog-body" style="white-space:normal;padding:6px 20px 14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+          <span style="font-size:12.5px;font-weight:700;color:var(--text-2);">현재 인증 세션 상태</span>
+          <span class="status-tag" id="auth-modal-status-badge" style="background:${hasSession ? "var(--ok-soft)" : "var(--warn-soft, rgba(245,158,11,0.14))"};color:${hasSession ? "var(--ok)" : "var(--warn, #d97706)"};font-weight:700;">
+            ${hasSession ? '<span class="status-dot" style="background:var(--ok);"></span><span>로그인 세션 저장됨</span>' : '<span class="status-dot" style="background:var(--warn);"></span><span>저장된 세션 없음</span>'}
+          </span>
+        </div>
+
+        <div style="background:var(--layer);border:1px solid var(--stroke);border-radius:var(--r-card);padding:10px 14px;display:grid;gap:7px;font-size:12px;margin-bottom:10px;">
+          <div style="display:flex;gap:10px;align-items:baseline;">
+            <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">대상 URL</span>
+            <span style="color:var(--text);font-family:var(--font-mono);word-break:break-all;">${escapeHtmlAttr(effectiveUrl || "미설정")}</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:baseline;">
+            <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">세션 파일</span>
+            <span id="auth-modal-path-text" style="color:var(--text);font-family:var(--font-mono);word-break:break-all;">${escapeHtmlAttr(latestAuthStatusData.authSessionPath || "없음")}</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:baseline;">
+            <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">마지막 저장</span>
+            <span id="auth-modal-updated-text" style="color:var(--text-2);font-family:var(--font-mono);">${escapeHtmlAttr(formatAuthTimestamp(latestAuthStatusData.authSessionUpdatedAt))}</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:baseline;">
+            <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">.env 자동로그인</span>
+            <span style="color:${autoConfigured ? "var(--ok)" : "var(--text-3)"};font-family:var(--font-mono);">${escapeHtmlAttr(autoHostsText)}</span>
+          </div>
+        </div>
+
+        <div style="font-size:11.5px;color:var(--text-2);line-height:1.45;margin-bottom:10px;">
+          ※ 녹화 및 스포이드 실행 시 저장된 세션이 자동 적용됩니다. <strong>[${hasSession ? "수동 로그인 / 계정 변경" : "로그인 창 열기"}]</strong>를 누를 때만 새 로그인 브라우저 창이 열립니다.
+        </div>
+
+        <div id="auth-modal-check-result" style="font-size:11.5px;color:var(--text-3);font-family:var(--font-mono);background:var(--layer);border:1px solid var(--stroke);border-radius:var(--r-ctl);padding:8px 10px;min-height:32px;display:flex;align-items:center;">
+          [세션 유효성 확인]으로 현재 세션 만료 여부를 브라우저 창 없이 점검할 수 있습니다.
+        </div>
+      </div>
+      <div class="fluent-dialog-footer" style="display:flex;align-items:center;justify-content:space-between;padding:10px 20px;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-auth-check-valid" style="white-space:nowrap;">${uiIcon("search", "xs")}<span>세션 유효성 확인</span></button>
+          ${autoConfigured ? `<button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-auth-auto-renew" style="white-space:nowrap;">${uiIcon("bot", "xs")}<span>자동 재로그인 (.env)</span></button>` : ""}
+          <button type="button" class="btn btn-sm btn-primary btn-inline-icon" id="btn-auth-manual-login" style="white-space:nowrap;">${uiIcon("key", "xs")}<span>${hasSession ? "수동 로그인 / 계정 변경" : "로그인 창 열기"}</span></button>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" id="btn-ok-auth-modal" style="margin-left:auto;white-space:nowrap;">닫기</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const badgeEl = overlay.querySelector("#auth-modal-status-badge");
+  const pathEl = overlay.querySelector("#auth-modal-path-text");
+  const updatedEl = overlay.querySelector("#auth-modal-updated-text");
+  const resultEl = overlay.querySelector("#auth-modal-check-result");
+  const btnCheck = overlay.querySelector("#btn-auth-check-valid");
+  const btnAuto = overlay.querySelector("#btn-auth-auto-renew");
+  const btnManual = overlay.querySelector("#btn-auth-manual-login");
+
+  const updateModalState = (ok, info = {}) => {
+    if (badgeEl) {
+      badgeEl.textContent = ok ? "🟢 로그인 세션 유효" : "🟠 세션 만료 또는 없음";
+      badgeEl.style.background = ok ? "var(--ok-soft)" : "var(--warn-soft, rgba(245,158,11,0.14))";
+      badgeEl.style.color = ok ? "var(--ok)" : "var(--warn, #d97706)";
+    }
+    if (pathEl && info.authPath) {
+      pathEl.textContent = info.authPath;
+    }
+    if (updatedEl && info.updatedAt) {
+      updatedEl.textContent = formatAuthTimestamp(info.updatedAt);
+    }
+  };
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+
+  overlay.querySelector("#btn-close-auth-modal")?.addEventListener("click", close);
+  overlay.querySelector("#btn-ok-auth-modal")?.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+
+  btnCheck?.addEventListener("click", async () => {
+    if (!resultEl) return;
+    btnCheck.disabled = true;
+    btnCheck.innerHTML = `${uiIcon("clock", "xs")}<span>확인 중...</span>`;
+    resultEl.style.color = "var(--accent)";
+    resultEl.textContent = "헤드리스 브라우저로 세션 유효성을 확인하고 있습니다...";
+    try {
+      const qs = effectiveUrl ? `?url=${encodeURIComponent(effectiveUrl)}` : "";
+      const res = await fetch(`/api/auth/status${qs}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "세션 확인 실패");
+      updateModalState(Boolean(data.authenticated), data);
+      resultEl.style.color = data.authenticated ? "var(--ok)" : "var(--fail)";
+      resultEl.textContent = data.message || "";
+      await fetchStatus();
+    } catch (err) {
+      resultEl.style.color = "var(--fail)";
+      resultEl.textContent = `세션 확인 오류: ${err.message}`;
+    } finally {
+      btnCheck.disabled = false;
+      btnCheck.innerHTML = `${uiIcon("search", "xs")}<span>세션 유효성 확인</span>`;
+    }
+  });
+
+  btnAuto?.addEventListener("click", async () => {
+    if (!resultEl) return;
+    btnAuto.disabled = true;
+    btnAuto.innerHTML = `${uiIcon("clock", "xs")}<span>자동 갱신 중...</span>`;
+    resultEl.style.color = "var(--accent)";
+    resultEl.textContent = ".env 계정으로 백그라운드 자동 로그인을 시도하고 있습니다...";
+    try {
+      const res = await fetch("/api/auth/auto-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: effectiveUrl || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || "자동 로그인 실패");
+      }
+      updateModalState(true, data);
+      resultEl.style.color = "var(--ok)";
+      resultEl.textContent = data.message;
+      await fetchStatus();
+    } catch (err) {
+      resultEl.style.color = "var(--fail)";
+      resultEl.textContent = err.message;
+    } finally {
+      btnAuto.disabled = false;
+      btnAuto.innerHTML = `${uiIcon("bot", "xs")}<span>자동 재로그인 (.env)</span>`;
+    }
+  });
+
+  btnManual?.addEventListener("click", () => {
+    close();
+    void startInteractiveLoginFlow(effectiveUrl);
+  });
 }
 
 async function openAiUsageModal() {
@@ -440,18 +776,32 @@ async function openAiUsageModal() {
     const currentMode = usage.aiMode || latestAiStatusData.aiMode || "api";
     let selectedApiProvider = usage.aiApiProvider || latestAiStatusData.aiApiProvider || "gemini";
     let currentCliProvider = usage.aiCliProvider || latestAiStatusData.aiCliProvider || "agy";
-    let currentCliModel = usage.aiCliModel || latestAiStatusData.aiCliModel || "gemini-3.8-flash-low";
+    let modelCatalog = usage.modelCatalog || latestAiStatusData.modelCatalog || { api: {}, cli: {} };
     const rawClis = Array.isArray(usage.availableClis)
       ? usage.availableClis
       : latestAiStatusData.availableClis || [];
+    let availableClis = [
+      ...rawClis.filter((c) => c.installed),
+      ...rawClis.filter((c) => !c.installed),
+    ];
+    const initialCliEntry = availableClis.find((c) => c.id === currentCliProvider) || availableClis[0];
+    let currentCliModel =
+      usage.aiCliModel ||
+      latestAiStatusData.aiCliModel ||
+      initialCliEntry?.models?.[0]?.id ||
+      "default";
+    let currentCliFallbackProvider =
+      usage.aiCliFallbackProvider || latestAiStatusData.aiCliFallbackProvider || "none";
+    let currentCliFallbackModel =
+      usage.aiCliFallbackModel || latestAiStatusData.aiCliFallbackModel || "";
 
     const apiProviderConfigs = {
       gemini: {
         id: "gemini",
         label: "Google Gemini",
-        desc: "Gemini 2.5 Flash / Pro (멀티모달 고속 지원)",
-        defaultModel: "gemini-2.5-flash",
-        model: usage.geminiModel || "gemini-2.5-flash",
+        desc: "Google Gemini (멀티모달 고속 지원)",
+        defaultModel: modelCatalog?.api?.gemini?.models?.[0]?.id || "gemini-2.5-flash",
+        model: usage.geminiModel || modelCatalog?.api?.gemini?.models?.[0]?.id || "gemini-2.5-flash",
         hasKey: Boolean(usage.geminiApiKeySet),
         keyPreview: usage.geminiApiKeyPreview || "미설정",
         keyPlaceholder: "Google AI Studio API Key (AIza...) 입력",
@@ -461,9 +811,9 @@ async function openAiUsageModal() {
       openai: {
         id: "openai",
         label: "OpenAI",
-        desc: "GPT-4o / GPT-4.1 / o3-mini (OpenAI REST API)",
-        defaultModel: "gpt-4o-mini",
-        model: usage.openaiModel || "gpt-4o-mini",
+        desc: "OpenAI Chat & Reasoning (REST API)",
+        defaultModel: modelCatalog?.api?.openai?.models?.[0]?.id || "gpt-4o-mini",
+        model: usage.openaiModel || modelCatalog?.api?.openai?.models?.[0]?.id || "gpt-4o-mini",
         hasKey: Boolean(usage.openaiApiKeySet),
         keyPreview: usage.openaiApiKeyPreview || "미설정",
         keyPlaceholder: "OpenAI API Key (sk-...) 입력",
@@ -473,9 +823,9 @@ async function openAiUsageModal() {
       anthropic: {
         id: "anthropic",
         label: "Anthropic Claude",
-        desc: "Claude 3.5 Sonnet / 3.7 (Anthropic Messages API)",
-        defaultModel: "claude-3-5-sonnet-20241022",
-        model: usage.anthropicModel || "claude-3-5-sonnet-20241022",
+        desc: "Claude Sonnet / Opus / Haiku (Messages API)",
+        defaultModel: modelCatalog?.api?.anthropic?.models?.[0]?.id || "claude-sonnet-4-6",
+        model: usage.anthropicModel || modelCatalog?.api?.anthropic?.models?.[0]?.id || "claude-sonnet-4-6",
         hasKey: Boolean(usage.anthropicApiKeySet),
         keyPreview: usage.anthropicApiKeyPreview || "미설정",
         keyPlaceholder: "Anthropic API Key (sk-ant-...) 입력",
@@ -486,8 +836,8 @@ async function openAiUsageModal() {
         id: "custom",
         label: "OpenAI 호환 API (DeepSeek / 사내 LLM)",
         desc: "DeepSeek, vLLM, Ollama Web 등 호환 엔드포인트",
-        defaultModel: "deepseek-chat",
-        model: usage.customModel || "deepseek-chat",
+        defaultModel: modelCatalog?.api?.custom?.models?.[0]?.id || "deepseek-chat",
+        model: usage.customModel || modelCatalog?.api?.custom?.models?.[0]?.id || "deepseek-chat",
         baseUrl: usage.customBaseUrl || "https://api.deepseek.com/v1",
         hasKey: Boolean(usage.customApiKeySet),
         keyPreview: usage.customApiKeyPreview || "미설정",
@@ -499,125 +849,6 @@ async function openAiUsageModal() {
 
     let activeApiCfg = apiProviderConfigs[selectedApiProvider] || apiProviderConfigs.gemini;
 
-    const fullCliCatalog = [
-      {
-        id: "agy",
-        name: "Antigravity CLI (agy)",
-        installed: true,
-        models: [
-          { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low · 초고속 추천)" },
-          { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium · 균형)" },
-          { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High · 정밀)" },
-          { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low · 고속)" },
-          { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium · 고성능)" },
-          { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High · 최고성능)" },
-          { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" },
-          { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
-          { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
-          { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
-          { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
-          { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
-          { id: "gpt-oss-120b-medium", label: "GPT-OSS 120B (Medium)" },
-        ],
-      },
-      {
-        id: "naoncode",
-        name: "NAON CODE CLI (naoncode)",
-        installed: true,
-        models: [
-          { id: "qwen38-fn-NAON", label: "Qwen38-fn-NAON (NAON AI Gateway · 기본 추천)" },
-          { id: "deepseek-v4.1-flash-1017", label: "Deepseek-v4.1-flash-1017 (사내 전용 게이트웨이)" },
-        ],
-      },
-      {
-        id: "claude",
-        name: "Claude Code CLI (claude)",
-        installed: false,
-        models: [
-          { id: "default", label: "Claude 기본 모델 (Default)" },
-          { id: "sonnet", label: "Claude Sonnet (표준 · 추천)" },
-          { id: "haiku", label: "Claude Haiku (초고속)" },
-          { id: "opus", label: "Claude Opus (최고성능)" },
-          { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-          { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-          { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-        ],
-      },
-      {
-        id: "gemini",
-        name: "Google Gemini CLI (gemini)",
-        installed: false,
-        models: [
-          { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (고속 추천)" },
-          { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (고성능)" },
-          { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (초경량)" },
-          { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview" },
-          { id: "gemini-3-pro-preview", label: "Gemini 3 Pro Preview" },
-        ],
-      },
-      {
-        id: "codex",
-        name: "OpenAI Codex CLI (codex)",
-        installed: false,
-        models: [
-          { id: "gpt-5-codex", label: "GPT-5 Codex (표준 추천)" },
-          { id: "gpt-5", label: "GPT-5 (고성능)" },
-          { id: "o4-mini", label: "o4-mini (초고속 추론)" },
-          { id: "o3", label: "o3 (심층 추론)" },
-        ],
-      },
-      {
-        id: "ollama",
-        name: "Ollama Local LLM (ollama)",
-        installed: false,
-        models: [
-          { id: "qwen3:8b", label: "Qwen 3 (8B · 로컬 추천)" },
-          { id: "gemma3:12b", label: "Gemma 3 (12B)" },
-          { id: "llama3.3:latest", label: "Llama 3.3 (Latest)" },
-          { id: "deepseek-r1:8b", label: "DeepSeek R1 (8B)" },
-        ],
-      },
-      {
-        id: "copilot",
-        name: "GitHub Copilot CLI (copilot)",
-        installed: false,
-        models: [
-          { id: "claude-sonnet-4.5", label: "Claude Sonnet 4.5 (Copilot)" },
-          { id: "gpt-5", label: "GPT-5 (Copilot)" },
-          { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Copilot)" },
-        ],
-      },
-    ];
-
-    const mergedClis = fullCliCatalog.map((defItem) => {
-      const srv = rawClis.find((r) => r.id === defItem.id);
-      if (!srv) return defItem;
-      const mergedModels = [...(Array.isArray(srv.models) ? srv.models : [])];
-      const seenIds = new Set(mergedModels.map((m) => m.id));
-      for (const dm of defItem.models) {
-        if (!seenIds.has(dm.id)) {
-          seenIds.add(dm.id);
-          mergedModels.push(dm);
-        }
-      }
-      return {
-        ...defItem,
-        ...srv,
-        models: mergedModels,
-      };
-    });
-
-    for (const srv of rawClis) {
-      if (srv && srv.id && !mergedClis.some((m) => m.id === srv.id)) {
-        mergedClis.push(srv);
-      }
-    }
-
-    const availableClis = [
-      ...mergedClis.filter((c) => c.installed),
-      ...mergedClis.filter((c) => !c.installed),
-    ];
-
     const existing = document.querySelector(".fluent-dialog-overlay");
     if (existing) existing.remove();
 
@@ -627,16 +858,73 @@ async function openAiUsageModal() {
     const cliProviderOptionsHtml = availableClis
       .map((c) => {
         const statusText = c.installed ? "✅ 설치됨" : "⚠️ 미설치";
-        return `<option value="${c.id}" ${c.id === currentCliProvider ? "selected" : ""}>${c.name} (${statusText})</option>`;
+        return `<option value="${escapeHtmlAttr(c.id)}" ${c.id === currentCliProvider ? "selected" : ""}>${escapeHtmlAttr(c.name)} (${statusText})</option>`;
       })
       .join("");
 
+    const cliFallbackProviderOptionsHtml =
+      `<option value="none" ${currentCliFallbackProvider === "none" ? "selected" : ""}>🚫 폴백 안 함 (기본 CLI만 사용)</option>` +
+      availableClis
+        .map((c) => {
+          const statusText = c.installed ? "✅ 설치됨" : "⚠️ 미설치";
+          return `<option value="${escapeHtmlAttr(c.id)}" ${c.id === currentCliFallbackProvider ? "selected" : ""}>${escapeHtmlAttr(c.name)} (${statusText})</option>`;
+        })
+        .join("");
+
     const getModelsHtmlForProvider = (providerId, selectedModel) => {
       const found = availableClis.find((c) => c.id === providerId) || availableClis[0];
-      const models = Array.isArray(found?.models) ? found.models : [{ id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low)" }];
-      return models
-        .map((m) => `<option value="${m.id}" ${m.id === selectedModel ? "selected" : ""}>${m.label}</option>`)
-        .join("");
+      const models =
+        Array.isArray(found?.models) && found.models.length > 0
+          ? found.models
+          : [{ id: "default", label: "기본 모델 (Default)" }];
+      const hasSelected = Boolean(selectedModel && models.some((m) => m.id === selectedModel));
+      const cliSource = modelCatalog?.cli?.[providerId]?.source;
+      const missingOpt =
+        selectedModel && !hasSelected
+          ? `<option value="${escapeHtmlAttr(selectedModel)}" selected>${
+              cliSource === "live"
+                ? `⚠️ ${escapeHtmlAttr(selectedModel)} (최신 목록 미확인)`
+                : escapeHtmlAttr(selectedModel)
+            }</option>`
+          : "";
+      return (
+        missingOpt +
+        models
+          .map(
+            (m) =>
+              `<option value="${escapeHtmlAttr(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${escapeHtmlAttr(m.label || m.id)}</option>`
+          )
+          .join("")
+      );
+    };
+
+    const buildApiModelSelectState = (provId, selectedModel) => {
+      const entry = modelCatalog?.api?.[provId];
+      const models = Array.isArray(entry?.models) ? entry.models : [];
+      const inList = Boolean(selectedModel && models.some((m) => m.id === selectedModel));
+      const isLive = entry?.source === "live";
+      const useCustomInput = Boolean(selectedModel && !inList && !isLive);
+      const missingLiveOpt =
+        selectedModel && !inList && isLive
+          ? `<option value="${escapeHtmlAttr(selectedModel)}" selected>⚠️ ${escapeHtmlAttr(selectedModel)} (최신 목록 미확인)</option>`
+          : "";
+      const optionsHtml =
+        missingLiveOpt +
+        models
+          .map(
+            (m) =>
+              `<option value="${escapeHtmlAttr(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${escapeHtmlAttr(m.label || m.id)}</option>`
+          )
+          .join("") +
+        `<option value="__custom__" ${useCustomInput ? "selected" : ""}>✏️ 직접 모델 ID 입력...</option>`;
+      return { optionsHtml, useCustomInput };
+    };
+
+    const formatCatalogMetaText = (cat) => {
+      if (cat && cat.lastRefreshDateKey) {
+        return `모델 기준일: ${cat.lastRefreshDateKey} (하루 1회 자동 조회)`;
+      }
+      return "모델 기준일: 아직 조회 전";
     };
 
     const historyRowsHtml =
@@ -673,18 +961,26 @@ async function openAiUsageModal() {
     overlay.innerHTML = `
       <div class="fluent-dialog-card ai-usage-modal-card" style="max-width:780px;width:94vw;" role="dialog" aria-modal="true">
         <div class="fluent-dialog-header" style="padding:13px 20px 8px;">
-          <div class="fluent-dialog-icon type-info">⚙️</div>
+          <div class="fluent-dialog-icon type-info">${uiIcon("settings")}</div>
           <div class="fluent-dialog-title">AI 실행 모드 설정 (API 모드 / CLI 모드) 및 사용량</div>
           <button type="button" class="fluent-dialog-close" id="btn-close-ai-usage" title="닫기 (Esc)">✕</button>
         </div>
         <div class="fluent-dialog-body" style="white-space:normal;padding:4px 20px 14px;max-height:none;overflow:visible;">
-          <div style="font-size:12px;font-weight:700;color:var(--text-2);margin-bottom:6px;">
-            1. AI 실행 엔진 방식 선택 (대본 생성 · 시나리오 생성 · 실시간 자가치유 공통 적용)
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span style="font-size:12px;font-weight:700;color:var(--text-2);">
+              1. AI 실행 엔진 방식 선택 (대본 생성 · 시나리오 생성 · 실시간 자가치유 공통 적용)
+            </span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;">
+              <span id="ai-model-catalog-meta" style="font-size:11px;color:var(--text-3);font-family:var(--font-mono);">${escapeHtmlAttr(formatCatalogMetaText(modelCatalog))}</span>
+              <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-refresh-ai-models" style="height:24px;font-size:11px;white-space:nowrap;" title="설치된 CLI 및 API 공급자에서 최신 사용 가능 모델 목록을 즉시 다시 조회합니다">
+                ${uiIcon("refresh", "xs")}<span>모델 목록 새로고침</span>
+              </button>
+            </div>
           </div>
           <div class="ai-mode-card-grid" style="margin-bottom:10px;">
             <div class="ai-mode-option-card ${currentMode === "api" ? "selected-api" : ""}" id="card-select-api-mode" style="padding:10px 13px;">
               <div class="ai-mode-card-header-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap;white-space:nowrap;margin-bottom:4px;">
-                <span style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="card-api-title">🔌 API 모드 (${activeApiCfg.label})</span>
+                <span class="btn-inline-icon" style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="card-api-title">${uiIcon("plug", "xs")}<span>API 모드 (${activeApiCfg.label})</span></span>
                 <span class="status-tag" id="card-api-status-tag" style="flex-shrink:0;white-space:nowrap;background:${activeApiCfg.hasKey ? "var(--accent-soft)" : "var(--fail-soft)"};color:${activeApiCfg.hasKey ? "var(--accent)" : "var(--fail)"};">
                   ${activeApiCfg.hasKey ? `Key: ${activeApiCfg.keyPreview}` : "Key 미설정"}
                 </span>
@@ -696,7 +992,7 @@ async function openAiUsageModal() {
 
             <div class="ai-mode-option-card ${currentMode === "cli" ? "selected-cli" : ""}" id="card-select-cli-mode" style="padding:10px 13px;">
               <div class="ai-mode-card-header-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap;white-space:nowrap;margin-bottom:4px;">
-                <span style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💻 CLI 모드 (로컬 로그인 CLI)</span>
+                <span class="btn-inline-icon" style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${uiIcon("terminal", "xs")}<span>CLI 모드 (로컬 로그인 CLI)</span></span>
                 <span class="status-tag" style="flex-shrink:0;white-space:nowrap;background:var(--ok-soft);color:var(--ok);">API 요금 ₩0</span>
               </div>
               <div style="font-size:11.5px;color:var(--text-2);line-height:1.4;">
@@ -710,13 +1006,14 @@ async function openAiUsageModal() {
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <span style="font-size:12px;font-weight:600;color:var(--text-2);min-width:76px;flex-shrink:0;">🔌 AI 공급자:</span>
               <select id="modal-api-provider-select" class="narration-select" style="flex:1 1 200px;min-width:0;">
-                <option value="gemini" ${selectedApiProvider === "gemini" ? "selected" : ""}>Google Gemini (Gemini 2.5 Flash / Pro)</option>
-                <option value="openai" ${selectedApiProvider === "openai" ? "selected" : ""}>OpenAI (GPT-4o / GPT-4.1 / o3-mini)</option>
-                <option value="anthropic" ${selectedApiProvider === "anthropic" ? "selected" : ""}>Anthropic Claude (Claude 3.5 Sonnet / 3.7)</option>
+                <option value="gemini" ${selectedApiProvider === "gemini" ? "selected" : ""}>Google Gemini</option>
+                <option value="openai" ${selectedApiProvider === "openai" ? "selected" : ""}>OpenAI (GPT / o-series)</option>
+                <option value="anthropic" ${selectedApiProvider === "anthropic" ? "selected" : ""}>Anthropic Claude</option>
                 <option value="custom" ${selectedApiProvider === "custom" ? "selected" : ""}>OpenAI 호환 API (DeepSeek / vLLM / 사내 LLM)</option>
               </select>
               <span style="font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap;flex-shrink:0;">모델:</span>
-              <input id="modal-api-model-input" class="narration-select" style="flex:1.2 1 180px;min-width:0;padding:4px 8px;font-family:var(--font-mono);font-size:11.5px;" value="${activeApiCfg.model}" placeholder="${activeApiCfg.defaultModel}">
+              <select id="modal-api-model-select" class="narration-select" style="flex:1.2 1 200px;min-width:0;"></select>
+              <input id="modal-api-model-input" class="narration-select" style="display:none;flex:1 1 150px;min-width:0;padding:4px 8px;font-family:var(--font-mono);font-size:11.5px;" value="${escapeHtmlAttr(activeApiCfg.model)}" placeholder="${escapeHtmlAttr(activeApiCfg.defaultModel)}">
             </div>
 
             <div id="modal-api-custom-row" style="display:${activeApiCfg.showBaseUrl ? "flex" : "none"};align-items:center;gap:8px;margin-bottom:8px;">
@@ -759,6 +1056,16 @@ async function openAiUsageModal() {
               <button type="button" class="btn btn-sm btn-outline" id="btn-test-cli-mode" style="white-space:nowrap;flex-shrink:0;">
                 ⚡ 연결 테스트
               </button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;margin-top:8px;padding-top:8px;border-top:1px dashed var(--stroke);">
+              <span style="font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap;flex-shrink:0;">🔁 장애 시 보조 CLI:</span>
+              <select id="modal-cli-fallback-provider-select" class="narration-select" style="flex:1 1 210px;min-width:0;">
+                ${cliFallbackProviderOptionsHtml}
+              </select>
+              <span style="font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap;flex-shrink:0;">보조 모델:</span>
+              <select id="modal-cli-fallback-model-select" class="narration-select" style="flex:1.15 1 240px;min-width:0;" ${currentCliFallbackProvider === "none" ? "disabled" : ""}>
+                ${currentCliFallbackProvider === "none" ? `<option value="">— 폴백 비활성 —</option>` : getModelsHtmlForProvider(currentCliFallbackProvider, currentCliFallbackModel)}
+              </select>
             </div>
             <div id="modal-cli-test-result" style="font-size:11.5px;color:var(--text-3);margin-top:6px;font-family:var(--font-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
               ※ PC에 설치 및 로그인된 CLI 도구를 호출하여 API 요금(₩0) 없이 무료로 사용합니다.
@@ -840,6 +1147,7 @@ async function openAiUsageModal() {
     const cliSettingsBox = overlay.querySelector("#modal-cli-settings-box");
 
     const apiProviderSelect = overlay.querySelector("#modal-api-provider-select");
+    const apiModelSelect = overlay.querySelector("#modal-api-model-select");
     const apiModelInput = overlay.querySelector("#modal-api-model-input");
     const apiCustomRow = overlay.querySelector("#modal-api-custom-row");
     const apiBaseUrlInput = overlay.querySelector("#modal-api-base-url-input");
@@ -851,9 +1159,33 @@ async function openAiUsageModal() {
 
     const cliProviderSelect = overlay.querySelector("#modal-cli-provider-select");
     const cliModelSelect = overlay.querySelector("#modal-cli-model-select");
+    const cliFallbackProviderSelect = overlay.querySelector("#modal-cli-fallback-provider-select");
+    const cliFallbackModelSelect = overlay.querySelector("#modal-cli-fallback-model-select");
     const btnInstallCli = overlay.querySelector("#btn-install-cli");
     const testCliBtn = overlay.querySelector("#btn-test-cli-mode");
     const cliTestResultEl = overlay.querySelector("#modal-cli-test-result");
+    const catalogMetaEl = overlay.querySelector("#ai-model-catalog-meta");
+    const refreshModelsBtn = overlay.querySelector("#btn-refresh-ai-models");
+
+    const syncApiModelSelection = (provId, modelVal) => {
+      const { optionsHtml, useCustomInput } = buildApiModelSelectState(provId, modelVal);
+      if (apiModelSelect) {
+        apiModelSelect.innerHTML = optionsHtml;
+      }
+      if (apiModelInput) {
+        apiModelInput.value = modelVal || "";
+        apiModelInput.style.display = useCustomInput ? "block" : "none";
+      }
+    };
+
+    const getSelectedApiModelValue = () => {
+      if (apiModelSelect && apiModelSelect.value && apiModelSelect.value !== "__custom__") {
+        return apiModelSelect.value.trim();
+      }
+      return (apiModelInput?.value || "").trim();
+    };
+
+    syncApiModelSelection(selectedApiProvider, activeApiCfg.model || activeApiCfg.defaultModel);
 
     const refreshCliInstallButton = (provId) => {
       const cliItem = availableClis.find((c) => c.id === provId);
@@ -890,9 +1222,9 @@ async function openAiUsageModal() {
         cardStatus.style.color = cfg.hasKey ? "var(--accent)" : "var(--fail)";
       }
       if (apiModelInput) {
-        apiModelInput.value = cfg.model || cfg.defaultModel;
         apiModelInput.placeholder = cfg.defaultModel;
       }
+      syncApiModelSelection(provId, cfg.model || cfg.defaultModel);
       if (apiCustomRow) {
         apiCustomRow.style.display = cfg.showBaseUrl ? "flex" : "none";
       }
@@ -911,18 +1243,26 @@ async function openAiUsageModal() {
       if (apiSettingsBox) apiSettingsBox.style.display = nextMode === "api" ? "block" : "none";
       if (cliSettingsBox) cliSettingsBox.style.display = nextMode === "cli" ? "block" : "none";
 
+      const activeCliProv = cliProviderSelect?.value || "agy";
+      const fallbackCliModel =
+        availableClis.find((c) => c.id === activeCliProv)?.models?.[0]?.id || "default";
+      const fbProv = cliFallbackProviderSelect?.value || "none";
+      const fbModel = fbProv === "none" ? "" : (cliFallbackModelSelect?.value || "");
       await switchAiExecutionModeQuick(nextMode, {
         aiApiProvider: selectedApiProvider,
-        aiCliProvider: cliProviderSelect?.value || "agy",
-        aiCliModel: cliModelSelect?.value || "gemini-3.8-flash-low",
+        aiCliProvider: activeCliProv,
+        aiCliModel: cliModelSelect?.value || fallbackCliModel,
+        aiCliFallbackProvider: fbProv,
+        aiCliFallbackModel: fbModel,
       });
       if (nextMode === "api" && apiTestResultEl) {
         const curCfg = apiProviderConfigs[selectedApiProvider] || apiProviderConfigs.gemini;
         apiTestResultEl.style.color = "var(--ok)";
         apiTestResultEl.textContent = `✅ [${curCfg.label}] API 모드로 전환되었습니다.`;
       } else if (nextMode === "cli" && cliTestResultEl) {
+        const fbSummary = fbProv === "none" ? "폴백: 없음" : `폴백: ${fbProv}/${fbModel || "default"}`;
         cliTestResultEl.style.color = "var(--ok)";
-        cliTestResultEl.textContent = `✅ 로컬 CLI 모드(${cliProviderSelect?.value}/${cliModelSelect?.value})로 전환되었습니다.`;
+        cliTestResultEl.textContent = `✅ 로컬 CLI 모드(${cliProviderSelect?.value}/${cliModelSelect?.value} · ${fbSummary})로 전환되었습니다.`;
       }
     };
 
@@ -933,6 +1273,17 @@ async function openAiUsageModal() {
       selectedApiProvider = apiProviderSelect.value;
       refreshApiCardAndInputs(selectedApiProvider);
       await applyModalModeSelection("api");
+    });
+
+    apiModelSelect?.addEventListener("change", () => {
+      if (!apiModelInput) return;
+      if (apiModelSelect.value === "__custom__") {
+        apiModelInput.style.display = "block";
+        apiModelInput.focus();
+      } else {
+        apiModelInput.style.display = "none";
+        apiModelInput.value = apiModelSelect.value;
+      }
     });
 
     apiKeyToggleBtn?.addEventListener("click", () => {
@@ -948,7 +1299,7 @@ async function openAiUsageModal() {
       saveApiKeyBtn.textContent = "⏳ 저장 중...";
       try {
         const enteredKey = (apiKeyInput?.value || "").trim();
-        const enteredModel = (apiModelInput?.value || "").trim();
+        const enteredModel = getSelectedApiModelValue();
         const enteredBaseUrl = (apiBaseUrlInput?.value || "").trim();
 
         const payload = {
@@ -999,7 +1350,27 @@ async function openAiUsageModal() {
           apiProviderConfigs.custom.model = sc.customModel;
           apiProviderConfigs.custom.baseUrl = sc.customBaseUrl;
 
-          latestAiStatusData = { ...latestAiStatusData, ...sc };
+          latestAiStatusData = {
+            ...latestAiStatusData,
+            ...sc,
+            ...(dataSave.modelCatalog ? { modelCatalog: dataSave.modelCatalog } : {}),
+            ...(Array.isArray(dataSave.availableClis) ? { availableClis: dataSave.availableClis } : {}),
+          };
+          if (dataSave.modelCatalog) {
+            modelCatalog = dataSave.modelCatalog;
+            if (catalogMetaEl) {
+              catalogMetaEl.textContent = formatCatalogMetaText(modelCatalog);
+            }
+          }
+          if (Array.isArray(dataSave.availableClis)) {
+            availableClis = [
+              ...dataSave.availableClis.filter((c) => c.installed),
+              ...dataSave.availableClis.filter((c) => !c.installed),
+            ];
+            if (cliModelSelect && cliProviderSelect) {
+              cliModelSelect.innerHTML = getModelsHtmlForProvider(cliProviderSelect.value, cliModelSelect.value);
+            }
+          }
           syncAiModeUI();
         }
 
@@ -1024,7 +1395,7 @@ async function openAiUsageModal() {
       apiTestResultEl.textContent = `⏳ [${curCfg.label}] 연결 테스트 요청을 전송하고 있습니다...`;
       try {
         const enteredKey = (apiKeyInput?.value || "").trim();
-        const enteredModel = (apiModelInput?.value || "").trim();
+        const enteredModel = getSelectedApiModelValue();
         const enteredBaseUrl = (apiBaseUrlInput?.value || "").trim();
 
         const resTest = await fetch("/api/ai-mode/test", {
@@ -1063,6 +1434,24 @@ async function openAiUsageModal() {
       await applyModalModeSelection("cli");
     });
 
+    cliFallbackProviderSelect?.addEventListener("change", async () => {
+      const nextFb = cliFallbackProviderSelect.value;
+      if (cliFallbackModelSelect) {
+        if (nextFb === "none") {
+          cliFallbackModelSelect.disabled = true;
+          cliFallbackModelSelect.innerHTML = `<option value="">— 폴백 비활성 —</option>`;
+        } else {
+          cliFallbackModelSelect.disabled = false;
+          cliFallbackModelSelect.innerHTML = getModelsHtmlForProvider(nextFb, "");
+        }
+      }
+      await applyModalModeSelection("cli");
+    });
+
+    cliFallbackModelSelect?.addEventListener("change", async () => {
+      await applyModalModeSelection("cli");
+    });
+
     btnInstallCli?.addEventListener("click", async () => {
       const targetProv = cliProviderSelect?.value;
       const targetCliItem = availableClis.find((c) => c.id === targetProv);
@@ -1088,14 +1477,22 @@ async function openAiUsageModal() {
           cliTestResultEl.style.color = "var(--ok)";
           cliTestResultEl.textContent = `✅ ${targetCliItem?.name || targetProv} 설치 완료! 이제 바로 CLI 모드로 사용하실 수 있습니다.`;
 
+          if (dataInstall.modelCatalog) {
+            modelCatalog = dataInstall.modelCatalog;
+            latestAiStatusData.modelCatalog = modelCatalog;
+            if (catalogMetaEl) {
+              catalogMetaEl.textContent = formatCatalogMetaText(modelCatalog);
+            }
+          }
           // Update availableClis list
           if (Array.isArray(dataInstall.availableClis)) {
-            const updated = dataInstall.availableClis.find((c) => c.id === targetProv);
-            if (updated) {
-              const localIdx = availableClis.findIndex((c) => c.id === targetProv);
-              if (localIdx >= 0) {
-                availableClis[localIdx] = { ...availableClis[localIdx], ...updated, installed: true };
-              }
+            availableClis = [
+              ...dataInstall.availableClis.filter((c) => c.installed),
+              ...dataInstall.availableClis.filter((c) => !c.installed),
+            ];
+            latestAiStatusData.availableClis = availableClis;
+            if (cliModelSelect && cliProviderSelect) {
+              cliModelSelect.innerHTML = getModelsHtmlForProvider(cliProviderSelect.value, cliModelSelect.value);
             }
           } else if (targetCliItem) {
             targetCliItem.installed = true;
@@ -1156,6 +1553,63 @@ async function openAiUsageModal() {
       } finally {
         testCliBtn.disabled = false;
         testCliBtn.textContent = "⚡ 연결 테스트";
+      }
+    });
+
+    refreshModelsBtn?.addEventListener("click", async () => {
+      refreshModelsBtn.disabled = true;
+      refreshModelsBtn.textContent = "⏳ 조회 중...";
+      try {
+        const resRef = await fetch("/api/ai-models/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scope: "all" }),
+        });
+        const dataRef = await resRef.json();
+        if (!resRef.ok || !dataRef.success) {
+          throw new Error(dataRef.error || "모델 목록 새로고침 실패");
+        }
+        if (dataRef.modelCatalog) {
+          modelCatalog = dataRef.modelCatalog;
+          latestAiStatusData.modelCatalog = modelCatalog;
+          if (catalogMetaEl) {
+            catalogMetaEl.textContent = formatCatalogMetaText(modelCatalog);
+          }
+        }
+        if (Array.isArray(dataRef.availableClis)) {
+          availableClis = [
+            ...dataRef.availableClis.filter((c) => c.installed),
+            ...dataRef.availableClis.filter((c) => !c.installed),
+          ];
+          latestAiStatusData.availableClis = availableClis;
+        }
+        const curApiVal = getSelectedApiModelValue() || apiProviderConfigs[selectedApiProvider]?.model;
+        syncApiModelSelection(selectedApiProvider, curApiVal);
+        if (cliModelSelect && cliProviderSelect) {
+          cliModelSelect.innerHTML = getModelsHtmlForProvider(cliProviderSelect.value, cliModelSelect.value);
+        }
+        if (cliFallbackModelSelect && cliFallbackProviderSelect && cliFallbackProviderSelect.value !== "none") {
+          cliFallbackModelSelect.innerHTML = getModelsHtmlForProvider(
+            cliFallbackProviderSelect.value,
+            cliFallbackModelSelect.value
+          );
+        }
+        if (selectedModeInModal === "api" && apiTestResultEl) {
+          apiTestResultEl.style.color = "var(--ok)";
+          apiTestResultEl.textContent = `🔄 최신 API/CLI 모델 목록을 갱신했습니다 (${modelCatalog?.lastRefreshDateKey || "오늘"}).`;
+        } else if (cliTestResultEl) {
+          cliTestResultEl.style.color = "var(--ok)";
+          cliTestResultEl.textContent = `🔄 최신 API/CLI 모델 목록을 갱신했습니다 (${modelCatalog?.lastRefreshDateKey || "오늘"}).`;
+        }
+      } catch (errRef) {
+        const targetEl = selectedModeInModal === "api" ? apiTestResultEl : cliTestResultEl;
+        if (targetEl) {
+          targetEl.style.color = "var(--fail)";
+          targetEl.textContent = `❌ 모델 목록 조회 실패: ${errRef.message}`;
+        }
+      } finally {
+        refreshModelsBtn.disabled = false;
+        refreshModelsBtn.textContent = "🔄 모델 목록 새로고침";
       }
     });
 
@@ -1230,6 +1684,9 @@ async function fetchScenarios() {
     }
 
     renderScenarioList();
+    if (typeof populateInsertSourceSelect === "function") {
+      populateInsertSourceSelect();
+    }
 
     // Auto-select most recent scenario or refresh current scenario if its disk file was updated externally
     if (!selectedScenario && allScenariosList.length > 0) {
@@ -1240,7 +1697,18 @@ async function fetchScenarios() {
         curSummary &&
         ((prevLastMod && curSummary.lastModified && curSummary.lastModified !== prevLastMod) ||
           (prevVideoSize && curSummary.videoSizeBytes && curSummary.videoSizeBytes !== prevVideoSize));
-      if (diskChanged && (!videoPlayer || videoPlayer.paused) && !autoTtsInFlight) {
+      const isEditingCue = Boolean(
+        autoTtsInFlight ||
+        autoTtsSynthTimer ||
+        document.querySelector("#narration-cues-container .cue-text-input:focus, #narration-cues-container .cue-start-input:focus")
+      );
+      const isEditingBlur = Boolean(
+        isBlurEditingBusy() || Date.now() - getLastAutoSaveAt() < 6000
+      );
+      const recentlyMutatedLocally = Boolean(
+        recentLocalMutationAt[selectedScenario] && Date.now() - recentLocalMutationAt[selectedScenario] < 5000
+      );
+      if (diskChanged && !recentlyMutatedLocally && (!videoPlayer || videoPlayer.paused) && !isEditingCue && !isEditingBlur) {
         delete scenarioDetailsCache[selectedScenario];
         selectScenario(selectedScenario, currentVideoMode);
       }
@@ -1300,79 +1768,322 @@ function buildDomainSummaryGroups(list) {
 }
 
 function renderScenarioDomainChips() {
+  const domainSelect = document.getElementById("scenario-domain-select");
   const chipsContainer = document.getElementById("scenario-domain-chips");
-  if (!chipsContainer) return;
+  if (chipsContainer) {
+    chipsContainer.classList.add("hidden");
+  }
+  if (!domainSelect) return;
 
   const groups = buildDomainSummaryGroups(allScenariosList);
   if (scenarioDomainFilter !== "all" && !groups.some((g) => g.domainKey === scenarioDomainFilter)) {
     scenarioDomainFilter = "all";
   }
 
-  if (groups.length === 0) {
-    chipsContainer.classList.add("hidden");
-    chipsContainer.innerHTML = "";
-    return;
-  }
-
-  chipsContainer.classList.remove("hidden");
-  const allChipHtml = `
-    <button type="button" class="scenario-domain-chip${scenarioDomainFilter === "all" ? " active" : ""}" data-domain="all" title="모든 도메인/사이트 시나리오 보기">
-      <span>🌐 전체</span>
-      <span class="domain-chip-count">(${allScenariosList.length})</span>
-    </button>
-  `;
-
-  const domainChipsHtml = groups
+  const allOpt = `<option value="all" ${scenarioDomainFilter === "all" ? "selected" : ""}>전체 (${allScenariosList.length})</option>`;
+  const groupOpts = groups
     .map((g) => {
-      const isActive = scenarioDomainFilter === g.domainKey;
-      const label = g.siteName && g.siteName !== g.domainKey ? `${g.siteName}` : g.domainKey;
-      return `
-        <button type="button" class="scenario-domain-chip${isActive ? " active" : ""}" data-domain="${escapeHtmlAttr(g.domainKey)}" title="${escapeHtmlAttr(g.siteName)} (${escapeHtmlAttr(g.domainKey)}) 시나리오만 필터링">
-          <span class="domain-chip-dot" style="background:${escapeHtmlAttr(g.primaryColor || "#0068FF")};"></span>
-          <span>${escapeHtmlAttr(label)}</span>
-          <span class="domain-chip-count">(${g.items.length})</span>
-        </button>
-      `;
+      const label = g.siteName && g.siteName !== g.domainKey ? g.siteName : g.domainKey;
+      return `<option value="${escapeHtmlAttr(g.domainKey)}" ${scenarioDomainFilter === g.domainKey ? "selected" : ""}>${escapeHtmlAttr(label)} (${g.items.length})</option>`;
     })
     .join("");
+  domainSelect.innerHTML = allOpt + groupOpts;
+}
 
-  chipsContainer.innerHTML = allChipHtml + domainChipsHtml;
+function renderScenarioLabelChips() {
+  const labelSelect = document.getElementById("scenario-label-select");
+  const shelfTabs = document.getElementById("scenario-shelf-tabs");
 
-  chipsContainer.querySelectorAll(".scenario-domain-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      scenarioDomainFilter = chip.dataset.domain || "all";
-      renderScenarioList();
+  const counts = new Map();
+  for (const s of allScenariosList) {
+    if (!Array.isArray(s.labels)) continue;
+    for (const lbl of s.labels) {
+      counts.set(lbl, (counts.get(lbl) || 0) + 1);
+    }
+  }
+
+  if (scenarioLabelFilter !== "all" && !counts.has(scenarioLabelFilter)) {
+    scenarioLabelFilter = "all";
+  }
+
+  const sortedLabels = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, "ko"));
+  if (labelSelect) {
+    const allOpt = `<option value="all" ${scenarioLabelFilter === "all" ? "selected" : ""}>${sortedLabels.length === 0 ? "라벨 (없음)" : "전체 라벨"}</option>`;
+    const labelOpts = sortedLabels
+      .map((lbl) => {
+        const cnt = counts.get(lbl) || 0;
+        return `<option value="${escapeHtmlAttr(lbl)}" ${scenarioLabelFilter === lbl ? "selected" : ""}>${escapeHtmlAttr(lbl)} (${cnt})</option>`;
+      })
+      .join("");
+    labelSelect.innerHTML = allOpt + labelOpts;
+  }
+
+  if (shelfTabs) {
+    if (sortedLabels.length === 0) {
+      shelfTabs.classList.add("hidden");
+      shelfTabs.innerHTML = "";
+    } else {
+      shelfTabs.classList.remove("hidden");
+      const allTab = `<button type="button" class="scenario-shelf-tab${scenarioLabelFilter === "all" ? " active" : ""}" data-shelf-label="all" style="--tab-accent:var(--accent);">📚 전체 <span class="shelf-tab-count">${allScenariosList.length}</span></button>`;
+      const tabsHtml = sortedLabels
+        .map((lbl) => {
+          const theme = getScenarioLabelTheme(lbl);
+          const cnt = counts.get(lbl) || 0;
+          const isActive = scenarioLabelFilter === lbl;
+          return `<button type="button" class="scenario-shelf-tab${isActive ? " active" : ""}" data-shelf-label="${escapeHtmlAttr(lbl)}" style="--tab-accent:${theme.accent};" title="책꽂이 탭 '${escapeHtmlAttr(lbl)}' 보기">${escapeHtmlAttr(lbl)} <span class="shelf-tab-count">${cnt}</span></button>`;
+        })
+        .join("");
+      shelfTabs.innerHTML = allTab + tabsHtml;
+      shelfTabs.querySelectorAll(".scenario-shelf-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          scenarioLabelFilter = tab.dataset.shelfLabel || "all";
+          renderScenarioList();
+        });
+      });
+    }
+  }
+}
+
+function buildLabelSummaryGroups(list) {
+  const shelfMap = new Map();
+  const unlabelled = [];
+
+  list.forEach((s) => {
+    const labels = Array.isArray(s.labels) ? s.labels : [];
+    if (labels.length === 0) {
+      unlabelled.push(s);
+      return;
+    }
+    labels.forEach((lbl) => {
+      if (scenarioLabelFilter !== "all" && lbl !== scenarioLabelFilter) return;
+      let g = shelfMap.get(lbl);
+      if (!g) {
+        const theme = getScenarioLabelTheme(lbl);
+        g = {
+          domainKey: `label:${lbl}`,
+          siteName: lbl,
+          primaryColor: theme.accent,
+          logoUrl: "",
+          isLabelShelf: true,
+          items: [],
+        };
+        shelfMap.set(lbl, g);
+      }
+      g.items.push(s);
     });
+  });
+
+  const groups = Array.from(shelfMap.values()).sort((a, b) =>
+    a.siteName.localeCompare(b.siteName, "ko")
+  );
+  if (unlabelled.length > 0 && scenarioLabelFilter === "all") {
+    groups.push({
+      domainKey: "label:__none__",
+      siteName: "미분류 (라벨 없음)",
+      primaryColor: "#64748b",
+      logoUrl: "",
+      isLabelShelf: true,
+      items: unlabelled,
+    });
+  }
+  return groups;
+}
+
+function openScenarioLabelModal(slug) {
+  const scenarioItem = allScenariosList.find((s) => s.slug === slug);
+  if (!scenarioItem) return;
+
+  const existing = document.querySelector(".fluent-dialog-overlay");
+  if (existing) existing.remove();
+
+  const selectedSet = new Set(Array.isArray(scenarioItem.labels) ? scenarioItem.labels : []);
+  const allCustomLabels = new Set(SCENARIO_LABEL_PRESETS);
+  for (const s of allScenariosList) {
+    if (Array.isArray(s.labels)) {
+      s.labels.forEach((l) => allCustomLabels.add(l));
+    }
+  }
+  selectedSet.forEach((l) => allCustomLabels.add(l));
+
+  const overlay = document.createElement("div");
+  overlay.className = "fluent-dialog-overlay";
+
+  const renderChoicesHtml = () =>
+    Array.from(allCustomLabels)
+      .map((lbl) => {
+        const active = selectedSet.has(lbl);
+        return `<button type="button" class="scenario-label-chip${active ? " active" : ""}" data-pick-label="${escapeHtmlAttr(lbl)}" style="height:26px;font-size:11.5px;padding:0 10px;">${active ? "✓ " : ""}${escapeHtmlAttr(lbl)}</button>`;
+      })
+      .join("");
+
+  overlay.innerHTML = `
+    <div class="fluent-dialog-card" style="max-width:480px;width:94vw;" role="dialog" aria-modal="true">
+      <div class="fluent-dialog-header" style="padding:14px 20px 10px;">
+        <div class="fluent-dialog-icon type-info">${uiIcon("tag")}</div>
+        <div class="fluent-dialog-title">시나리오 라벨 설정 — ${escapeHtmlAttr(slug)}</div>
+        <button type="button" class="fluent-dialog-close" id="btn-close-label-modal" title="닫기 (Esc)">✕</button>
+      </div>
+      <div class="fluent-dialog-body" style="white-space:normal;padding:6px 20px 14px;">
+        <div style="font-size:12px;color:var(--text-2);margin-bottom:8px;">
+          원하는 라벨을 선택하거나 새 라벨을 추가하세요. (여러 개 선택 가능)
+        </div>
+        <div id="label-modal-choices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+          ${renderChoicesHtml()}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input type="text" id="input-new-scenario-label" class="narration-select" style="flex:1;padding:5px 9px;font-size:12px;" maxlength="24" placeholder="새 라벨 이름 입력 (예: 4차시, 배포후보)">
+          <button type="button" class="btn btn-sm btn-inspector-subtle" id="btn-add-custom-label" style="white-space:nowrap;">+ 추가</button>
+        </div>
+      </div>
+      <div class="fluent-dialog-footer" style="display:flex;align-items:center;justify-content:space-between;padding:10px 20px;">
+        <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-clear-scenario-labels">모두 해제</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-cancel-label-modal">취소</button>
+          <button type="button" class="btn btn-sm btn-primary btn-inline-icon" id="btn-save-scenario-labels">${uiIcon("save", "xs")}<span>저장</span></button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const choicesEl = overlay.querySelector("#label-modal-choices");
+  const inputEl = overlay.querySelector("#input-new-scenario-label");
+  const addBtn = overlay.querySelector("#btn-add-custom-label");
+  const clearBtn = overlay.querySelector("#btn-clear-scenario-labels");
+  const saveBtn = overlay.querySelector("#btn-save-scenario-labels");
+
+  const bindChoiceClicks = () => {
+    choicesEl?.querySelectorAll("[data-pick-label]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lbl = btn.getAttribute("data-pick-label");
+        if (!lbl) return;
+        if (selectedSet.has(lbl)) selectedSet.delete(lbl);
+        else selectedSet.add(lbl);
+        if (choicesEl) {
+          choicesEl.innerHTML = renderChoicesHtml();
+          bindChoiceClicks();
+        }
+      });
+    });
+  };
+  bindChoiceClicks();
+
+  const addCustomLabel = () => {
+    const val = String(inputEl?.value || "").trim().replace(/\s+/g, " ").slice(0, 24);
+    if (!val) return;
+    allCustomLabels.add(val);
+    selectedSet.add(val);
+    if (inputEl) inputEl.value = "";
+    if (choicesEl) {
+      choicesEl.innerHTML = renderChoicesHtml();
+      bindChoiceClicks();
+    }
+  };
+
+  addBtn?.addEventListener("click", addCustomLabel);
+  inputEl?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addCustomLabel();
+    }
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    selectedSet.clear();
+    if (choicesEl) {
+      choicesEl.innerHTML = renderChoicesHtml();
+      bindChoiceClicks();
+    }
+  });
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+
+  overlay.querySelector("#btn-close-label-modal")?.addEventListener("click", close);
+  overlay.querySelector("#btn-cancel-label-modal")?.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+
+  saveBtn?.addEventListener("click", async () => {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ 저장 중...";
+    try {
+      const res = await fetch(`/api/scenarios/${encodeURIComponent(slug)}/labels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ labels: Array.from(selectedSet) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "라벨 저장 실패");
+      }
+      scenarioItem.labels = Array.isArray(data.labels) ? data.labels : [];
+      close();
+      renderScenarioList();
+    } catch (err) {
+      showAppAlert("라벨 저장 실패: " + err.message);
+      saveBtn.disabled = false;
+      saveBtn.textContent = "💾 저장";
+    }
   });
 }
 
 function renderScenarioList() {
   if (!scenarioCardsContainer) return;
 
+  renderScenarioLabelChips();
   renderScenarioDomainChips();
 
   const query = (scenarioSearchQuery || "").trim().toLowerCase();
   const filtered = allScenariosList.filter((s) => {
     if (scenarioFilterMode === "rendered" && !s.hasRenderedVideo) return false;
     if (scenarioFilterMode === "recorded" && !s.hasVideo) return false;
+    if (scenarioFilterMode === "unrecorded" && s.hasVideo) return false;
     if (scenarioFilterMode === "eyedropper" && !s.recordedByEyedropper) return false;
     if (scenarioFilterMode === "outdated" && !s.isOutdatedRender) return false;
+    if (
+      scenarioLabelFilter !== "all" &&
+      !(Array.isArray(s.labels) && s.labels.includes(scenarioLabelFilter))
+    ) {
+      return false;
+    }
     if (scenarioDomainFilter !== "all" && (s.domainKey || "other") !== scenarioDomainFilter) return false;
     if (query) {
       const slugMatch = (s.slug || "").toLowerCase().includes(query);
       const flowMatch = (s.flowSummary || "").toLowerCase().includes(query);
       const siteMatch = (s.siteName || "").toLowerCase().includes(query);
       const domainMatch = (s.domainKey || "").toLowerCase().includes(query);
-      return slugMatch || flowMatch || siteMatch || domainMatch;
+      const labelMatch =
+        Array.isArray(s.labels) && s.labels.some((l) => l.toLowerCase().includes(query));
+      return slugMatch || flowMatch || siteMatch || domainMatch || labelMatch;
     }
     return true;
   });
+
+  if (scenarioSortMode === "name") {
+    filtered.sort((a, b) => (a.slug || "").localeCompare(b.slug || "", "ko"));
+  } else if (scenarioSortMode === "steps") {
+    filtered.sort((a, b) => (b.actionsCount || 0) - (a.actionsCount || 0));
+  } else {
+    filtered.sort((a, b) => (b.lastModified || "").localeCompare(a.lastModified || ""));
+  }
 
   const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
   if (btnRenderAllOutdated) {
     const outdatedCount = allScenariosList.filter((s) => s.isOutdatedRender && s.hasVideo && s.hasEditPlan).length;
     btnRenderAllOutdated.classList.toggle("hidden", outdatedCount === 0);
-    btnRenderAllOutdated.textContent = `🔄 구버전 일괄 재렌더 (${outdatedCount})`;
+    btnRenderAllOutdated.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-refresh"></use></svg><span>구버전 일괄 재렌더 (${outdatedCount})</span>`;
   }
 
   if (scenariosCount) {
@@ -1394,22 +2105,51 @@ function renderScenarioList() {
     return;
   }
 
-  const domainGroups = buildDomainSummaryGroups(filtered);
+  const groupToggleBtn = document.getElementById("btn-toggle-group-mode");
+  if (groupToggleBtn) {
+    const isLabel = scenarioGroupMode === "label";
+    groupToggleBtn.classList.toggle("is-label-mode", isLabel);
+    groupToggleBtn.innerHTML = isLabel
+      ? '<svg class="ui-icon-sm"><use href="#ico-book"></use></svg>'
+      : '<svg class="ui-icon-sm"><use href="#ico-globe"></use></svg>';
+    groupToggleBtn.title = isLabel
+      ? "현재: 라벨별 책꽂이 보기 (클릭 시 도메인별로 전환)"
+      : "현재: 도메인별 보기 (클릭 시 라벨별 책꽂이로 전환)";
+  }
+
+  const domainGroups =
+    scenarioGroupMode === "label"
+      ? buildLabelSummaryGroups(filtered)
+      : buildDomainSummaryGroups(filtered);
 
   domainGroups.forEach((group) => {
+    if (scenarioSortMode === "name") {
+      group.items.sort((a, b) => (a.slug || "").localeCompare(b.slug || "", "ko"));
+    } else if (scenarioSortMode === "steps") {
+      group.items.sort((a, b) => (b.actionsCount || 0) - (a.actionsCount || 0));
+    } else {
+      group.items.sort((a, b) => (b.lastModified || "").localeCompare(a.lastModified || ""));
+    }
     const groupEl = document.createElement("div");
-    const isCollapsed = collapsedDomainGroups.has(group.domainKey) && !query && scenarioDomainFilter === "all";
+    const isCollapsed =
+      collapsedDomainGroups.has(group.domainKey) &&
+      !query &&
+      scenarioDomainFilter === "all" &&
+      scenarioLabelFilter === "all";
     groupEl.className = `scenario-domain-group${isCollapsed ? " collapsed" : ""}`;
     groupEl.dataset.domainGroup = group.domainKey;
 
     const headerEl = document.createElement("div");
     headerEl.className = "scenario-domain-group-header";
-    headerEl.title = `클릭하여 '${group.siteName} (${group.domainKey})' 그룹 접기/펼치기`;
-    const hostDisplay = group.domainKey && group.domainKey !== group.siteName ? group.domainKey : "";
+    headerEl.title = `클릭하여 '${group.siteName}' 그룹 접기/펼치기`;
+    const hostDisplay =
+      !group.isLabelShelf && group.domainKey && group.domainKey !== group.siteName ? group.domainKey : "";
     headerEl.innerHTML = `
       <div class="domain-group-left">
         <span class="domain-group-color-bar" style="background:${escapeHtmlAttr(group.primaryColor || "#0068FF")};"></span>
-        ${group.logoUrl
+        ${group.isLabelShelf
+        ? `<svg class="ui-icon-xs" style="color:var(--text-3);"><use href="#ico-tag"></use></svg>`
+        : group.logoUrl
         ? `<img class="domain-group-logo" src="${escapeHtmlAttr(group.logoUrl)}" alt="${escapeHtmlAttr(group.siteName)}" onerror="this.style.display='none'" />`
         : ""
       }
@@ -1453,18 +2193,18 @@ function renderScenarioList() {
         renderQueueList.some((q) => q && q.slug === s.slug);
 
       const statusBadgeHtml = isActivelyRendering
-        ? `<span class="status-tag status-tag-rendering" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 최종 MP4 렌더링 진행 중 (${activeRenderTask.fps || 30}fps)">⏳ 렌더링 ${activeRenderTask.progress || 0}%</span>`
+        ? `<span class="status-tag status-tag-rendering" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 최종 MP4 렌더링 진행 중 (${activeRenderTask.fps || 30}fps)"><svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>렌더링 ${activeRenderTask.progress || 0}%</span></span>`
         : isQueuedForRender
-          ? `<span class="status-tag status-tag-queued" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 렌더링 대기열 등록됨">🕒 대기 중</span>`
+          ? `<span class="status-tag status-tag-queued" data-render-badge="${escapeHtmlAttr(s.slug)}" title="백그라운드 렌더링 대기열 등록됨"><svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>대기 중</span></span>`
           : s.hasRenderedVideo
-            ? '<span class="status-tag status-tag-rendered" title="줌/커서 합성 최종 MP4 완료">✨ 최종본</span>'
+            ? '<span class="status-tag status-tag-rendered" title="줌/커서 합성 최종 MP4 완료"><svg class="ui-icon-xs"><use href="#ico-sparkles"></use></svg><span>최종본</span></span>'
             : s.hasVideo
-              ? '<span class="status-tag status-tag-raw" title="원본 브라우저 녹화 완료">📹 녹화됨</span>'
+              ? '<span class="status-tag status-tag-raw" title="원본 브라우저 녹화 완료"><svg class="ui-icon-xs"><use href="#ico-video"></use></svg><span>녹화됨</span></span>'
               : '<span class="status-tag status-tag-empty">녹화 전</span>';
 
       const mergedBadgeHtml =
         Array.isArray(s.mergedFromSlugs) && s.mergedFromSlugs.length > 0
-          ? `<span class="status-tag status-tag-merged" title="병합된 챕터: ${escapeHtmlAttr(s.mergedFromSlugs.join(" + "))}">🔗 병합본</span>`
+          ? `<span class="status-tag status-tag-merged" title="병합된 챕터: ${escapeHtmlAttr(s.mergedFromSlugs.join(" + "))}"><svg class="ui-icon-xs"><use href="#ico-link"></use></svg><span>병합본</span></span>`
           : "";
 
       const queueIdx = videoMergeQueue.indexOf(s.slug);
@@ -1474,8 +2214,22 @@ function renderScenarioList() {
           ? `<button type="button" class="btn-card-merge ${queueIdx >= 0 ? "in-queue" : ""}" title="${queueIdx >= 0
             ? `현재 합치기 목록 #${queueIdx + 1}번에 담겨 있습니다 (클릭 시 해제)`
             : "이 영상을 통합 목차(Master Contents) 슬라이드가 포함된 합치기 목록에 추가합니다"
-          }">${queueIdx >= 0 ? `✓ 합치기 #${queueIdx + 1}` : "🔗 합치기+"}</button>`
+          }">${queueIdx >= 0 ? `<svg class="ui-icon-xs"><use href="#ico-check"></use></svg><span>합치기 #${queueIdx + 1}</span>` : '<svg class="ui-icon-xs"><use href="#ico-link"></use></svg><span>합치기</span>'}</button>`
           : "";
+
+      const labelsList = Array.isArray(s.labels) ? s.labels : [];
+      if (labelsList.length > 0) {
+        const primaryTheme = getScenarioLabelTheme(labelsList[0]);
+        item.classList.add("has-spine");
+        item.style.setProperty("--spine-color", primaryTheme.accent);
+      }
+
+      const cardLabelsHtml = labelsList
+        .map((lbl) => {
+          const theme = getScenarioLabelTheme(lbl);
+          return `<span class="scenario-label-pill" data-card-label="${escapeHtmlAttr(lbl)}" style="${getScenarioLabelStyle(lbl)}" title="클릭하여 '${escapeHtmlAttr(s.slug)}' 라벨 편집"><span class="scenario-label-dot" style="background:${theme.accent};"></span>${escapeHtmlAttr(lbl)}</span>`;
+        })
+        .join("");
 
       item.innerHTML = `
         <div class="scenario-item-header">
@@ -1483,35 +2237,72 @@ function renderScenarioList() {
             <span class="scenario-topic-title" title="${escapeHtmlAttr(s.slug)}">${escapeHtmlAttr(s.slug)}</span>
           </div>
           <div class="scenario-badges-right">
+            ${s.locked ? '<span class="status-tag status-tag-lock" title="잠금 보호됨 (덮어쓰기·재녹화·삭제 차단)">🔒 잠금</span>' : ""}
             ${mergedBadgeHtml}
-            ${s.isOutdatedRender ? '<span class="status-tag status-tag-warn" title="원본·대본·블러 수정 이후 아직 재렌더링되지 않았습니다" style="background:rgba(245,158,11,0.16);color:#b45309;border:1px solid rgba(245,158,11,0.35)">⚠️ 구버전</span>' : ""}
-            ${s.recordedByEyedropper ? '<span class="status-tag status-tag-eye" title="스포이드 직접 시범 시나리오">💧</span>' : ""}
-            ${s.hasNarration ? '<span class="status-tag status-tag-tts" title="AI 나레이션 음성 합성됨">🎙️</span>' : ""}
+            ${s.isOutdatedRender ? '<span class="status-tag status-tag-warn" title="원본·대본·블러 수정 이후 아직 재렌더링되지 않았습니다"><svg class="ui-icon-xs"><use href="#ico-alert"></use></svg><span>구버전</span></span>' : ""}
+            ${s.recordedByEyedropper ? '<span class="status-tag status-tag-eye" title="스포이드 직접 시범 시나리오"><svg class="ui-icon-xs"><use href="#ico-droplet"></use></svg></span>' : ""}
+            ${s.hasNarration ? '<span class="status-tag status-tag-tts" title="AI 나레이션 음성 합성됨"><svg class="ui-icon-xs"><use href="#ico-mic"></use></svg></span>' : ""}
             ${statusBadgeHtml}
           </div>
         </div>
         <div class="scenario-flow-summary" title="${escapeHtmlAttr(s.flowSummary || "")}">
           ${escapeHtmlAttr(s.flowSummary || "동작 설명이 등록되지 않은 시나리오입니다.")}
         </div>
+        <div class="scenario-card-labels-row">
+          ${cardLabelsHtml}
+          <button type="button" class="btn-card-label" title="이 시나리오에 라벨을 추가하거나 편집합니다">+ 라벨</button>
+        </div>
         <div class="scenario-meta-row">
           <div class="scenario-meta-stats">
-            <span>🎯 ${s.actionsCount}단계</span>
-            <span>🔍 줌 ${s.zoomSegmentsCount}구간</span>
-            ${s.durationSec ? `<span>⏱️ ${s.durationSec}s</span>` : ""}
+            <span><svg class="ui-icon-xs"><use href="#ico-target"></use></svg>${s.actionsCount}</span>
+            <span><svg class="ui-icon-xs"><use href="#ico-search"></use></svg>${s.zoomSegmentsCount}</span>
+            ${s.durationSec ? `<span><svg class="ui-icon-xs"><use href="#ico-clock"></use></svg>${s.durationSec}s</span>` : ""}
           </div>
           <div class="scenario-card-actions-right">
             ${mergeBtnHtml}
-            <button type="button" class="btn-card-edit" title="브라우징 플랜 편집기(탭 1)에서 이 시나리오 열기">✏️ 편집</button>
-            <button type="button" class="btn-card-delete" title="이 시나리오와 관련 녹화/렌더링 파일을 모두 삭제합니다">🗑️</button>
+            <button type="button" class="btn-card-lock ${s.locked ? "is-locked" : ""}" title="${s.locked ? "잠금 해제하기" : "시나리오 잠금 보호 (덮어쓰기·삭제 방지)"}">${s.locked ? "🔒" : "🔓"}</button>
+            <button type="button" class="btn-card-snapshot" title="자동 백업 스냅샷 보기 및 복원">🕒${s.snapshotCount ? ` ${s.snapshotCount}` : ""}</button>
+            <button type="button" class="btn-card-edit" title="브라우징 플랜 편집기(탭 1)에서 이 시나리오 열기"><svg class="ui-icon-xs"><use href="#ico-edit"></use></svg></button>
+            <button type="button" class="btn-card-delete" title="이 시나리오와 관련 녹화/렌더링 파일을 모두 삭제합니다"><svg class="ui-icon-xs"><use href="#ico-trash"></use></svg></button>
           </div>
         </div>
       `;
+
+      const labelBtn = item.querySelector(".btn-card-label");
+      if (labelBtn) {
+        labelBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openScenarioLabelModal(s.slug);
+        });
+      }
+      item.querySelectorAll(".scenario-label-pill").forEach((pill) => {
+        pill.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openScenarioLabelModal(s.slug);
+        });
+      });
 
       const mergeBtn = item.querySelector(".btn-card-merge");
       if (mergeBtn) {
         mergeBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           toggleScenarioInMergeQueue(s.slug);
+        });
+      }
+
+      const lockBtn = item.querySelector(".btn-card-lock");
+      if (lockBtn) {
+        lockBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleScenarioLock(s.slug, !s.locked);
+        });
+      }
+
+      const snapBtn = item.querySelector(".btn-card-snapshot");
+      if (snapBtn) {
+        snapBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openSnapshotRestoreModal(s.slug);
         });
       }
 
@@ -1531,7 +2322,18 @@ function renderScenarioList() {
         });
       }
 
-      item.addEventListener("click", () => selectScenario(s.slug));
+      item.addEventListener("click", () => {
+        const isGeneratorActive = document.getElementById("tab-generator")?.classList.contains("active");
+        if (isGeneratorActive) {
+          selectedScenario = s.slug;
+          document.querySelectorAll(".scenario-item").forEach((el) => {
+            el.classList.toggle("selected", el.dataset.slug === s.slug);
+          });
+          loadScenarioIntoEditor(s.slug, false);
+        } else {
+          selectScenario(s.slug);
+        }
+      });
       bodyEl.appendChild(item);
     });
 
@@ -1545,6 +2347,11 @@ function renderScenarioList() {
 
 async function handleDeleteScenario(slug) {
   if (!slug) return;
+  const summary = allScenariosList.find((x) => x.slug === slug);
+  if (summary?.locked) {
+    alert(`🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 먼저 잠금을 해제한 뒤 삭제해주세요.`);
+    return;
+  }
   const confirmed = await showAppConfirm(
     `⚠️ '${slug}' 시나리오를 정말 삭제하시겠습니까?\n\n브라우징 플랜, 원본 녹화 영상(recording.mp4), AI 나레이션, 최종 렌더링 MP4가 모두 함께 삭제되며 되돌릴 수 없습니다.`
   );
@@ -1598,6 +2405,7 @@ async function handleDeleteScenario(slug) {
       if (videoEmpty) videoEmpty.style.display = "flex";
     }
   } catch (err) {
+    restoreVideoFileLockIfReleased();
     alert(`❌ 시나리오 삭제 실패: ${err.message}`);
   }
 }
@@ -1668,8 +2476,8 @@ function renderMergeQueueUI() {
   }
 
   if (toggleBtn) {
-    toggleBtn.textContent =
-      videoMergeQueue.length > 0 ? `🔗 합치기 (${videoMergeQueue.length})` : "🔗 합치기";
+    const label = videoMergeQueue.length > 0 ? `합치기 (${videoMergeQueue.length})` : "합치기";
+    toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-link"></use></svg><span>${label}</span>`;
   }
 
   if (execBtn) {
@@ -1680,7 +2488,7 @@ function renderMergeQueueUI() {
   listEl.innerHTML = "";
 
   if (videoMergeQueue.length === 0) {
-    listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 아래 시나리오 카드에서 [🔗 합치기+]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">✨ 병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
+    listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 아래 시나리오 카드에서 [합치기]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
     return;
   }
 
@@ -1785,7 +2593,16 @@ async function handleExecuteVideoMerge() {
     await selectScenario(mergedSlug, "rendered");
     if (slugInputEl) slugInputEl.value = mergedSlug;
   } catch (err) {
-    alert(`영상 합치기 오류: ${err.message}`);
+    activeMergeProgressState = {
+      ...(activeMergeProgressState || { slug: outputSlug || "merged-demo" }),
+      status: "failed",
+      error: err.message,
+      endTime: Date.now(),
+      done: true,
+    };
+    stopStudioInlineProgress("video-merge", false);
+    updateRenderUI(true);
+    void showAppAlert(`영상 합치기 오류: ${err.message}`);
   } finally {
     if (execBtn) {
       execBtn.disabled = videoMergeQueue.length < 2;
@@ -1813,14 +2630,16 @@ async function loadScenarioIntoEditor(slug, switchToEditorTab = true) {
       const summaryObj = allScenariosList.find((x) => x.slug === slug);
       const flowText = summaryObj?.flowSummary || "";
       if (planSlugBadge) {
-        planSlugBadge.textContent = `📌 ${slug}${details.browsePlan.recordedByEyedropper ? " · 💧 스포이드 실측" : ""}`;
+        planSlugBadge.textContent = `${slug}${details.browsePlan.recordedByEyedropper ? " · 스포이드 실측" : ""}`;
       }
       if (explanationText) {
         explanationText.textContent = flowText
-          ? `📂 [${slug}] 시나리오를 불러왔습니다. 흐름: ${flowText}`
-          : `📂 기존 시나리오 '${slug}' (${details.browsePlan.actions?.length || 0}개 단계)를 불러왔습니다.`;
+          ? `[${slug}] 시나리오를 불러왔습니다. 흐름: ${flowText}`
+          : `기존 시나리오 '${slug}' (${details.browsePlan.actions?.length || 0}개 단계)를 불러왔습니다.`;
       }
       renderActionCards();
+      syncRecordOptionsUI();
+      updateEditorLockButtonUI();
       if (switchToEditorTab) {
         switchTab("tab-generator");
         const editorCardEl = document.querySelector(".editor-card");
@@ -1836,7 +2655,11 @@ async function loadScenarioIntoEditor(slug, switchToEditorTab = true) {
 
 // 6. Select & View Scenario
 async function selectScenario(slug, preferMode = null) {
+  if (selectedScenario !== slug) {
+    openCueToolsIdx = null;
+  }
   selectedScenario = slug;
+  studioLoadedSlug = slug;
 
   document.querySelectorAll(".scenario-item").forEach((el) => {
     const itemSlug = el.dataset.slug || el.querySelector(".scenario-slug")?.textContent;
@@ -1914,7 +2737,7 @@ async function selectScenario(slug, preferMode = null) {
         btnDownloadVideo.href = renderInfo.downloadUrl;
         btnDownloadVideo.download = `${slug}-final.mp4`;
         const sizeMb = ((renderInfo.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1);
-        btnDownloadVideo.innerHTML = `💾 다운로드 <small>(${sizeMb}MB)</small>`;
+        btnDownloadVideo.innerHTML = `${uiIcon("download")}<span>다운로드 <small>(${sizeMb}MB)</small></span>`;
       } else {
         btnDownloadVideo.classList.add("hidden");
       }
@@ -1925,6 +2748,8 @@ async function selectScenario(slug, preferMode = null) {
     setVideoMode(targetMode, details, renderInfo);
 
     handleClearCutRange(true);
+    handleClearInsert();
+    populateInsertSourceSelect();
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
@@ -1989,7 +2814,7 @@ async function handleApplyUnappliedNarration() {
 
   if (applyBtn) {
     applyBtn.disabled = true;
-    applyBtn.textContent = "⏳ 영상·음성·슬라이드 즉시 반영 중...";
+    applyBtn.innerHTML = `${uiIcon("clock")}<span>영상·음성·슬라이드 반영 중...</span>`;
   }
   stopRealtimeHoldAndAudio();
   if (typeof releaseVideoFileLock === "function") {
@@ -2012,10 +2837,14 @@ async function handleApplyUnappliedNarration() {
 
     const details = scenarioDetailsCache[slug];
     if (details) {
+      markLocalScenarioMutation(slug);
       if (data.narration) details.narration = data.narration;
       if (data.moments) details.moments = data.moments;
       if (data.editPlan) details.editPlan = data.editPlan;
       syncScenarioTimelineInMemory(details);
+      if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
+        loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+      }
     }
 
     await clearNarrationUnapplied();
@@ -2037,9 +2866,10 @@ async function handleApplyUnappliedNarration() {
   } catch (err) {
     alert(`변경 사항 영상 반영 오류: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     if (applyBtn) {
       applyBtn.disabled = false;
-      applyBtn.textContent = "⚡ 지금 영상에 즉시 반영 (TTS·슬라이드 재합성)";
+      applyBtn.innerHTML = `${uiIcon("zap")}<span>지금 영상에 즉시 반영</span>`;
     }
   }
 }
@@ -2073,10 +2903,10 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
       badges.push(
         `<span class="status-tag status-tag-merged" title="병합 원본 챕터: ${escapeHtmlAttr(
           mergedSlugs.join(" ➔ ")
-        )}">🔗 ${mergedSlugs.length}챕터 병합</span>`
+        )}"><svg class="ui-icon-xs"><use href="#ico-link"></use></svg><span>${mergedSlugs.length}챕터 병합</span></span>`
       );
     } else if (d.browsePlan?.recordedByEyedropper) {
-      badges.push('<span class="status-tag status-tag-eye" title="스포이드 동작 감지로 캡처된 시나리오">💧 스포이드</span>');
+      badges.push('<span class="status-tag status-tag-eye" title="스포이드 동작 감지로 캡처된 시나리오"><svg class="ui-icon-xs"><use href="#ico-droplet"></use></svg><span>스포이드</span></span>');
     }
 
     if (rInfo.exists || d.hasRenderedVideo) {
@@ -2084,15 +2914,15 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
         badges.push(
           `<span class="status-tag status-tag-warn" title="${escapeHtmlAttr(
             unappliedNarrationState.reason || rInfo.outdatedReason || "대본·슬라이드 수정 사항 재합성 필요"
-          )}">⚠️ MP4 재합성 필요</span>`
+          )}"><svg class="ui-icon-xs"><use href="#ico-alert"></use></svg><span>MP4 재합성 필요</span></span>`
         );
       } else {
         badges.push(
-          '<span class="status-tag status-tag-rendered" title="최신 대본·슬라이드·줌·커서가 최종 MP4에 모두 반영되어 있습니다">✨ 최신 MP4</span>'
+          '<span class="status-tag status-tag-rendered" title="최신 대본·슬라이드·줌·커서가 최종 MP4에 모두 반영되어 있습니다"><svg class="ui-icon-xs"><use href="#ico-sparkles"></use></svg><span>최신 MP4</span></span>'
         );
       }
     } else if (d.hasVideo) {
-      badges.push('<span class="status-tag status-tag-raw">📹 원본 녹화본</span>');
+      badges.push('<span class="status-tag status-tag-raw"><svg class="ui-icon-xs"><use href="#ico-video"></use></svg><span>원본 녹화본</span></span>');
     } else {
       badges.push('<span class="status-tag status-tag-empty">녹화 전</span>');
     }
@@ -2100,10 +2930,10 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
     if (hasTts) {
       if (unappliedNarrationState.dirty || hasUnsynthesized) {
         badges.push(
-          `<span class="status-tag status-tag-warn" title="수정된 대본 또는 미합성 음성이 있습니다">🎙️ 대본 수정됨(${cues.length})</span>`
+          `<span class="status-tag status-tag-warn" title="수정된 대본 또는 미합성 음성이 있습니다"><svg class="ui-icon-xs"><use href="#ico-mic"></use></svg><span>대본 수정됨(${cues.length})</span></span>`
         );
       } else {
-        badges.push(`<span class="status-tag status-tag-tts" title="AI 나레이션 대본 및 TTS 음성 (${cues.length}구간)">🎙️ 대본 ${cues.length}구간</span>`);
+        badges.push(`<span class="status-tag status-tag-tts" title="AI 나레이션 대본 및 TTS 음성 (${cues.length}구간)"><svg class="ui-icon-xs"><use href="#ico-mic"></use></svg><span>대본 ${cues.length}구간</span></span>`);
       }
     }
 
@@ -2213,11 +3043,45 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
   }
 }
 
+async function releaseVideoFileLock() {
+  if (!videoPlayer) return;
+  try {
+    if (!videoPlayer.paused) {
+      videoPlayer.pause();
+    }
+    const prevSrc = videoPlayer.getAttribute("src") || "";
+    if (prevSrc) {
+      videoPlayer.dataset.prevVideoSrc = prevSrc;
+      videoPlayer.removeAttribute("src");
+      videoPlayer.load();
+      videoPlayer.dataset.fileLockReleased = "1";
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  } catch {}
+}
+
+function restoreVideoFileLockIfReleased() {
+  if (!videoPlayer || videoPlayer.dataset.fileLockReleased !== "1") return;
+  const prevSrc = videoPlayer.dataset.prevVideoSrc || "";
+  delete videoPlayer.dataset.fileLockReleased;
+  delete videoPlayer.dataset.prevVideoSrc;
+  if (prevSrc) {
+    videoPlayer.src = prevSrc;
+    videoPlayer.load();
+  }
+}
+window.releaseVideoFileLock = releaseVideoFileLock;
+window.restoreVideoFileLockIfReleased = restoreVideoFileLockIfReleased;
+
 function setVideoMode(mode, details = null, renderInfo = null) {
   if (!selectedScenario) return;
   const slug = selectedScenario;
   const d = details || scenarioDetailsCache[slug] || {};
   const rInfo = renderInfo || unappliedNarrationState.renderInfo || null;
+  if (videoPlayer) {
+    delete videoPlayer.dataset.fileLockReleased;
+    delete videoPlayer.dataset.prevVideoSrc;
+  }
 
   currentVideoMode = mode;
 
@@ -2269,6 +3133,8 @@ const realtimeHoldState = {
   holdDurationMs: 0,
   videoEndFrame: 0,
   startWallMs: 0,
+  lastHoldWallMs: 0,
+  elapsedHoldMs: 0,
   rafId: null,
   lastPlayedCueId: null,
 };
@@ -2276,6 +3142,24 @@ let quickSaveTimer = null;
 let autoTtsSynthTimer = null;
 let autoTtsInFlight = false;
 let autoTtsQueued = false;
+let openCueToolsIdx = null;
+
+function syncCueTextareaHeight(el) {
+  if (!el || el.tagName !== "TEXTAREA") return;
+  el.style.height = "auto";
+  if (el.scrollHeight > 0) {
+    el.style.height = `${Math.min(180, Math.max(30, el.scrollHeight + 2))}px`;
+  } else {
+    const lines = Math.min(5, Math.max(1, Math.ceil((el.value || "").length / 34)));
+    el.style.height = `${lines * 20 + 10}px`;
+  }
+}
+
+function syncAllCueTextareaHeights() {
+  const container = document.getElementById("narration-cues-container");
+  if (!container) return;
+  container.querySelectorAll(".cue-text-input").forEach((el) => syncCueTextareaHeight(el));
+}
 
 function stopRealtimeHoldAndAudio(preserveCompletedProgress = false) {
   realtimeHoldState.active = false;
@@ -2325,13 +3209,13 @@ function syncCompletedHoldRegionsForSeek(rawTimeSec, compTimeMs = null) {
     regions.forEach((r, idx) => {
       const vSpan = Math.max(0, (r.videoEndFrame || 0) - (r.videoStartFrame || 0));
       const cSpan = Math.max(0, (r.compEndFrame || 0) - (r.compStartFrame || 0));
-      if (r.speed < 0.25 && cSpan - vSpan >= 4) {
+      if (r.speed < 0.95 && cSpan - vSpan >= 4) {
         if (compTimeMs !== null) {
-          if (compFrame > 15 && r.compStartFrame <= compFrame + 2) {
+          if (compFrame > 15 && r.compStartFrame < compFrame - 2) {
             realtimeHoldState.completedRegions.add(idx);
           }
         } else {
-          if (rawFrame > 15 && r.videoStartFrame <= rawFrame + 2) {
+          if (rawFrame > 15 && r.videoStartFrame < rawFrame - 2) {
             realtimeHoldState.completedRegions.add(idx);
           }
         }
@@ -2674,7 +3558,7 @@ function saveNarrationTimingQuick() {
       const res = await fetch(`/api/narration/${selectedScenario}/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ narration, synthesize: false }),
+        body: JSON.stringify({ narration, synthesize: false, skipFastSync: true, silentProgress: true }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -2706,14 +3590,12 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
   const statusBadge = document.getElementById("narration-status-badge");
   const container = document.getElementById("narration-cues-container");
   const allRows = container ? container.querySelectorAll(".narration-cue-row") : [];
+  // Keep script layer 100% stable: mark row subtly without expanding badge width or opening progress bar
   if (targetRowIdx !== null && allRows[targetRowIdx]) {
-    const bWrap = allRows[targetRowIdx].querySelector(".cue-sync-badge-wrap");
-    if (bWrap) {
-      bWrap.innerHTML = `<span class="cue-sync-badge badge-auto-hold">🔄 음성·영상길이 자동 맞춤 중...</span>`;
-    }
+    allRows[targetRowIdx].classList.add("cue-syncing");
   }
   if (statusBadge) {
-    statusBadge.textContent = "🔄 수정 대본 TTS 측정 & 영상 길이 자동 맞춤 중...";
+    statusBadge.textContent = "🔄 자동맞춤 중...";
   }
 
   try {
@@ -2721,14 +3603,18 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
     const res = await fetch(`/api/narration/${slug}/save`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ narration, synthesize: true }),
+      body: JSON.stringify({ narration, synthesize: true, silentProgress: true }),
     });
     if (res.ok) {
       const data = await res.json();
       const details = scenarioDetailsCache[slug];
       if (details && data.narration) {
+        markLocalScenarioMutation(slug);
         const prevBakedSig = details.narration?._bakedSlideSig;
+        const prevBakedMs = Number(details.narration?.bakedIntroDurationMs || 0);
         details.narration = data.narration;
+        const nextBakedMs = Number(data.narration?.bakedIntroDurationMs || 0);
+        const bakedDurationChanged = prevBakedMs !== nextBakedMs;
         if (data.moments) {
           details.moments = data.moments;
         }
@@ -2738,6 +3624,14 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
           details.editPlan.narration = data.narration;
         }
         syncScenarioTimelineInMemory(details);
+        if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
+          loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+        }
+
+        const activeEl = document.activeElement;
+        const isTypingInCue =
+          activeEl && container && container.contains(activeEl) && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA");
+
         const isMerged = Array.isArray(data.narration?.mergedFromSlugs) && data.narration.mergedFromSlugs.length > 0;
         if (prevBakedSig && data.narration._bakedSlideSig && prevBakedSig !== data.narration._bakedSlideSig && currentVideoMode === "raw") {
           const prevSec = videoPlayer && Number.isFinite(videoPlayer.currentTime) ? videoPlayer.currentTime : 0;
@@ -2751,7 +3645,7 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
               { once: true }
             );
           }
-        } else if (data.renderedVideoUpdated && (currentVideoMode === "rendered" || isMerged)) {
+        } else if (!isTypingInCue && data.renderedVideoUpdated && (currentVideoMode === "rendered" || isMerged)) {
           const prevSec = videoPlayer && Number.isFinite(videoPlayer.currentTime) ? videoPlayer.currentTime : 0;
           setVideoMode(currentVideoMode, details);
           if (videoPlayer && prevSec > 0.5) {
@@ -2765,19 +3659,57 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
           }
         }
 
-        // If user is currently typing in an input inside narration studio, update badges/times in-place without losing focus
-        const activeEl = document.activeElement;
-        const isTypingInCue =
-          activeEl && container && container.contains(activeEl) && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA");
+        const rowsNow = container ? container.querySelectorAll(".narration-cue-row") : [];
+        const canUpdateInPlace = container && rowsNow.length === (details.narration.cues || []).length;
 
-        if (isTypingInCue) {
-          const rowsNow = container.querySelectorAll(".narration-cue-row");
+        if (canUpdateInPlace) {
+          const prevScrollTop = container.scrollTop;
           details.narration.cues.forEach((sc, sIdx) => {
             const rEl = rowsNow[sIdx];
             if (!rEl) return;
+            rEl.classList.remove("cue-syncing");
             const currentInputVal = (rEl.querySelector(".cue-text-input")?.value || "").trim();
+            const nextRawStartMs = Math.max(0, Math.round(Number(sc.videoStartMs ?? sc.startMs ?? 0)));
+            const nextAnchorSec = (nextRawStartMs / 1000).toFixed(2);
+            const startInput = rEl.querySelector(".cue-start-input");
+            if (startInput && (document.activeElement !== startInput || (bakedDurationChanged && sIdx > 0))) {
+              startInput.value = nextAnchorSec;
+            }
+            rEl.dataset.origIdx = String(sIdx);
+            rEl.dataset.cueId = String(sc.id || sIdx + 1);
+            rEl.dataset.syncedVideoStartMs = String(nextRawStartMs);
+            rEl.dataset.syncedStartDisplay = nextAnchorSec;
+            rEl.dataset.extraHoldMs = String(sc.extraHoldMs || 0);
+            rEl.dataset.holdAtStart = sc.holdAtStart ? "true" : "false";
             rEl.dataset.compStartMs = String(sc.startMs || 0);
             rEl.dataset.compEndMs = String(sc.endMs || 0);
+            const nextAudioFileName = sc.audioFile ? String(sc.audioFile).split("/").pop() : "";
+            rEl.dataset.audioFile = nextAudioFileName;
+            const actionsWrap = rEl.querySelector(".cue-row-primary-actions");
+            if (actionsWrap) {
+              let playBtn = actionsWrap.querySelector(".btn-play-cue");
+              if (nextAudioFileName && !playBtn) {
+                playBtn = document.createElement("button");
+                playBtn.type = "button";
+                playBtn.className = "btn-cue-ghost btn-play-cue";
+                playBtn.title = "합성된 음성 미리듣기";
+                playBtn.innerHTML = `<svg class="ui-icon-xs"><use href="#ico-play"></use></svg>`;
+                playBtn.addEventListener("click", () => {
+                  const af = rEl.dataset.audioFile;
+                  if (!af) return;
+                  if (activePreviewAudio) {
+                    activePreviewAudio.pause();
+                    activePreviewAudio = null;
+                  }
+                  const url = `/api/narration/audio/${selectedScenario}/${af}?t=${Date.now()}`;
+                  activePreviewAudio = new Audio(url);
+                  activePreviewAudio.play().catch((err) => console.warn("오디오 재생 실패:", err));
+                });
+                actionsWrap.insertBefore(playBtn, actionsWrap.firstChild);
+              } else if (!nextAudioFileName && playBtn) {
+                playBtn.remove();
+              }
+            }
             if (currentInputVal === sc.text) {
               rEl.dataset.lastSyncedText = sc.text;
             }
@@ -2785,11 +3717,12 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
             if (jEl) {
               const cs = ((sc.startMs || 0) / 1000).toFixed(1);
               const ce = ((sc.endMs || 0) / 1000).toFixed(1);
-              jEl.textContent = `➔ ${cs}~${ce}s`;
+              jEl.textContent = `${cs}~${ce}s`;
             }
             const bWrap = rEl.querySelector(".cue-sync-badge-wrap");
             if (bWrap) bWrap.innerHTML = buildCueSyncBadgeHtml(sc);
           });
+          container.scrollTop = prevScrollTop;
           const styleLabels = {
             manual: "📘 정석 매뉴얼",
             friendly: "😊 친절 가이드",
@@ -2802,8 +3735,9 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
             0
           );
           if (statusBadge) {
-            const holdText = totalHoldMs >= 200 ? ` · ⏱️싱크연장 +${(totalHoldMs / 1000).toFixed(1)}s` : "";
-            statusBadge.textContent = `✅ 자동맞춤 완료 · ${details.narration.cues.length}구간 · ${styleBadgeText}${holdText}`;
+            const holdText = totalHoldMs >= 200 ? ` · +${(totalHoldMs / 1000).toFixed(1)}s` : "";
+            statusBadge.textContent = `✅ ${details.narration.cues.length}구간${holdText}`;
+            statusBadge.title = `✅ 자동맞춤 완료 · ${details.narration.cues.length}구간 · ${styleBadgeText}${totalHoldMs >= 200 ? ` · ⏱️싱크연장 +${(totalHoldMs / 1000).toFixed(1)}s` : ""}`;
           }
         } else {
           renderNarrationStudio(details);
@@ -2813,10 +3747,18 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
         renderMomentsStepList(details);
         updateJsonViewer("narration");
       }
+    } else if (statusBadge) {
+      statusBadge.textContent = "⚠️ 자동맞춤 실패";
+      statusBadge.title = `음성 합성 요청 실패 (HTTP ${res.status})`;
     }
   } catch (err) {
     console.warn("Auto TTS synthesize failed:", err);
+    if (statusBadge) {
+      statusBadge.textContent = "⚠️ 자동맞춤 오류";
+      statusBadge.title = err?.message || "음성 합성 중 오류가 발생했습니다.";
+    }
   } finally {
+    container?.querySelectorAll(".narration-cue-row.cue-syncing").forEach((r) => r.classList.remove("cue-syncing"));
     autoTtsInFlight = false;
     if (autoTtsQueued) {
       autoTtsQueued = false;
@@ -2825,7 +3767,7 @@ async function runAutoSynthesizeAndFitNow(targetRowIdx = null) {
   }
 }
 
-function scheduleAutoSynthesizeAndFit(targetRowIdx = null, delayMs = 850) {
+function scheduleAutoSynthesizeAndFit(targetRowIdx = null, delayMs = 1500) {
   if (autoTtsSynthTimer) clearTimeout(autoTtsSynthTimer);
   autoTtsSynthTimer = setTimeout(() => {
     runAutoSynthesizeAndFitNow(targetRowIdx);
@@ -2838,16 +3780,37 @@ let timelineDragCutState = null;
 let isCutEditorOpen = false;
 let cutQueueRanges = [];
 
-function toggleCutEditorBar(forceOpen = null) {
-  const barEl = document.getElementById("video-cut-editor-bar");
-  const btnEl = document.getElementById("btn-toggle-cut-editor");
-  if (!barEl) return;
-  isCutEditorOpen = forceOpen !== null ? Boolean(forceOpen) : barEl.classList.contains("hidden");
-  barEl.classList.toggle("hidden", !isCutEditorOpen);
-  if (btnEl) {
-    btnEl.classList.toggle("active", isCutEditorOpen);
+function switchStudioSubtab(targetId) {
+  if (!targetId) return;
+  studioSubtabBtns.forEach((b) =>
+    b.classList.toggle("active", b.getAttribute("data-subtab") === targetId)
+  );
+  studioSubtabPanes.forEach((p) => p.classList.toggle("active", p.id === targetId));
+
+  isCutEditorOpen = targetId === "subtab-cut";
+  const btnCut = document.getElementById("btn-toggle-cut-editor");
+  if (btnCut) btnCut.classList.toggle("active", isCutEditorOpen);
+
+  const btnBlur = document.getElementById("btn-toggle-blur-editor");
+  if (btnBlur) btnBlur.classList.toggle("active", targetId === "subtab-blur");
+
+  if (typeof window.onStudioSubtabChanged === "function") {
+    window.onStudioSubtabChanged(targetId);
   }
 }
+window.switchStudioSubtab = switchStudioSubtab;
+
+function toggleCutEditorBar(forceOpen = null) {
+  const cutPane = document.getElementById("subtab-cut");
+  const currentlyOpen = Boolean(cutPane && cutPane.classList.contains("active"));
+  const wantOpen = forceOpen !== null ? Boolean(forceOpen) : !currentlyOpen;
+  if (wantOpen) {
+    switchStudioSubtab("subtab-cut");
+  } else if (currentlyOpen) {
+    switchStudioSubtab("subtab-narration");
+  }
+}
+window.toggleCutEditorBar = toggleCutEditorBar;
 
 function updateCutSelectionUI() {
   const cutInInput = document.getElementById("cut-in-input");
@@ -2868,6 +3831,9 @@ function updateCutSelectionUI() {
     if (editStatus?.hasOriginalBackup && editStatus?.originalDurationSec) {
       btnRestoreOrig.title = `최초 녹화 원본 영상(${editStatus.originalDurationSec.toFixed(1)}s)으로 복원합니다`;
     }
+  }
+  if (typeof renderAppliedVideoEditsUI === "function") {
+    renderAppliedVideoEditsUI(editStatus);
   }
 
   if (!cutInInput || !cutOutInput || !cutSelEl) return;
@@ -2890,7 +3856,7 @@ function updateCutSelectionUI() {
   const cutDur = outSec - inSec;
   if (cutDurationBadge) {
     cutDurationBadge.classList.remove("hidden");
-    cutDurationBadge.textContent = `✂️ -${cutDur.toFixed(1)}s 삭제 영역`;
+    cutDurationBadge.textContent = `✂️ -${cutDur.toFixed(2)}s 삭제 영역`;
   }
 
   const editPlan = details?.editPlan;
@@ -2923,17 +3889,17 @@ function updateCutSelectionUI() {
 function getNormalizedCutQueueRanges(extraRanges = []) {
   const combined = [...cutQueueRanges, ...extraRanges]
     .map((r) => ({
-      startSec: Number(Number(r?.startSec || 0).toFixed(1)),
-      endSec: Number(Number(r?.endSec || 0).toFixed(1)),
+      startSec: Number(Number(r?.startSec || 0).toFixed(2)),
+      endSec: Number(Number(r?.endSec || 0).toFixed(2)),
     }))
-    .filter((r) => Number.isFinite(r.startSec) && Number.isFinite(r.endSec) && r.endSec - r.startSec >= 0.2)
+    .filter((r) => Number.isFinite(r.startSec) && Number.isFinite(r.endSec) && r.endSec - r.startSec >= 0.1)
     .sort((a, b) => a.startSec - b.startSec);
 
   const merged = [];
   for (const r of combined) {
     const last = merged[merged.length - 1];
-    if (last && r.startSec <= last.endSec + 0.08) {
-      last.endSec = Number(Math.max(last.endSec, r.endSec).toFixed(1));
+    if (last && r.startSec <= last.endSec + 0.02) {
+      last.endSec = Number(Math.max(last.endSec, r.endSec).toFixed(2));
     } else {
       merged.push({ ...r });
     }
@@ -2961,15 +3927,15 @@ function renderCutQueueUI() {
   if (rowEl && chipsEl) {
     rowEl.classList.toggle("hidden", cutQueueRanges.length === 0);
     if (summaryEl) {
-      summaryEl.textContent = `${cutQueueRanges.length}개 · -${totalCutSec.toFixed(1)}s`;
+      summaryEl.textContent = `${cutQueueRanges.length}개 · -${totalCutSec.toFixed(2)}s`;
     }
     chipsEl.innerHTML = "";
     cutQueueRanges.forEach((r, idx) => {
       const dur = Math.max(0, r.endSec - r.startSec);
       const chip = document.createElement("div");
       chip.className = "cut-queue-chip";
-      chip.title = `클릭 시 ${r.startSec.toFixed(1)}s ~ ${r.endSec.toFixed(1)}s 구간 미리보기`;
-      chip.innerHTML = `<span>#${idx + 1} ${r.startSec.toFixed(1)}~${r.endSec.toFixed(1)}s (-${dur.toFixed(1)}s)</span><button type="button" class="cut-queue-chip-remove" title="목록에서 빼기">✕</button>`;
+      chip.title = `클릭 시 ${r.startSec.toFixed(2)}s ~ ${r.endSec.toFixed(2)}s 구간 미리보기`;
+      chip.innerHTML = `<span>#${idx + 1} ${r.startSec.toFixed(2)}~${r.endSec.toFixed(2)}s (-${dur.toFixed(2)}s)</span><button type="button" class="cut-queue-chip-remove" title="목록에서 빼기">✕</button>`;
       chip.addEventListener("click", (e) => {
         if (e.target && e.target.closest(".cut-queue-chip-remove")) {
           cutQueueRanges.splice(idx, 1);
@@ -2978,8 +3944,8 @@ function renderCutQueueUI() {
         }
         const cutInInput = document.getElementById("cut-in-input");
         const cutOutInput = document.getElementById("cut-out-input");
-        if (cutInInput) cutInInput.value = r.startSec.toFixed(1);
-        if (cutOutInput) cutOutInput.value = r.endSec.toFixed(1);
+        if (cutInInput) cutInInput.value = r.startSec.toFixed(2);
+        if (cutOutInput) cutOutInput.value = r.endSec.toFixed(2);
         updateCutSelectionUI();
         handlePreviewCutRange();
       });
@@ -3003,12 +3969,12 @@ function renderCutQueueUI() {
         blk.className = "timeline-cut-queued-block";
         blk.style.left = `${leftPct}%`;
         blk.style.width = `${Math.max(0.5, rightPct - leftPct)}%`;
-        blk.title = `삭제 대기 #${idx + 1}: ${r.startSec.toFixed(1)}s ~ ${r.endSec.toFixed(1)}s (-${(r.endSec - r.startSec).toFixed(1)}s)`;
+        blk.title = `삭제 대기 #${idx + 1}: ${r.startSec.toFixed(2)}s ~ ${r.endSec.toFixed(2)}s (-${(r.endSec - r.startSec).toFixed(2)}s)`;
         blk.addEventListener("click", () => {
           const cutInInput = document.getElementById("cut-in-input");
           const cutOutInput = document.getElementById("cut-out-input");
-          if (cutInInput) cutInInput.value = r.startSec.toFixed(1);
-          if (cutOutInput) cutOutInput.value = r.endSec.toFixed(1);
+          if (cutInInput) cutInInput.value = r.startSec.toFixed(2);
+          if (cutOutInput) cutOutInput.value = r.endSec.toFixed(2);
           updateCutSelectionUI();
         });
         layerEl.appendChild(blk);
@@ -3017,10 +3983,13 @@ function renderCutQueueUI() {
   }
 
   if (btnApply && !btnApply.disabled) {
-    btnApply.textContent =
+    const labelSpan = btnApply.querySelector("span");
+    const nextText =
       cutQueueRanges.length > 0
-        ? `✂️ ${cutQueueRanges.length}개 구간 일괄 잘라내기 (-${totalCutSec.toFixed(1)}s)`
-        : "✂️ 선택 구간 잘라내기";
+        ? `${cutQueueRanges.length}개 구간 일괄 잘라내기 (-${totalCutSec.toFixed(2)}s)`
+        : "선택 구간 잘라내기";
+    if (labelSpan) labelSpan.textContent = nextText;
+    else btnApply.textContent = nextText;
   }
 }
 
@@ -3063,10 +4032,16 @@ function getCurrentRawVideoTimeSec() {
   const curSec = videoPlayer.currentTime || 0;
   if (currentVideoMode === "rendered") {
     const details = scenarioDetailsCache[selectedScenario];
-    const rawMs = compTimeMsToVideoTimeMs(curSec * 1000, details?.editPlan);
-    return Number((rawMs / 1000).toFixed(1));
+    const nar = details?.narration || details?.editPlan?.narration;
+    const isMerged =
+      (Array.isArray(nar?.mergedFromSlugs) && nar.mergedFromSlugs.length > 0) ||
+      (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
+    if (!isMerged) {
+      const rawMs = compTimeMsToVideoTimeMs(curSec * 1000, details?.editPlan);
+      return Number((rawMs / 1000).toFixed(2));
+    }
   }
-  return Number(curSec.toFixed(1));
+  return Number(curSec.toFixed(2));
 }
 
 function updateExtendMarkerUI() {
@@ -3088,7 +4063,7 @@ function updateExtendMarkerUI() {
 
   if (badgeEl) {
     badgeEl.classList.remove("hidden");
-    badgeEl.textContent = `⏸ ${atSec.toFixed(1)}s에 +${extendSec.toFixed(1)}s 연장`;
+    badgeEl.textContent = `⏸ ${atSec.toFixed(2)}s에 +${extendSec.toFixed(1)}s 연장`;
   }
 
   const details = scenarioDetailsCache[selectedScenario];
@@ -3117,7 +4092,7 @@ function handleSetExtendAtFromPlayhead() {
   const atInput = document.getElementById("extend-at-input");
   if (!atInput) return;
   const curRawSec = getCurrentRawVideoTimeSec();
-  atInput.value = curRawSec.toFixed(1);
+  atInput.value = curRawSec.toFixed(2);
   updateExtendMarkerUI();
 }
 
@@ -3128,6 +4103,7 @@ function handleClearExtend() {
 }
 
 function applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, resumeRawSec) {
+  markLocalScenarioMutation(slug);
   const details = scenarioDetailsCache[slug];
   if (details) {
     if (data.moments) details.moments = data.moments;
@@ -3138,6 +4114,12 @@ function applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, resu
       details.hasRenderedVideo = data.renderedVideoUpdated;
     }
     syncScenarioTimelineInMemory(details);
+    if (typeof loadBlurRegionsForScenario === "function") {
+      loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+    }
+  }
+  if (typeof updateCutSelectionUI === "function") {
+    updateCutSelectionUI();
   }
 
   const zoomWarnEl = document.getElementById("video-edit-zoom-warn-badge");
@@ -3146,6 +4128,11 @@ function applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, resu
   }
 
   const keepRenderedMode = Boolean(wasRenderedMode && data.renderedVideoUpdated && details?.hasRenderedVideo);
+  if (data.renderedVideoUpdated === false) {
+    unappliedNarrationState.renderInfo = { exists: false };
+    if (btnDownloadVideo) btnDownloadVideo.classList.add("hidden");
+    updateRenderUI();
+  }
   setVideoMode(keepRenderedMode ? "rendered" : "raw", details);
 
   if (videoPlayer && Number.isFinite(resumeRawSec)) {
@@ -3166,6 +4153,238 @@ function applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, resu
   return details;
 }
 
+const insertSourceInfoCache = {};
+
+function getInsertAvailableDurSec(info, useBodyOnly) {
+  if (!info || !info.hasVideo) return 0;
+  return useBodyOnly ? Number(info.bodyDurationSec || info.fullDurationSec || 0) : Number(info.fullDurationSec || 0);
+}
+
+function updateInsertPreviewUI() {
+  const srcSelect = document.getElementById("insert-source-select");
+  const startInput = document.getElementById("insert-src-start-input");
+  const endInput = document.getElementById("insert-src-end-input");
+  const useBodyToggle = document.getElementById("insert-use-body-only-toggle");
+  const metaEl = document.getElementById("insert-source-meta");
+  const badgeEl = document.getElementById("insert-preview-badge");
+
+  const sourceSlug = srcSelect?.value || "";
+  if (!sourceSlug) {
+    if (metaEl) {
+      metaEl.classList.add("hidden");
+      metaEl.textContent = "";
+    }
+    if (badgeEl) badgeEl.classList.add("hidden");
+    return;
+  }
+
+  const info = insertSourceInfoCache[sourceSlug];
+  const useBodyOnly = Boolean(useBodyToggle?.checked ?? true);
+  const availDur = getInsertAvailableDurSec(info, useBodyOnly);
+
+  if (info && metaEl) {
+    metaEl.classList.remove("hidden");
+    const introNote = useBodyOnly && info.bakedIntroSec > 0.3 ? ` (오프닝 ${info.bakedIntroSec.toFixed(1)}s 제외)` : "";
+    metaEl.textContent = `사용 가능: ${availDur.toFixed(2)}s${introNote} · 대본 ${info.nonIntroCueCount || 0}개 · 블러 ${info.blurCount || 0}개`;
+    if (startInput) startInput.max = availDur.toFixed(2);
+    if (endInput) {
+      endInput.max = availDur.toFixed(2);
+      endInput.placeholder = `소스 끝(비우면 ${availDur.toFixed(2)}s)`;
+    }
+  }
+
+  const rawS = parseFloat(startInput?.value || "");
+  const rawE = parseFloat(endInput?.value || "");
+  const s = Number.isFinite(rawS) && rawS >= 0 ? rawS : 0;
+  const e = Number.isFinite(rawE) && rawE > 0 ? rawE : availDur;
+  const clipDur = Math.max(0, e - s);
+
+  if (badgeEl) {
+    if (clipDur >= 0.2) {
+      badgeEl.classList.remove("hidden");
+      badgeEl.textContent = `+${clipDur.toFixed(2)}s 삽입`;
+    } else {
+      badgeEl.classList.add("hidden");
+    }
+  }
+}
+
+async function handleInsertSourceChange() {
+  const srcSelect = document.getElementById("insert-source-select");
+  const startInput = document.getElementById("insert-src-start-input");
+  const endInput = document.getElementById("insert-src-end-input");
+  if (startInput) startInput.value = "";
+  if (endInput) endInput.value = "";
+
+  const sourceSlug = srcSelect?.value || "";
+  if (!sourceSlug) {
+    updateInsertPreviewUI();
+    return;
+  }
+
+  try {
+    const res = await fetch(`/api/video-edit/${encodeURIComponent(sourceSlug)}/source-info?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.info) {
+        insertSourceInfoCache[sourceSlug] = data.info;
+      }
+    }
+  } catch {}
+  updateInsertPreviewUI();
+}
+
+function populateInsertSourceSelect() {
+  const srcSelect = document.getElementById("insert-source-select");
+  if (!srcSelect) return;
+  const prevVal = srcSelect.value || "";
+  const candidates = (allScenariosList || []).filter((s) => s.hasVideo && s.slug !== selectedScenario);
+  const optionsHtml = [
+    `<option value="">다른 녹화 시나리오 선택 (${candidates.length}개)...</option>`,
+    ...candidates.map((s) => {
+      const durLabel = s.durationSec ? ` (${Number(s.durationSec).toFixed(1)}s)` : "";
+      return `<option value="${escapeHtmlAttr(s.slug)}">${escapeHtmlAttr(s.slug + durLabel)}</option>`;
+    }),
+  ];
+  srcSelect.innerHTML = optionsHtml.join("");
+  if (prevVal && candidates.some((c) => c.slug === prevVal)) {
+    srcSelect.value = prevVal;
+  } else {
+    srcSelect.value = "";
+  }
+  updateInsertPreviewUI();
+}
+
+function handleSetInsertAtFromPlayhead() {
+  const atInput = document.getElementById("insert-at-input");
+  if (!atInput) return;
+  const curRawSec = getCurrentRawVideoTimeSec();
+  atInput.value = curRawSec.toFixed(2);
+}
+
+function handleClearInsert() {
+  const atInput = document.getElementById("insert-at-input");
+  const srcSelect = document.getElementById("insert-source-select");
+  const startInput = document.getElementById("insert-src-start-input");
+  const endInput = document.getElementById("insert-src-end-input");
+  if (atInput) atInput.value = "";
+  if (srcSelect) srcSelect.value = "";
+  if (startInput) {
+    startInput.value = "";
+    startInput.placeholder = "소스 시작(초, 비우면 처음)";
+  }
+  if (endInput) {
+    endInput.value = "";
+    endInput.placeholder = "소스 끝(초, 비우면 끝)";
+  }
+  updateInsertPreviewUI();
+}
+
+async function handleApplyVideoInsert() {
+  if (!selectedScenario) return;
+  const atInput = document.getElementById("insert-at-input");
+  const srcSelect = document.getElementById("insert-source-select");
+  const startInput = document.getElementById("insert-src-start-input");
+  const endInput = document.getElementById("insert-src-end-input");
+  const useBodyToggle = document.getElementById("insert-use-body-only-toggle");
+  const narToggle = document.getElementById("insert-include-narration-toggle");
+  const blurToggle = document.getElementById("insert-include-blurs-toggle");
+  const btnInsert = document.getElementById("btn-apply-video-insert");
+
+  const sourceSlug = (srcSelect?.value || "").trim();
+  if (!sourceSlug) {
+    alert("끼워넣을 다른 녹화 시나리오를 먼저 선택해주세요.");
+    return;
+  }
+
+  let atSec = parseFloat(atInput?.value || "");
+  if (!Number.isFinite(atSec) || atSec < 0) {
+    atSec = getCurrentRawVideoTimeSec();
+    if (atInput) atInput.value = atSec.toFixed(2);
+  }
+
+  const slug = selectedScenario;
+  const curDetails = scenarioDetailsCache[slug];
+  const bakedIntroMs = curDetails?.narration?.introBakedIntoVideo
+    ? Number(curDetails?.narration?.bakedIntroDurationMs || 0)
+    : 0;
+  if (bakedIntroMs > 500 && atSec < bakedIntroMs / 1000 - 0.15) {
+    const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+    alert(`오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s) 안에는 다른 녹화를 끼워넣을 수 없습니다.\n(${introEndStr}s 이후 본문 지점을 지정해주세요)`);
+    return;
+  }
+
+  const useBodyOnly = Boolean(useBodyToggle?.checked ?? true);
+  const includeNarration = Boolean(narToggle?.checked ?? true);
+  const includeBlurs = Boolean(blurToggle?.checked ?? true);
+  const rawSrcStart = String(startInput?.value || "").trim();
+  const rawSrcEnd = String(endInput?.value || "").trim();
+  const srcStartSec = rawSrcStart !== "" ? parseFloat(rawSrcStart) : undefined;
+  const srcEndSec = rawSrcEnd !== "" ? parseFloat(rawSrcEnd) : undefined;
+  if (
+    srcStartSec !== undefined &&
+    srcEndSec !== undefined &&
+    (!Number.isFinite(srcStartSec) || !Number.isFinite(srcEndSec) || srcEndSec - srcStartSec < 0.2)
+  ) {
+    alert("삽입할 소스 구간은 최소 0.2초 이상이어야 합니다.");
+    return;
+  }
+
+  const wasRenderedMode = currentVideoMode === "rendered";
+  const origBtnHtml = btnInsert ? btnInsert.innerHTML : "";
+  if (btnInsert) {
+    btnInsert.disabled = true;
+    btnInsert.textContent = "⏳ 녹화 끼워넣는 중...";
+  }
+  startStudioInlineProgress("video-insert", `1/4 '${sourceSlug}' 클립 삽입 준비 중...`);
+  stopRealtimeHoldAndAudio();
+  await releaseVideoFileLock();
+
+  let insertSucceeded = false;
+  try {
+    const res = await fetch(`/api/video-edit/${slug}/insert`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        atSec,
+        sourceSlug,
+        srcStartSec,
+        srcEndSec,
+        useBodyOnly,
+        includeNarration,
+        includeBlurs,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "녹화 구간 끼워넣기 실패");
+
+    handleClearInsert();
+    const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, Math.max(0, atSec - 0.3));
+    insertSucceeded = true;
+    updateCutSelectionUI();
+    renderTimelineVisual(details);
+    renderMomentsStepList(details);
+    renderNarrationStudio(details);
+    updateJsonViewer("edit");
+    fetchScenarios();
+    if (data.renderInvalidateReason) {
+      alert(`'${sourceSlug}' 녹화 구간이 끼워넣어졌습니다.\n\n⚠️ ${data.renderInvalidateReason}`);
+    }
+  } catch (err) {
+    restoreVideoFileLockIfReleased();
+    alert(`녹화 구간 끼워넣기 실패: ${err.message}`);
+  } finally {
+    restoreVideoFileLockIfReleased();
+    stopStudioInlineProgress("video-insert", insertSucceeded);
+    if (btnInsert) {
+      btnInsert.disabled = false;
+      btnInsert.innerHTML = origBtnHtml;
+    }
+  }
+}
+
 async function handleApplyVideoExtend() {
   if (!selectedScenario) return;
   const atInput = document.getElementById("extend-at-input");
@@ -3175,7 +4394,7 @@ async function handleApplyVideoExtend() {
   let atSec = parseFloat(atInput?.value || "");
   if (!Number.isFinite(atSec) || atSec < 0) {
     atSec = getCurrentRawVideoTimeSec();
-    if (atInput) atInput.value = atSec.toFixed(1);
+    if (atInput) atInput.value = atSec.toFixed(2);
   }
   const extendSec = parseFloat(durInput?.value || "");
   if (!Number.isFinite(extendSec) || extendSec < 0.2 || extendSec > 30) {
@@ -3184,23 +4403,25 @@ async function handleApplyVideoExtend() {
   }
 
   const slug = selectedScenario;
+  const curDetails = scenarioDetailsCache[slug];
+  const bakedIntroMs = curDetails?.narration?.introBakedIntoVideo
+    ? Number(curDetails?.narration?.bakedIntroDurationMs || 0)
+    : 0;
+  if (bakedIntroMs > 500 && atSec < bakedIntroMs / 1000 - 0.15) {
+    const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+    alert(`오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s) 안에는 정지 프레임을 삽입할 수 없습니다.\n(${introEndStr}s 이후 본문 지점을 지정해주세요)`);
+    return;
+  }
   const wasRenderedMode = currentVideoMode === "rendered";
   const fastSyncRendered = Boolean(document.getElementById("video-edit-fast-sync-toggle")?.checked ?? true);
+  const origBtnHtml = btnExtend ? btnExtend.innerHTML : "";
   if (btnExtend) {
     btnExtend.disabled = true;
     btnExtend.textContent = "⏳ 구간 늘리는 중...";
   }
   startStudioInlineProgress("video-extend", `1/4 정지 프레임 +${extendSec.toFixed(1)}s 준비 중...`);
   stopRealtimeHoldAndAudio();
-  let prevVideoSrc = "";
-  if (videoPlayer) {
-    if (!videoPlayer.paused) {
-      videoPlayer.pause();
-    }
-    prevVideoSrc = videoPlayer.getAttribute("src") || "";
-    videoPlayer.removeAttribute("src");
-    videoPlayer.load();
-  }
+  await releaseVideoFileLock();
 
   let extendSucceeded = false;
   try {
@@ -3212,7 +4433,9 @@ async function handleApplyVideoExtend() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "구간 늘리기 실패");
 
+    handleClearCutRange(true);
     handleClearExtend();
+    handleClearInsert();
     const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, Math.max(0, atSec - 0.2));
     extendSucceeded = true;
     updateCutSelectionUI();
@@ -3222,16 +4445,14 @@ async function handleApplyVideoExtend() {
     updateJsonViewer("edit");
     fetchScenarios();
   } catch (err) {
-    if (videoPlayer && prevVideoSrc) {
-      videoPlayer.src = prevVideoSrc;
-      videoPlayer.load();
-    }
+    restoreVideoFileLockIfReleased();
     alert(`구간 늘리기 실패: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     stopStudioInlineProgress("video-extend", extendSucceeded);
     if (btnExtend) {
       btnExtend.disabled = false;
-      btnExtend.textContent = "⏸ 정지 구간 늘리기";
+      btnExtend.innerHTML = origBtnHtml;
     }
   }
 }
@@ -3241,12 +4462,14 @@ function handleSetCutInFromPlayhead() {
   const cutOutInput = document.getElementById("cut-out-input");
   if (!cutInInput) return;
   const curRawSec = getCurrentRawVideoTimeSec();
-  cutInInput.value = curRawSec.toFixed(1);
+  cutInInput.value = curRawSec.toFixed(2);
   const outVal = parseFloat(cutOutInput?.value || "");
   if (!Number.isFinite(outVal) || outVal <= curRawSec) {
-    const maxDur = videoPlayer?.duration || curRawSec + 3.0;
+    const ep = scenarioDetailsCache[selectedScenario]?.editPlan;
+    const rawMaxDur =
+      ep?.rawDurationFrames > 0 ? ep.rawDurationFrames / Number(ep.fps || 60) : videoPlayer?.duration || curRawSec + 3.0;
     if (cutOutInput) {
-      cutOutInput.value = Math.min(maxDur, curRawSec + 2.0).toFixed(1);
+      cutOutInput.value = Math.min(rawMaxDur, curRawSec + 2.0).toFixed(2);
     }
   }
   updateCutSelectionUI();
@@ -3257,11 +4480,11 @@ function handleSetCutOutFromPlayhead() {
   const cutOutInput = document.getElementById("cut-out-input");
   if (!cutOutInput) return;
   const curRawSec = getCurrentRawVideoTimeSec();
-  cutOutInput.value = curRawSec.toFixed(1);
+  cutOutInput.value = curRawSec.toFixed(2);
   const inVal = parseFloat(cutInInput?.value || "");
   if (!Number.isFinite(inVal) || inVal >= curRawSec) {
     if (cutInInput) {
-      cutInInput.value = Math.max(0, curRawSec - 2.0).toFixed(1);
+      cutInInput.value = Math.max(0, curRawSec - 2.0).toFixed(2);
     }
   }
   updateCutSelectionUI();
@@ -3289,25 +4512,31 @@ function handlePreviewCutRange() {
     alert("먼저 잘라낼 시작(초)과 끝(초) 지점을 지정해주세요.");
     return;
   }
+  const seekToPreviewStart = () => {
+    stopRealtimeHoldAndAudio();
+    syncCompletedHoldRegionsForSeek(inSec, null);
+    cutPreviewStopRawSec = outSec;
+    realtimeHoldState.isProgrammaticSeek = true;
+    videoPlayer.currentTime = Math.max(0, inSec);
+    realtimeHoldState.isProgrammaticResume = true;
+    videoPlayer.play().catch(() => {
+      realtimeHoldState.isProgrammaticResume = false;
+    });
+  };
   if (currentVideoMode !== "raw") {
     setVideoMode("raw");
+    videoPlayer.addEventListener("loadedmetadata", seekToPreviewStart, { once: true });
+    return;
   }
-  stopRealtimeHoldAndAudio();
-  syncCompletedHoldRegionsForSeek(inSec, null);
-  cutPreviewStopRawSec = outSec;
-  realtimeHoldState.isProgrammaticSeek = true;
-  videoPlayer.currentTime = Math.max(0, inSec);
-  realtimeHoldState.isProgrammaticResume = true;
-  videoPlayer.play().catch(() => {
-    realtimeHoldState.isProgrammaticResume = false;
-  });
+  seekToPreviewStart();
 }
 
 const studioInlineProgressTimers = {};
+const studioInlineProgressStartedAt = {};
 
 function getStudioProgressEls(jobType) {
   const prefix =
-    jobType === "video-cut" || jobType === "video-extend"
+    jobType === "video-cut" || jobType === "video-extend" || jobType === "video-insert" || jobType === "video-restore-edit"
       ? "video-cut-progress"
       : jobType === "video-merge"
       ? "video-merge-progress"
@@ -3321,16 +4550,24 @@ function getStudioProgressEls(jobType) {
   };
 }
 
+function formatInlineProgressPct(jobType, clampedPct) {
+  const started = studioInlineProgressStartedAt[jobType];
+  if (!started) return `${clampedPct}%`;
+  const elapsedSec = Math.max(0, (Date.now() - started) / 1000).toFixed(1);
+  return `${clampedPct}% · ${elapsedSec}s`;
+}
+
 function startStudioInlineProgress(jobType, initialStage = "준비 중...") {
   if (studioInlineProgressTimers[jobType]) {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
   }
+  studioInlineProgressStartedAt[jobType] = Date.now();
   const { wrap, text, pct, fill, stopBtn } = getStudioProgressEls(jobType);
   if (!wrap) return;
   wrap.classList.remove("hidden");
   if (text) text.textContent = initialStage;
-  if (pct) pct.textContent = "5%";
+  if (pct) pct.textContent = formatInlineProgressPct(jobType, 5);
   if (fill) fill.style.width = "5%";
   if (stopBtn) {
     stopBtn.classList.remove("hidden");
@@ -3344,12 +4581,15 @@ function updateStudioInlineProgress(jobType, percent, stage, done = false) {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
   }
+  if (!studioInlineProgressStartedAt[jobType]) {
+    studioInlineProgressStartedAt[jobType] = Date.now();
+  }
   const { wrap, text, pct, fill, stopBtn } = getStudioProgressEls(jobType);
   if (!wrap) return;
   wrap.classList.remove("hidden");
   const clamped = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
   if (stage && text) text.textContent = stage;
-  if (pct) pct.textContent = `${clamped}%`;
+  if (pct) pct.textContent = formatInlineProgressPct(jobType, clamped);
   if (fill) fill.style.width = `${clamped}%`;
   if (stopBtn) {
     stopBtn.classList.toggle("hidden", Boolean(done));
@@ -3358,6 +4598,7 @@ function updateStudioInlineProgress(jobType, percent, stage, done = false) {
     studioInlineProgressTimers[jobType] = setTimeout(() => {
       wrap.classList.add("hidden");
       delete studioInlineProgressTimers[jobType];
+      delete studioInlineProgressStartedAt[jobType];
     }, 2200);
   }
 }
@@ -3375,6 +4616,7 @@ function stopStudioInlineProgress(jobType, completed = false) {
     clearTimeout(studioInlineProgressTimers[jobType]);
     delete studioInlineProgressTimers[jobType];
   }
+  delete studioInlineProgressStartedAt[jobType];
   wrap.classList.add("hidden");
 }
 
@@ -3419,15 +4661,7 @@ async function handleApplyVideoCut() {
     batchRanges.length > 1 ? `1/4 ${batchRanges.length}개 구간 일괄 잘라내기 준비 중...` : "1/4 구간 잘라내기 준비 중..."
   );
   stopRealtimeHoldAndAudio();
-  let prevVideoSrc = "";
-  if (videoPlayer) {
-    if (!videoPlayer.paused) {
-      videoPlayer.pause();
-    }
-    prevVideoSrc = videoPlayer.getAttribute("src") || "";
-    videoPlayer.removeAttribute("src");
-    videoPlayer.load();
-  }
+  await releaseVideoFileLock();
 
   let cutSucceeded = false;
   const firstStartSec = batchRanges[0].startSec;
@@ -3444,18 +4678,18 @@ async function handleApplyVideoCut() {
     const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, Math.max(0, firstStartSec - 0.3));
     cutSucceeded = true;
     handleClearCutRange(true);
+    handleClearInsert();
+    populateInsertSourceSelect();
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
     updateJsonViewer("edit");
     fetchScenarios();
   } catch (err) {
-    if (videoPlayer && prevVideoSrc) {
-      videoPlayer.src = prevVideoSrc;
-      videoPlayer.load();
-    }
+    restoreVideoFileLockIfReleased();
     alert(`구간 잘라내기 실패: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     stopStudioInlineProgress("video-cut", cutSucceeded);
     if (btnApply) {
       btnApply.disabled = false;
@@ -3469,21 +4703,13 @@ async function handleRestoreVideoCut(mode = "undo") {
   const slug = selectedScenario;
   const wasRenderedMode = currentVideoMode === "rendered";
   const btn = document.getElementById(mode === "orig" ? "btn-restore-orig-video" : "btn-undo-video-cut");
-  const origLabel = btn ? btn.textContent : "";
+  const origHtml = btn ? btn.innerHTML : "";
   if (btn) {
     btn.disabled = true;
     btn.textContent = "⏳ 복원 중...";
   }
   stopRealtimeHoldAndAudio();
-  let prevRestoreVideoSrc = "";
-  if (videoPlayer) {
-    if (!videoPlayer.paused) {
-      videoPlayer.pause();
-    }
-    prevRestoreVideoSrc = videoPlayer.getAttribute("src") || "";
-    videoPlayer.removeAttribute("src");
-    videoPlayer.load();
-  }
+  await releaseVideoFileLock();
 
   try {
     const res = await fetch(`/api/video-edit/${slug}/restore`, {
@@ -3496,25 +4722,159 @@ async function handleRestoreVideoCut(mode = "undo") {
 
     handleClearCutRange(true);
     handleClearExtend();
+    handleClearInsert();
     const details = applyVideoEditResultAndResumePlayback(slug, data, wasRenderedMode, null);
     handleClearCutRange(true);
     handleClearExtend();
+    handleClearInsert();
     renderTimelineVisual(details);
     renderMomentsStepList(details);
     renderNarrationStudio(details);
     updateJsonViewer("edit");
     fetchScenarios();
   } catch (err) {
-    if (videoPlayer && prevRestoreVideoSrc) {
-      videoPlayer.src = prevRestoreVideoSrc;
-      videoPlayer.load();
-    }
+    restoreVideoFileLockIfReleased();
     alert(`영상 복원 실패: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     if (btn) {
       btn.disabled = false;
-      btn.textContent = origLabel;
+      btn.innerHTML = origHtml;
     }
+  }
+}
+
+function renderAppliedVideoEditsUI(editStatus) {
+  const wrap = document.getElementById("cut-applied-history-wrap");
+  const listEl = document.getElementById("cut-applied-history-list");
+  const countEl = document.getElementById("cut-applied-history-count");
+  if (!wrap || !listEl) return;
+
+  const edits = Array.isArray(editStatus?.edits) ? editStatus.edits : [];
+  if (edits.length === 0 && !editStatus?.hasOriginalBackup) {
+    wrap.classList.add("hidden");
+    listEl.innerHTML = "";
+    if (countEl) countEl.textContent = "";
+    return;
+  }
+
+  wrap.classList.remove("hidden");
+  if (edits.length === 0 && editStatus?.hasOriginalBackup) {
+    if (countEl) countEl.textContent = "이전 편집본";
+    listEl.innerHTML = `<div class="cut-applied-history-legacy-note">이전에 적용된 편집본은 구간별 이력이 없어 <strong>[원본 복원]</strong>으로만 되돌릴 수 있습니다. 앞으로 자르는 구간부터는 개별 복원이 가능합니다.</div>`;
+    return;
+  }
+
+  if (countEl) countEl.textContent = `${edits.length}건`;
+  listEl.innerHTML = edits
+    .map((entry, idx) => {
+      const isCut = entry.kind === "cut";
+      const isClipCut = entry.kind === "clip-cut";
+      const isInsert = entry.kind === "insert";
+      const icon = isCut || isClipCut ? "✂️" : isInsert ? "➕" : "⏸️";
+      const effDur = Number(entry.effectiveDurationSec ?? entry.durationSec ?? 0);
+      const rawDur = Number(entry.durationSec || 0);
+      const durInfo =
+        isInsert && Math.abs(effDur - rawDur) > 0.05
+          ? `+${rawDur.toFixed(2)}s → 남은 ${effDur.toFixed(2)}s`
+          : `+${rawDur.toFixed(2)}s`;
+      const label = isCut
+        ? `컷 #${idx + 1} · 원본 ${Number(entry.origStartSec || 0).toFixed(2)}s ~ ${Number(entry.origEndSec || 0).toFixed(2)}s (-${rawDur.toFixed(2)}s)`
+        : isClipCut
+        ? `클립 컷 #${idx + 1} · ${entry.sourceSlug || "삽입구간"} [${Number(entry.clipStartSec || 0).toFixed(2)}~${Number(entry.clipEndSec || 0).toFixed(2)}s] (-${rawDur.toFixed(2)}s)`
+        : isInsert
+        ? `삽입 #${idx + 1} · ${entry.sourceSlug || "클립"} [${Number(entry.srcStartSec || 0).toFixed(2)}~${Number(entry.srcEndSec ?? rawDur).toFixed(2)}s] → 원본 ${Number(entry.origAtSec || 0).toFixed(2)}s (${durInfo})`
+        : `늘리기 #${idx + 1} · 원본 ${Number(entry.origAtSec || 0).toFixed(2)}s (${durInfo})`;
+      const spliceSec = Number(entry.currentSpliceSec || 0);
+      return `
+        <div class="cut-applied-history-item" data-edit-id="${escapeHtmlAttr(entry.id)}">
+          <div class="cut-applied-history-meta">
+            <span class="cut-applied-history-main">${icon} ${escapeHtmlAttr(label)}</span>
+            <span class="cut-applied-history-sub">현재 영상 위치: ${spliceSec.toFixed(2)}s</span>
+          </div>
+          <div class="cut-applied-history-actions">
+            <button type="button" class="btn-cut-mark btn-edit-history-jump" data-splice-sec="${spliceSec.toFixed(2)}" title="현재 영상에서 이 편집 지점으로 이동합니다">이동</button>
+            <button type="button" class="btn-cut-mark btn-edit-history-restore" data-edit-id="${escapeHtmlAttr(entry.id)}" data-splice-sec="${spliceSec.toFixed(2)}" title="다른 편집은 유지하고 이 구간만 원본으로 되돌립니다">이 구간만 복원</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".btn-edit-history-jump").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sec = parseFloat(btn.getAttribute("data-splice-sec") || "0");
+      if (videoPlayer && Number.isFinite(sec)) {
+        const doSeek = () => {
+          stopRealtimeHoldAndAudio();
+          realtimeHoldState.isProgrammaticSeek = true;
+          videoPlayer.currentTime = Math.max(0, sec);
+        };
+        if (currentVideoMode !== "raw") {
+          setVideoMode("raw");
+          videoPlayer.addEventListener("loadedmetadata", doSeek, { once: true });
+        } else {
+          doSeek();
+        }
+      }
+    });
+  });
+
+  listEl.querySelectorAll(".btn-edit-history-restore").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const editId = btn.getAttribute("data-edit-id");
+      const sec = parseFloat(btn.getAttribute("data-splice-sec") || "0");
+      if (editId) {
+        handleRestoreSpecificVideoEdit(editId, sec);
+      }
+    });
+  });
+}
+
+async function handleRestoreSpecificVideoEdit(editId, resumeHintSec = 0) {
+  if (!selectedScenario || !editId) return;
+  const slug = selectedScenario;
+  const wasRenderedMode = currentVideoMode === "rendered";
+  const fastSyncRendered = Boolean(document.getElementById("video-edit-fast-sync-toggle")?.checked ?? true);
+
+  startStudioInlineProgress("video-restore-edit", "1/4 선택 구간 복원 준비 중...");
+  stopRealtimeHoldAndAudio();
+  await releaseVideoFileLock();
+
+  let succeeded = false;
+  try {
+    const res = await fetch(`/api/video-edit/${slug}/restore-edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ editId, fastSyncRendered }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "선택 구간 복원 실패");
+
+    handleClearCutRange(true);
+    handleClearExtend();
+    handleClearInsert();
+    const details = applyVideoEditResultAndResumePlayback(
+      slug,
+      data,
+      wasRenderedMode && Boolean(data.renderedVideoUpdated),
+      Math.max(0, (Number(resumeHintSec) || 0) - 0.3)
+    );
+    succeeded = true;
+    renderTimelineVisual(details);
+    renderMomentsStepList(details);
+    renderNarrationStudio(details);
+    updateJsonViewer("edit");
+    fetchScenarios();
+    if (data.renderInvalidateReason) {
+      alert(`선택 구간이 복원되었습니다.\n\n⚠️ ${data.renderInvalidateReason}`);
+    }
+  } catch (err) {
+    restoreVideoFileLockIfReleased();
+    alert(`선택 구간 복원 실패: ${err.message}`);
+  } finally {
+    restoreVideoFileLockIfReleased();
+    stopStudioInlineProgress("video-restore-edit", succeeded);
   }
 }
 
@@ -3718,7 +5078,7 @@ function renderTimelineVisual(details) {
     block.title = `[줌 ${seg.zoom}x] ${seg.description || "확대 구간"} (${(compStartMs / 1000).toFixed(1)}s ~ ${(
       compEndMs / 1000
     ).toFixed(1)}s)`;
-    block.innerHTML = `<span class="segment-block-label">🔍 ${seg.zoom}x</span>`;
+    block.innerHTML = `<span class="segment-block-label">${uiIcon("search", "xs")}<span>${seg.zoom}x</span></span>`;
     zoomLaneTarget.appendChild(block);
   });
 
@@ -3726,7 +5086,7 @@ function renderTimelineVisual(details) {
   timeRegions.forEach((reg) => {
     const cSpanF = (reg.compEndFrame || 0) - (reg.compStartFrame || 0);
     if (cSpanF < 6) return;
-    if (reg.speed < 0.25 || reg.speed > 1.15) {
+    if (reg.speed < 0.95 || reg.speed > 1.15) {
       const startMs = (reg.compStartFrame / fps) * 1000;
       const endMs = (reg.compEndFrame / fps) * 1000;
       const leftPercent = Math.min(99.5, Math.max(0, (startMs / totalMs) * 100));
@@ -3738,12 +5098,48 @@ function renderTimelineVisual(details) {
       hBlock.style.width = `${Math.min(100 - leftPercent, widthPercent)}%`;
       const durSec = ((endMs - startMs) / 1000).toFixed(1);
       hBlock.title =
-        reg.speed < 0.25
+        reg.speed < 0.95
           ? `⏸️ [구간 늘리기(홀드) +${durSec}s] 대본 #${reg.cueId || ""} 싱크 맞춤 구간 (${(startMs / 1000).toFixed(1)}s ~ ${(endMs / 1000).toFixed(1)}s)`
           : `⚡ [구간 단축 ${reg.speed.toFixed(2)}x] 대본 #${reg.cueId || ""} (${(startMs / 1000).toFixed(1)}s ~ ${(endMs / 1000).toFixed(1)}s)`;
       zoomLaneTarget.appendChild(hBlock);
     }
   });
+
+  // Lane 2-C) Draw Loading Wait Spans & AI Self-Healing Spans (distinctly colored for manual cut reference)
+  const renderTimelineSpanBlocks = (spans, cssClass, labelText, kindTitle) => {
+    (spans || []).forEach((sp) => {
+      const rawS = Number(sp.startMs || 0);
+      const rawE = Number(sp.endMs || 0);
+      if (rawE <= rawS) return;
+      const compStartMs = videoTimeMsToCompTimeMs(rawS, editPlan);
+      const compEndMs = videoTimeMsToCompTimeMs(rawE, editPlan);
+      const leftPercent = Math.min(99.5, Math.max(0, (compStartMs / totalMs) * 100));
+      const widthPercent = Math.max(0.5, ((compEndMs - compStartMs) / totalMs) * 100);
+      const durSec = ((rawE - rawS) / 1000).toFixed(1);
+
+      const sBlock = document.createElement("div");
+      sBlock.className = cssClass;
+      sBlock.style.left = `${leftPercent}%`;
+      sBlock.style.width = `${Math.min(100 - leftPercent, widthPercent)}%`;
+      sBlock.title = `${kindTitle} (+${durSec}s) · ${sp.reason || "대기/복구"} (원본 ${(rawS / 1000).toFixed(1)}s ~ ${(rawE / 1000).toFixed(1)}s) — 클릭 시 해당 시점으로 이동`;
+      sBlock.innerHTML = `<span class="span-block-label">${labelText} ${durSec}s</span>`;
+      sBlock.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (videoPlayer && videoPlayer.duration) {
+          stopRealtimeHoldAndAudio();
+          const rawSec = rawS / 1000;
+          if (currentVideoMode === "raw" && !isMergedScenario) {
+            syncCompletedHoldRegionsForSeek(rawSec, compStartMs);
+          }
+          realtimeHoldState.isProgrammaticSeek = true;
+          videoPlayer.currentTime = currentVideoMode === "rendered" || isMergedScenario ? compStartMs / 1000 : rawSec;
+        }
+      });
+      zoomLaneTarget.appendChild(sBlock);
+    });
+  };
+  renderTimelineSpanBlocks(moments?.loadingSpans, "loading-span-block", "⏳", "⏳ [대기 구간]");
+  renderTimelineSpanBlocks(moments?.selfHealSpans, "selfheal-span-block", "🤖", "🤖 [AI 자가 복구]");
 
   // Lane 3) Draw Interactive Action / Click Moment Markers
   const isMergedScenario =
@@ -3755,6 +5151,9 @@ function renderTimelineVisual(details) {
     const marker = document.createElement("div");
     marker.className = "moment-marker";
     marker.dataset.momentIdx = String(i);
+    if (m.id !== undefined && m.id !== null) {
+      marker.dataset.momentId = String(m.id);
+    }
     marker.dataset.compMs = String(Math.round(compMomentMs));
     marker.style.left = `${leftPercent}%`;
     marker.title = `[#${i + 1} ${(m.type || "click").toUpperCase()}] ${m.description || ""} (싱크 ${(
@@ -3778,8 +5177,10 @@ function renderTimelineVisual(details) {
         });
       }
       if (momentsStepList) {
-        const cards = momentsStepList.querySelectorAll(".moment-step-card");
-        const targetCard = cards[i];
+        const targetCard =
+          (m.id !== undefined && m.id !== null
+            ? momentsStepList.querySelector(`.moment-step-card[data-moment-id="${m.id}"]`)
+            : null) || momentsStepList.querySelectorAll(".moment-step-card")[i];
         if (targetCard) {
           targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
         }
@@ -3827,6 +5228,7 @@ function renderTimelineVisual(details) {
     updateVideoPlaybackSync();
   }
   updateCutSelectionUI();
+  updateExtendMarkerUI();
 }
 
 function renderMomentsStepList(details) {
@@ -3852,23 +5254,33 @@ function renderMomentsStepList(details) {
       const timeSecLabel = Math.abs(compMs - (m.timestamp || 0)) >= 150 ? `${compSec}s` : `${rawSec}s`;
       const frame = Math.round(((m.timestamp || 0) / 1000) * fps);
       const activeZoomSeg = editSegments.find((s) => frame >= s.startFrame && frame <= s.endFrame && s.zoom > 1.05);
-      const zoomLabel = activeZoomSeg ? `🔍 ${activeZoomSeg.zoom}x 줌` : "";
+      const zoomBadgeHtml = activeZoomSeg
+        ? `<span class="moment-zoom-pill" title="카메라 줌 ${activeZoomSeg.zoom}x 적용"><svg class="ui-icon-xs"><use href="#ico-search"></use></svg><span>${activeZoomSeg.zoom}x 줌</span></span>`
+        : "";
       const coordsLabel = m.x && m.y ? `(${Math.round(m.x)}, ${Math.round(m.y)})` : "";
-      const typeUpper = (m.type || "click").toUpperCase();
+      const typeLower = String(m.type || "click").toLowerCase();
+      const typeUpper = typeLower.toUpperCase();
 
       const card = document.createElement("div");
       card.className = "moment-step-card";
+      if (m.id !== undefined && m.id !== null) {
+        card.dataset.momentId = String(m.id);
+      }
       card.dataset.timestampMs = m.timestamp || 0;
       card.dataset.compTimestampMs = Math.round(compMs);
+      card.dataset.hasZoom = activeZoomSeg ? "true" : "false";
+      card.dataset.searchText = `${idx + 1} ${typeLower} ${m.description || ""} ${m.selector || ""}`.toLowerCase();
       card.innerHTML = `
         <span class="moment-step-time" title="싱크 시점 ${compSec}s (원본 ${rawSec}s)">${timeSecLabel}</span>
         <div class="moment-step-info">
           <div class="moment-step-title" title="${escapeHtmlAttr(m.description || typeUpper)}">
-            <span style="color:var(--accent); font-family:var(--font-mono); font-size:0.74rem; margin-right:4px;">#${idx + 1} ${typeUpper}</span>
-            ${escapeHtmlAttr(m.description || "동작 수행")}
+            <span class="moment-step-index">#${idx + 1}</span>
+            <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>
+            <span class="moment-step-desc">${escapeHtmlAttr(m.description || "동작 수행")}</span>
           </div>
           <div class="moment-step-sub">
-            ${[zoomLabel, coordsLabel, m.selector || ""].filter(Boolean).join(" · ")}
+            ${zoomBadgeHtml}
+            <span class="moment-step-sub-text">${escapeHtmlAttr([coordsLabel, m.selector || ""].filter(Boolean).join(" · "))}</span>
           </div>
         </div>
       `;
@@ -3892,6 +5304,9 @@ function renderMomentsStepList(details) {
 
       momentsStepList.appendChild(card);
     });
+    if (typeof window.applyMomentsStepFilter === "function") {
+      window.applyMomentsStepFilter();
+    }
     return;
   }
 
@@ -3905,20 +5320,29 @@ function renderMomentsStepList(details) {
 
   momentsStepList.innerHTML = "";
   plannedActions.forEach((act, idx) => {
+    const typeLower = String(act.type || "click").toLowerCase();
+    const typeUpper = typeLower.toUpperCase();
     const card = document.createElement("div");
     card.className = "moment-step-card";
+    card.dataset.hasZoom = "false";
+    card.dataset.searchText = `${idx + 1} ${typeLower} ${act.description || ""} ${act.selector || act.sourceSelector || ""}`.toLowerCase();
     card.innerHTML = `
       <span class="moment-step-time">#${idx + 1}</span>
       <div class="moment-step-info">
-        <div class="moment-step-title" title="${escapeHtmlAttr(act.description || act.type)}">
-          <span style="color:var(--accent); font-family:var(--font-mono); font-size:0.74rem; margin-right:4px;">${(act.type || "CLICK").toUpperCase()}</span>
-          ${escapeHtmlAttr(act.description || "계획된 동작")}
+        <div class="moment-step-title" title="${escapeHtmlAttr(act.description || typeUpper)}">
+          <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>
+          <span class="moment-step-desc">${escapeHtmlAttr(act.description || "계획된 동작")}</span>
         </div>
-        <div class="moment-step-sub">${escapeHtmlAttr(act.selector || act.sourceSelector || "셀렉터 자동 탐색")}</div>
+        <div class="moment-step-sub">
+          <span class="moment-step-sub-text">${escapeHtmlAttr(act.selector || act.sourceSelector || "셀렉터 자동 탐색")}</span>
+        </div>
       </div>
     `;
     momentsStepList.appendChild(card);
   });
+  if (typeof window.applyMomentsStepFilter === "function") {
+    window.applyMomentsStepFilter();
+  }
 }
 
 function formatTimecode(sec) {
@@ -3960,12 +5384,6 @@ function updateVideoPlaybackSync() {
   let compCurMs = rawCurSec * 1000;
   let compTotalMs = rawDurSec * 1000;
 
-  const rawSecForBlur =
-    currentVideoMode === "rendered" && editPlan?.timeRegions?.length
-      ? compTimeMsToVideoTimeMs(rawCurSec * 1000, editPlan) / 1000
-      : rawCurSec;
-  updateLiveVideoBlurOverlay(rawSecForBlur, compCurMs);
-
   const badgeEl = document.getElementById("live-timewarp-badge");
   const subEl = document.getElementById("live-subtitle-overlay");
   const isMergedScenario =
@@ -3983,7 +5401,11 @@ function updateVideoPlaybackSync() {
     const regions = editPlan.timeRegions;
 
     if (realtimeHoldState.active) {
-      const elapsedSimMs = (performance.now() - realtimeHoldState.startWallMs) * userSpeed;
+      const nowWallMs = performance.now();
+      const deltaWallMs = Math.max(0, nowWallMs - (realtimeHoldState.lastHoldWallMs || realtimeHoldState.startWallMs));
+      realtimeHoldState.lastHoldWallMs = nowWallMs;
+      realtimeHoldState.elapsedHoldMs = (realtimeHoldState.elapsedHoldMs || 0) + deltaWallMs * userSpeed;
+      const elapsedSimMs = realtimeHoldState.elapsedHoldMs;
       if (elapsedSimMs >= realtimeHoldState.holdDurationMs) {
         // Hold finished! Mark region completed and resume raw video playback without seeking currentTime
         // (Seeking currentTime would fire the async 'seeking' event, interrupting activePreviewAudio & resetting hold state!)
@@ -4026,7 +5448,7 @@ function updateVideoPlaybackSync() {
         const vSpan = Math.max(0, (r.videoEndFrame || 0) - (r.videoStartFrame || 0));
         const cSpan = Math.max(0, (r.compEndFrame || 0) - (r.compStartFrame || 0));
         const extraHoldFrames = cSpan - vSpan;
-        if (r.speed < 0.25 && extraHoldFrames >= 4 && !realtimeHoldState.completedRegions.has(rIdx)) {
+        if (r.speed < 0.95 && extraHoldFrames >= 4 && !realtimeHoldState.completedRegions.has(rIdx)) {
           const triggerWindowTail = vSpan <= 10 ? Math.max(12, Math.round(0.25 * fps)) : 6;
           if (rawCurFrame >= r.videoStartFrame && rawCurFrame <= r.videoEndFrame + triggerWindowTail) {
             const snapToPinpointHold = vSpan <= 10 && (rawCurFrame > r.videoEndFrame || rawCurFrame < r.videoStartFrame + 1);
@@ -4041,13 +5463,17 @@ function updateVideoPlaybackSync() {
             realtimeHoldState.holdDurationMs = (extraHoldFrames / fps) * 1000;
             realtimeHoldState.videoEndFrame = r.videoEndFrame;
             realtimeHoldState.startWallMs = performance.now();
+            realtimeHoldState.lastHoldWallMs = realtimeHoldState.startWallMs;
+            realtimeHoldState.elapsedHoldMs = 0;
             if (snapToPinpointHold) {
               const targetPinSec = (r.videoStartFrame + vSpan * 0.5) / fps;
-              realtimeHoldState.isProgrammaticSeek = true;
-              try {
-                videoPlayer.currentTime = targetPinSec;
-              } catch {
-                realtimeHoldState.isProgrammaticSeek = false;
+              if (Math.abs(videoPlayer.currentTime - targetPinSec) >= 0.015) {
+                realtimeHoldState.isProgrammaticSeek = true;
+                try {
+                  videoPlayer.currentTime = targetPinSec;
+                } catch {
+                  realtimeHoldState.isProgrammaticSeek = false;
+                }
               }
             }
             videoPlayer.pause();
@@ -4062,7 +5488,7 @@ function updateVideoPlaybackSync() {
       if (!triggeredHold) {
         // Check if we are in a shortened (fast-forward) region
         const activeReg = regions.find(
-          (r) => rawCurFrame >= r.videoStartFrame && rawCurFrame <= r.videoEndFrame && r.speed >= 0.25
+          (r) => rawCurFrame >= r.videoStartFrame && rawCurFrame <= r.videoEndFrame && r.speed >= 0.95
         );
         if (activeReg && activeReg.speed > 1.08) {
           const targetRate = Math.min(4.0, Number((userSpeed * activeReg.speed).toFixed(2)));
@@ -4095,11 +5521,15 @@ function updateVideoPlaybackSync() {
     });
     const isPlayingOrHolding = !videoPlayer.paused || realtimeHoldState.active;
 
-    // 오프닝 슬라이드는 이미 recording.mp4 영상 자체에 직접 합성되어 있으므로
-    // 플레이어 위를 가리는 예전 HTML 오버레이(#live-intro-toc-overlay)는 항상 숨김 처리합니다.
+    // 오프닝 슬라이드가 이미 recording.mp4 영상 자체에 직접 합성되어 있으면 HTML 오버레이를 숨기되,
+    // 미합성 상태에서 [미리보기] 버튼을 누른 경우(window.__forcePreviewIntroToc)에는 표시를 허용합니다.
     const tocOverlayEl = document.getElementById("live-intro-toc-overlay");
     if (tocOverlayEl) {
-      tocOverlayEl.classList.add("hidden");
+      if (window.__forcePreviewIntroToc && !narration?.introBakedIntoVideo && compCurMs <= 3500) {
+        tocOverlayEl.classList.remove("hidden");
+      } else {
+        tocOverlayEl.classList.add("hidden");
+      }
     }
 
     if (subEl) {
@@ -4162,6 +5592,12 @@ function updateVideoPlaybackSync() {
     const tocOverlayEl = document.getElementById("live-intro-toc-overlay");
     if (tocOverlayEl) tocOverlayEl.classList.add("hidden");
   }
+
+  const rawSecForBlur =
+    currentVideoMode === "rendered" && !isMergedScenario && editPlan?.timeRegions?.length
+      ? compTimeMsToVideoTimeMs(rawCurSec * 1000, editPlan) / 1000
+      : rawCurSec;
+  updateLiveVideoBlurOverlay(rawSecForBlur, compCurMs);
 
   const displayCurSec = compCurMs / 1000;
   const displayDurSec = compTotalMs / 1000;
@@ -4700,9 +6136,9 @@ function renderSiteBrandBar(details, narration) {
   const brandToggleBtn = document.getElementById("btn-toggle-brand-drawer");
   if (brandToggleBtn) {
     brandToggleBtn.classList.toggle("active", isSiteBrandDrawerOpen);
-    brandToggleBtn.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${escapeHtmlAttr(
+    brandToggleBtn.innerHTML = `<span class="brand-dot-swatch" style="background:${escapeHtmlAttr(
       primaryColor
-    )};"></span> 🎨 브랜드(${escapeHtmlAttr(siteName)}) ${isSiteBrandDrawerOpen ? "▴" : "▾"}`;
+    )};"></span><span>브랜드 (${escapeHtmlAttr(siteName)})</span> <span class="drawer-caret">${isSiteBrandDrawerOpen ? "▴" : "▾"}</span>`;
   }
 
   const presetColors = [
@@ -4785,11 +6221,11 @@ function renderSiteBrandBar(details, narration) {
           <span>🔗 상위 도메인(${escapeHtmlAttr(baseDomain)})의 모든 시나리오·서브도메인에 공통 적용</span>
         </label>
         <div style="display:inline-flex;align-items:center;gap:6px;">
-          <button type="button" class="btn btn-sm btn-outline" id="btn-save-site-brand" style="padding:4px 10px;font-size:11.5px;font-weight:700;">
-            💾 브랜드 설정 저장
+          <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-save-site-brand">
+            ${uiIcon("save")}<span>브랜드 설정 저장</span>
           </button>
-          <button type="button" class="btn btn-sm btn-primary" id="btn-save-and-bake-site-brand" title="변경한 브랜드 색상·기관명·배지를 저장하고 오프닝 슬라이드 영상을 즉시 재합성합니다" style="padding:4px 11px;font-size:11.5px;font-weight:700;">
-            🎬 저장 후 오프닝 슬라이드 즉시 재합성
+          <button type="button" class="btn btn-sm btn-primary btn-inline-icon" id="btn-save-and-bake-site-brand" title="변경한 브랜드 색상·기관명·배지를 저장하고 오프닝 슬라이드 영상을 즉시 재합성합니다">
+            ${uiIcon("film")}<span>저장 후 슬라이드 재합성</span>
           </button>
         </div>
       </div>
@@ -4802,7 +6238,7 @@ function renderSiteBrandBar(details, narration) {
     toggleBtn.addEventListener("click", () => {
       isSiteBrandEditorExpanded = !isSiteBrandEditorExpanded;
       panelEl.classList.toggle("hidden", !isSiteBrandEditorExpanded);
-      toggleBtn.innerHTML = `🎨 사이트 브랜드(로고·색상·기관명) 설정 ${isSiteBrandEditorExpanded ? "▴" : "▾"}`;
+      toggleBtn.innerHTML = `${uiIcon("palette")}<span>사이트 브랜드(로고·색상·기관명) 설정</span> <span class="drawer-caret">${isSiteBrandEditorExpanded ? "▴" : "▾"}</span>`;
     });
   }
 
@@ -4902,6 +6338,9 @@ function renderSiteBrandBar(details, narration) {
         if (data.editPlan) curDetails.editPlan = data.editPlan;
         if (data.moments) curDetails.moments = data.moments;
         syncScenarioTimelineInMemory(curDetails);
+        if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
+          loadBlurRegionsForScenario(slug, curDetails.editPlan?.blurRegions);
+        }
       }
 
       const overlayEl = document.getElementById("live-intro-toc-overlay");
@@ -4920,11 +6359,12 @@ function renderSiteBrandBar(details, narration) {
       renderNarrationStudio(curDetails);
       renderTimelineVisual(curDetails);
       renderMomentsStepList(curDetails);
-      updateVideoProgressUI();
+      updateVideoPlaybackSync();
       updateJsonViewer("narration");
     } catch (err) {
       alert(`사이트 브랜드 저장 오류: ${err.message}`);
     } finally {
+      restoreVideoFileLockIfReleased();
       if (saveBtn) saveBtn.disabled = false;
       if (bakeBtn) {
         bakeBtn.disabled = false;
@@ -4964,7 +6404,7 @@ function renderIntroTocEditor(details, narration) {
   editorEl.classList.toggle("hidden", !isIntroTocDrawerOpen);
   if (tocDrawerBtn) {
     tocDrawerBtn.classList.toggle("active", isIntroTocDrawerOpen);
-    tocDrawerBtn.textContent = isIntroTocDrawerOpen ? "📑 오프닝 목차 ▴" : "📑 오프닝 목차 ▾";
+    tocDrawerBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span>오프닝 목차</span> <span class="drawer-caret">${isIntroTocDrawerOpen ? "▴" : "▾"}</span>`;
   }
   const toc = getEffectiveIntroToc(narration);
   narration.introToc = toc;
@@ -4976,7 +6416,7 @@ function renderIntroTocEditor(details, narration) {
     .map(
       (item, idx) => `
       <div class="intro-toc-item-row" data-toc-idx="${idx}">
-        <span style="font-size:11.5px;font-weight:800;color:#0078ff;font-family:var(--font-mono);min-width:26px;text-align:center;">${String(
+        <span style="font-size:11.5px;font-weight:800;color:var(--accent);font-family:var(--font-mono);min-width:26px;text-align:center;">${String(
         idx + 1
       ).padStart(2, "0")}</span>
         <input type="text" class="toc-item-title-input" value="${escapeHtmlAttr(
@@ -4993,17 +6433,17 @@ function renderIntroTocEditor(details, narration) {
   editorEl.innerHTML = `
     <div class="intro-toc-editor-header">
       <div class="intro-toc-editor-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>📑 사이트 맞춤형 마스터 오프닝 목차(Contents) 슬라이드 편집</span>
+        <span class="btn-inline-icon">${uiIcon("file-text")}<span>오프닝 목차(Contents) 슬라이드 편집</span></span>
         ${isBaked
-      ? `<span class="status-tag status-tag-rendered" style="font-size:10.5px;padding:2px 7px;">✅ 녹화본 앞단 영상 합성 완료 (${bakedSec}s${brandName ? ` · ${escapeHtmlAttr(brandName)}` : ""
-      })</span>`
-      : `<span class="status-tag status-tag-raw" style="font-size:10.5px;padding:2px 7px;">💡 [🎬 슬라이드 영상에 반영] 클릭 시 녹화본 앞단에 즉시 합성</span>`
+      ? `<span class="status-tag status-tag-rendered" style="font-size:10.5px;padding:2px 7px;">${uiIcon("check", "xs")}<span>합성 완료 (${bakedSec}s${brandName ? ` · ${escapeHtmlAttr(brandName)}` : ""
+      })</span></span>`
+      : `<span class="status-tag status-tag-raw" style="font-size:10.5px;padding:2px 7px;">[슬라이드 반영] 클릭 시 앞단에 합성</span>`
     }
       </div>
       <div style="display:inline-flex;align-items:center;gap:6px;">
-        <button type="button" class="btn btn-sm btn-outline" id="btn-bake-intro-toc" title="수정한 목차 슬라이드와 오프닝 음성을 녹화본(recording.mp4) 앞단에 1~2초 만에 즉시 재합성합니다" style="padding:3px 9px;font-size:11px;border-color:var(--accent);color:var(--accent);font-weight:700;">🎬 슬라이드 영상에 반영</button>
-        <button type="button" class="btn btn-sm btn-outline" id="btn-preview-intro-toc" title="비디오를 오프닝 시점(0.1초)으로 이동하여 목차 슬라이드를 확인합니다" style="padding:3px 8px;font-size:11px;">👁️ 오프닝 구간 이동</button>
-        <button type="button" class="btn btn-sm btn-outline" id="btn-add-intro-toc-item" title="Contents 목차 항목을 추가합니다" style="padding:3px 8px;font-size:11px;">➕ 목차 항목 추가</button>
+        <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-bake-intro-toc" title="수정한 목차 슬라이드와 오프닝 음성을 녹화본(recording.mp4) 앞단에 1~2초 만에 즉시 재합성합니다">${uiIcon("film")}<span>슬라이드 영상에 반영</span></button>
+        <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-preview-intro-toc" title="비디오를 오프닝 시점(0.1초)으로 이동하여 목차 슬라이드를 확인합니다">${uiIcon("eye")}<span>오프닝 이동</span></button>
+        <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-add-intro-toc-item" title="Contents 목차 항목을 추가합니다">${uiIcon("plus")}<span>항목 추가</span></button>
       </div>
     </div>
     <div class="intro-toc-meta-row">
@@ -5034,7 +6474,7 @@ function renderIntroTocEditor(details, narration) {
     if (overlayEl) {
       delete overlayEl.dataset.tocSig;
     }
-    updateVideoProgressUI();
+    updateVideoPlaybackSync();
     updateJsonViewer("narration");
     markNarrationUnapplied(
       "오프닝 목차(Contents) 슬라이드 내용이 수정되었습니다. 영상 앞단에 반영하려면 [🎬 슬라이드 영상에 반영] 또는 [지금 영상에 즉시 반영]을 눌러주세요.",
@@ -5081,9 +6521,9 @@ function renderIntroTocEditor(details, narration) {
     bakeBtn.addEventListener("click", async () => {
       if (!selectedScenario) return;
       const slug = selectedScenario;
-      const origTxt = bakeBtn.textContent;
+      const origHtml = bakeBtn.innerHTML;
       bakeBtn.disabled = true;
-      bakeBtn.textContent = "⏳ 슬라이드 영상 합성 중...";
+      bakeBtn.innerHTML = `${uiIcon("clock")}<span>합성 중...</span>`;
       stopRealtimeHoldAndAudio();
       if (typeof releaseVideoFileLock === "function") {
         await releaseVideoFileLock();
@@ -5103,6 +6543,9 @@ function renderIntroTocEditor(details, narration) {
           if (data.editPlan) details.editPlan = data.editPlan;
           if (data.moments) details.moments = data.moments;
           syncScenarioTimelineInMemory(details);
+          if (typeof loadBlurRegionsForScenario === "function") {
+            loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+          }
         }
         window.__forcePreviewIntroToc = false;
         await clearNarrationUnapplied();
@@ -5114,8 +6557,9 @@ function renderIntroTocEditor(details, narration) {
       } catch (err) {
         alert(`슬라이드 영상 합성 오류: ${err.message}`);
       } finally {
+        restoreVideoFileLockIfReleased();
         bakeBtn.disabled = false;
-        bakeBtn.textContent = origTxt || "🎬 슬라이드 영상에 반영";
+        bakeBtn.innerHTML = origHtml || `${uiIcon("film")}<span>슬라이드 영상에 반영</span>`;
       }
     });
   }
@@ -5129,7 +6573,7 @@ function renderIntroTocEditor(details, narration) {
         window.__hideIntroTocPreview = false;
         window.__forcePreviewIntroToc = !narration.introBakedIntoVideo;
         videoPlayer.currentTime = 0.1;
-        updateVideoProgressUI();
+        updateVideoPlaybackSync();
       }
     });
   }
@@ -5304,6 +6748,7 @@ async function handleRebuildMergedScenario(mergedSlugs) {
   } catch (err) {
     alert(`병합본 재빌드 오류: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     if (btn) {
       btn.disabled = false;
       btn.textContent = origTxt || "🔄 원본 챕터로 병합본 재빌드";
@@ -5329,6 +6774,13 @@ function renderNarrationStudio(details, focusIndex = null) {
   syncScenarioTimelineInMemory(details);
 
   const narration = details?.narration || details?.editPlan?.narration || null;
+  const briefInput = document.getElementById("narration-brief-hint");
+  if (briefInput) {
+    briefInput.value = narration?.briefHint || "";
+  }
+  if (typeof renderNarrationLintBanner === "function") {
+    renderNarrationLintBanner(details?._narrationLintReport || null);
+  }
   renderSiteBrandBar(details, narration);
 
   if (!narration || !Array.isArray(narration.cues) || narration.cues.length === 0) {
@@ -5389,7 +6841,7 @@ function renderNarrationStudio(details, focusIndex = null) {
           if (ch.chNum === 0) {
             return `
               <button type="button" class="narration-chapter-tab${isInitiallyActive ? " active" : ""}" data-ch-num="0" data-start-cue="${ch.startCueIdx}" data-end-cue="${ch.endCueIdx}" data-comp-start-ms="${ch.startMs}" data-next-comp-start-ms="${nextCompStartMs}" data-start-ms="${ch.startMs}" data-video-start-ms="${ch.videoStartMs}" data-end-ms="${ch.endMs}" title="${escapeHtmlAttr(ch.fullTitle)} (${cueRange} · ${startSec}s~)">
-                <span class="ch-badge">🎬 오프닝</span>
+                <span class="ch-badge">오프닝</span>
                 <span class="ch-meta">${cueRange}</span>
               </button>`;
           }
@@ -5405,7 +6857,7 @@ function renderNarrationStudio(details, focusIndex = null) {
       chapterTabsBar.innerHTML = `
         <div class="narration-chapter-tabs-list">
           ${tabsHtml}
-          <button type="button" class="btn btn-sm btn-outline" id="btn-rebuild-merged-from-chapters" title="원본 챕터 시나리오들의 최신 영상·대본을 다시 불러와 병합 시나리오를 재빌드합니다" style="margin-left:auto;padding:2px 8px;font-size:10.5px;font-weight:700;height:24px;">🔄 병합본 재빌드</button>
+          <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-rebuild-merged-from-chapters" title="원본 챕터 시나리오들의 최신 영상·대본을 다시 불러와 병합 시나리오를 재빌드합니다" style="margin-left:auto;height:24px;">${uiIcon("refresh", "xs")}<span>병합본 재빌드</span></button>
         </div>
       `;
 
@@ -5425,7 +6877,7 @@ function renderNarrationStudio(details, focusIndex = null) {
               currentVideoMode === "rendered" || isMergedScenario ? startMs / 1000 : videoStartMs / 1000;
             realtimeHoldState.isProgrammaticSeek = true;
             videoPlayer.currentTime = Math.max(0, Math.min(targetSec, (videoPlayer.duration || targetSec) - 0.1));
-            updateVideoProgressUI();
+            updateVideoPlaybackSync();
             chapterTabsBar.querySelectorAll(".narration-chapter-tab").forEach((b) => b.classList.toggle("active", b === tabBtn));
           }
           scrollTimelineToCompMs(startMs, true);
@@ -5513,6 +6965,9 @@ function renderNarrationStudio(details, focusIndex = null) {
       ? Boolean(idx <= 1 || chapterStartMap.has(idx))
       : Boolean(!isBridgeCue && (cue.isIntro || (idx === 0 && (cue.videoStartMs ?? cue.startMs ?? 0) <= 600)));
 
+    const rawStartMs = Math.max(0, Math.round(Number(cue.videoStartMs ?? cue.startMs ?? 0)));
+    const anchorSec = (rawStartMs / 1000).toFixed(2);
+
     const row = document.createElement("div");
     row.className = "narration-cue-row";
     row.dataset.origIdx = String(idx);
@@ -5521,54 +6976,68 @@ function renderNarrationStudio(details, focusIndex = null) {
     row.dataset.isAutoBridgeCue = isBridgeCue ? "true" : "false";
     row.dataset.holdAtStart = cue.holdAtStart ? "true" : "false";
     row.dataset.extraHoldMs = String(cue.extraHoldMs || 0);
+    row.dataset.syncedVideoStartMs = String(rawStartMs);
+    row.dataset.syncedStartDisplay = anchorSec;
     row.dataset.compStartMs = String(cue.startMs || 0);
     row.dataset.compEndMs = String(cue.endMs || 0);
     row.dataset.lastSyncedText = String(cue.text || "").trim();
 
-    const anchorSec = ((cue.videoStartMs ?? cue.startMs ?? 0) / 1000).toFixed(1);
     const compStartSec = ((cue.startMs || 0) / 1000).toFixed(1);
     const compEndSec = ((cue.endMs || 0) / 1000).toFixed(1);
     const audioFileName = cue.audioFile ? cue.audioFile.split("/").pop() : null;
+    if (audioFileName) {
+      row.dataset.audioFile = audioFileName;
+    }
     const extraHoldMs = Number(cue.extraHoldMs || 0);
     const isSilentCueRow = !String(cue.text || "").trim();
+    const isLastTwoCues = idx >= Math.max(0, narration.cues.length - 2);
+    const isToolsOpen = openCueToolsIdx === idx;
+    const hasManualExtra = extraHoldMs !== 0;
 
     row.innerHTML = `
-      <span style="font-size: 0.78em; font-weight: 700; color: var(--accent); min-width: 24px; font-family: var(--font-mono);">#${idx + 1}</span>
-      ${isBridgeCue
-        ? `<span class="status-tag status-tag-rendered" title="다음 챕터 세부 목차 슬라이드로 전환하는 브릿지 안내 멘트" style="font-size: 0.7em; padding: 2px 6px;">🔗 전환</span>`
-        : isOpeningCue
-          ? `<span class="status-tag status-tag-eye" title="영상 시작 시 어떤 매뉴얼인지 안내하는 오프닝 소개 구간" style="font-size: 0.7em; padding: 2px 6px;">🎬 오프닝</span>`
-          : isSilentCueRow
-            ? `<span class="status-tag status-tag-eye" title="음성·자막 없이 지정 시간(초)에서 화면만 정지 연장하는 무음 홀드 구간" style="font-size: 0.7em; padding: 2px 6px;">⏸️ 무음 홀드</span>`
-            : ""
-      }
-      <input type="number" step="0.1" min="0" class="cue-start-input" value="${anchorSec}" title="원본 녹화 영상 기준 동작 시점(초) — 변경 시 시간순으로 자동 정렬 및 전체 싱크가 재계산됩니다"
-        style="width: 54px; padding: 5px 4px; border-radius: 4px; font-size: 0.8em; text-align: center; font-family: var(--font-mono); flex-shrink: 0;" />
-      <span style="font-size: 0.75em; color: var(--accent); min-width: 72px; cursor: pointer; font-family: var(--font-mono); font-weight: 600; white-space: nowrap; flex-shrink: 0;" class="cue-jump-time" title="클릭하여 비디오 해당 구간으로 이동 (실제 동기화 재생 구간: ${compStartSec}s ~ ${compEndSec}s)">➔ ${compStartSec}~${compEndSec}s</span>
-      <input type="text" class="cue-text-input" value="${(cue.text || "").replace(/"/g, "&quot;")}" placeholder="대본 문장을 입력하세요 (모두 지우고 시간 늘리기를 누르면 무음 정지 홀드로 유지됩니다)"
-        style="flex: 1 1 0%; min-width: 0; width: 100%; padding: 6px 10px; border-radius: 4px; font-size: 0.88em;" />
-      <span class="cue-sync-badge-wrap" style="flex-shrink: 0;">${buildCueSyncBadgeHtml(cue)}</span>
-      <div class="cue-row-primary-actions">
-        ${audioFileName
-        ? `<button type="button" class="btn btn-sm btn-outline btn-play-cue" title="합성된 음성 미리듣기">▶</button>`
-        : ""
-      }
-        <button type="button" class="btn btn-sm btn-outline btn-delete-cue" title="구간 삭제">✕</button>
-      </div>
-      <div class="cue-floating-toolbar" title="구간 홀드(늘리기/줄이기) 및 앞·뒤 행 추가">
-        <div class="cue-stretch-controls">
-          <button type="button" class="btn-cue-stretch stretch-minus" data-stretch="-500" title="구간 0.5초 줄이기 (대본 음성 길이 이하로는 줄어들지 않음)">-0.5s</button>
-          <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="500" title="구간 0.5초 늘리기 (화면 홀드 연장)">+0.5s</button>
-          <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="1000" title="구간 1.0초 늘리기 (화면 홀드 연장)">+1.0s</button>
-          ${extraHoldMs !== 0
-        ? `<button type="button" class="btn-cue-stretch stretch-reset" data-stretch="reset" title="수동 늘리기/줄이기 초기화 (0.0s)">초기화</button>`
-        : ""
-      }
+      <div class="cue-row-header">
+        <div class="cue-row-meta">
+          <span class="cue-row-index">#${idx + 1}</span>
+          ${isBridgeCue
+            ? `<span class="status-tag cue-role-badge cue-role-bridge" title="다음 챕터 세부 목차 슬라이드로 전환하는 브릿지 안내 멘트"><svg class="ui-icon-xs"><use href="#ico-link"></use></svg><span>전환</span></span>`
+            : isOpeningCue
+              ? `<span class="status-tag cue-role-badge cue-role-opening" title="영상 시작 시 어떤 매뉴얼인지 안내하는 오프닝 소개 구간"><svg class="ui-icon-xs"><use href="#ico-film"></use></svg><span>오프닝</span></span>`
+              : isSilentCueRow
+                ? `<span class="status-tag cue-role-badge cue-role-silent" title="음성·자막 없이 지정 시간(초)에서 화면만 정지 연장하는 무음 홀드 구간"><svg class="ui-icon-xs"><use href="#ico-pause"></use></svg><span>무음</span></span>`
+                : ""
+          }
+          <input type="number" step="0.01" min="0" class="cue-start-input" value="${anchorSec}" title="원본 녹화 영상 기준 동작 시점(초) — 변경 시 시간순으로 자동 정렬 및 전체 싱크가 재계산됩니다" />
+          <span class="cue-jump-time" title="클릭하여 비디오 해당 구간으로 이동 (실제 동기화 재생 구간: ${compStartSec}s ~ ${compEndSec}s)">${compStartSec}~${compEndSec}s</span>
+          <span class="cue-sync-badge-wrap">${buildCueSyncBadgeHtml(cue)}</span>
         </div>
-        <span class="cue-floating-sep"></span>
-        <button type="button" class="btn-cue-float-action btn-insert-cue-before" title="이 구간 바로 위(이전 시점)에 새 대본 구간 끼워넣기">+위 추가</button>
-        <button type="button" class="btn-cue-float-action btn-insert-cue-after" title="이 구간 바로 아래(다음 시점)에 새 대본 구간 끼워넣기">+아래 추가</button>
+        <div class="cue-row-controls">
+          <div class="cue-tools-wrap${isToolsOpen ? " tools-open" : ""}${isLastTwoCues ? " popover-up" : ""}">
+            <button type="button" class="btn-cue-ghost btn-cue-tools-toggle${hasManualExtra ? " has-override" : ""}" aria-expanded="${isToolsOpen ? "true" : "false"}" title="구간 홀드(±0.5s/+1.0s) 및 앞·뒤 구간 추가"><svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>±</span></button>
+            <div class="cue-floating-toolbar" title="구간 홀드(늘리기/줄이기) 및 앞·뒤 행 추가">
+              <div class="cue-stretch-controls">
+                <button type="button" class="btn-cue-stretch stretch-minus" data-stretch="-500" title="구간 0.5초 줄이기 (대본 음성 길이 이하로는 줄어들지 않음)">-0.5s</button>
+                <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="500" title="구간 0.5초 늘리기 (화면 홀드 연장)">+0.5s</button>
+                <button type="button" class="btn-cue-stretch stretch-plus" data-stretch="1000" title="구간 1.0초 늘리기 (화면 홀드 연장)">+1.0s</button>
+                ${extraHoldMs !== 0
+                  ? `<button type="button" class="btn-cue-stretch stretch-reset" data-stretch="reset" title="수동 늘리기/줄이기 초기화 (0.0s)">초기화</button>`
+                  : ""
+                }
+              </div>
+              <span class="cue-floating-sep"></span>
+              <button type="button" class="btn-cue-float-action btn-insert-cue-before" title="이 구간 바로 위(이전 시점)에 새 대본 구간 끼워넣기">+위</button>
+              <button type="button" class="btn-cue-float-action btn-insert-cue-after" title="이 구간 바로 아래(다음 시점)에 새 대본 구간 끼워넣기">+아래</button>
+            </div>
+          </div>
+          <div class="cue-row-primary-actions">
+            ${audioFileName
+              ? `<button type="button" class="btn-cue-ghost btn-play-cue" title="합성된 음성 미리듣기"><svg class="ui-icon-xs"><use href="#ico-play"></use></svg></button>`
+              : ""
+            }
+            <button type="button" class="btn-cue-ghost btn-delete-cue" title="구간 삭제"><svg class="ui-icon-xs"><use href="#ico-x"></use></svg></button>
+          </div>
+        </div>
       </div>
+      <textarea rows="1" class="cue-text-input" placeholder="대본 문장을 입력하세요 (모두 지우고 시간 늘리기를 누르면 무음 정지 홀드로 유지됩니다)">${escapeHtmlAttr(cue.text || "")}</textarea>
     `;
 
     const startInput = row.querySelector(".cue-start-input");
@@ -5586,10 +7055,33 @@ function renderNarrationStudio(details, focusIndex = null) {
       });
     }
 
+    const toolsWrap = row.querySelector(".cue-tools-wrap");
+    const toolsToggleBtn = row.querySelector(".btn-cue-tools-toggle");
+    if (toolsWrap && toolsToggleBtn) {
+      toolsToggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const willOpen = !toolsWrap.classList.contains("tools-open");
+        container.querySelectorAll(".cue-tools-wrap.tools-open").forEach((el) => {
+          el.classList.remove("tools-open");
+          el.querySelector(".btn-cue-tools-toggle")?.setAttribute("aria-expanded", "false");
+        });
+        if (willOpen) {
+          toolsWrap.classList.add("tools-open");
+          toolsToggleBtn.setAttribute("aria-expanded", "true");
+          openCueToolsIdx = idx;
+        } else {
+          openCueToolsIdx = null;
+        }
+      });
+    }
+
     const textInput = row.querySelector(".cue-text-input");
     if (textInput) {
+      syncCueTextareaHeight(textInput);
+
       textInput.addEventListener("input", () => {
-        // 1) Instant 0ms preview of auto-hold & subsequent cue sync while typing
+        syncCueTextareaHeight(textInput);
+        // 1) Instant 0ms preview of auto-hold & subsequent cue sync while typing (never re-renders container)
         const updated = collectNarrationFromUI({ sortByStartTime: false });
         if (scenarioDetailsCache[selectedScenario]) {
           scenarioDetailsCache[selectedScenario].narration = updated;
@@ -5604,29 +7096,29 @@ function renderNarrationStudio(details, focusIndex = null) {
             if (jEl) {
               const cs = ((sc.startMs || 0) / 1000).toFixed(1);
               const ce = ((sc.endMs || 0) / 1000).toFixed(1);
-              jEl.textContent = `➔ ${cs}~${ce}s`;
+              jEl.textContent = `${cs}~${ce}s`;
             }
             const bWrap = rEl.querySelector(".cue-sync-badge-wrap");
             if (bWrap) bWrap.innerHTML = buildCueSyncBadgeHtml(sc);
           });
           renderTimelineVisual(scenarioDetailsCache[selectedScenario]);
         }
-        // 2) Automatically synthesize modified cue via Edge-TTS & lock in exact audio duration + video length after 850ms idle
+        // 2) Automatically synthesize modified cue via Edge-TTS silently after 1500ms idle (zero layout impact)
         const newVal = textInput.value.trim();
         if (newVal && newVal !== row.dataset.lastSyncedText) {
-          scheduleAutoSynthesizeAndFit(idx, 850);
+          scheduleAutoSynthesizeAndFit(idx, 1500);
         }
       });
 
       textInput.addEventListener("change", () => {
         const newVal = textInput.value.trim();
         if (newVal && newVal !== row.dataset.lastSyncedText) {
-          runAutoSynthesizeAndFitNow(idx);
+          scheduleAutoSynthesizeAndFit(idx, 200);
         }
       });
 
       textInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           const newVal = textInput.value.trim();
           if (newVal && newVal !== row.dataset.lastSyncedText) {
@@ -5683,6 +7175,7 @@ function renderNarrationStudio(details, focusIndex = null) {
     const insertBeforeBtn = row.querySelector(".btn-insert-cue-before");
     if (insertBeforeBtn) {
       insertBeforeBtn.addEventListener("click", () => {
+        openCueToolsIdx = null;
         insertNarrationCueRelative(idx, "before");
       });
     }
@@ -5690,18 +7183,21 @@ function renderNarrationStudio(details, focusIndex = null) {
     const insertAfterBtn = row.querySelector(".btn-insert-cue-after");
     if (insertAfterBtn) {
       insertAfterBtn.addEventListener("click", () => {
+        openCueToolsIdx = null;
         insertNarrationCueRelative(idx, "after");
       });
     }
 
     const playBtn = row.querySelector(".btn-play-cue");
-    if (playBtn && audioFileName) {
+    if (playBtn) {
       playBtn.addEventListener("click", () => {
+        const af = row.dataset.audioFile;
+        if (!af) return;
         if (activePreviewAudio) {
           activePreviewAudio.pause();
           activePreviewAudio = null;
         }
-        const url = `/api/narration/audio/${selectedScenario}/${audioFileName}?t=${Date.now()}`;
+        const url = `/api/narration/audio/${selectedScenario}/${af}?t=${Date.now()}`;
         activePreviewAudio = new Audio(url);
         activePreviewAudio.play().catch((err) => console.warn("오디오 재생 실패:", err));
       });
@@ -5725,6 +7221,44 @@ function renderNarrationStudio(details, focusIndex = null) {
 
     container.appendChild(row);
   });
+
+  if (!container.dataset.resizeObserverBound && typeof ResizeObserver !== "undefined") {
+    container.dataset.resizeObserverBound = "1";
+    let lastCueListWidth = 0;
+    const cuesRo = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width <= 0) return;
+      if (Math.abs(rect.width - lastCueListWidth) > 2) {
+        lastCueListWidth = rect.width;
+        requestAnimationFrame(syncAllCueTextareaHeights);
+      }
+    });
+    cuesRo.observe(container);
+  }
+
+  if (!document.body.dataset.cueToolsCloseBound) {
+    document.body.dataset.cueToolsCloseBound = "1";
+    document.addEventListener("click", (e) => {
+      if (openCueToolsIdx === null) return;
+      if (e.target.closest?.(".cue-tools-wrap")) return;
+      openCueToolsIdx = null;
+      document.querySelectorAll("#narration-cues-container .cue-tools-wrap.tools-open").forEach((el) => {
+        el.classList.remove("tools-open");
+        el.querySelector(".btn-cue-tools-toggle")?.setAttribute("aria-expanded", "false");
+      });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && openCueToolsIdx !== null) {
+        openCueToolsIdx = null;
+        document.querySelectorAll("#narration-cues-container .cue-tools-wrap.tools-open").forEach((el) => {
+          el.classList.remove("tools-open");
+          el.querySelector(".btn-cue-tools-toggle")?.setAttribute("aria-expanded", "false");
+        });
+      }
+    });
+  }
+
+  requestAnimationFrame(syncAllCueTextareaHeights);
 
   if (focusIndex !== null) {
     const targetRows = container.querySelectorAll(".narration-cue-row");
@@ -5755,7 +7289,14 @@ function collectNarrationFromUI(options = {}) {
   const rawCues = [];
   const existingCues = Array.isArray(existing.cues) ? existing.cues : [];
   rows.forEach((row, idx) => {
-    const startSec = parseFloat(row.querySelector(".cue-start-input")?.value || "0");
+    const startInputEl = row.querySelector(".cue-start-input");
+    const inputStartStr = (startInputEl?.value || "").trim();
+    const startSec = parseFloat(inputStartStr || "0");
+    const syncedStartDisplay = row.dataset.syncedStartDisplay;
+    const syncedVideoStartMs = Number(row.dataset.syncedVideoStartMs);
+    const startInputUnchanged = Boolean(
+      syncedStartDisplay && inputStartStr === syncedStartDisplay && Number.isFinite(syncedVideoStartMs)
+    );
     const text = (row.querySelector(".cue-text-input")?.value || "").trim();
     const origIdx = Number(row.dataset.origIdx ?? idx);
     const cueIdAttr = Number(row.dataset.cueId || 0);
@@ -5768,7 +7309,9 @@ function collectNarrationFromUI(options = {}) {
     const hasCustomHoldRange =
       typeof prevCue.holdStartVideoMs === "number" && typeof prevCue.holdEndVideoMs === "number";
     if (!text && options.pruneEmptyZeroHold && extraHoldMs === 0 && !holdAtStart && !hasCustomHoldRange) return;
-    const videoStartMs = Math.max(0, Math.round(startSec * 1000));
+    const videoStartMs = startInputUnchanged
+      ? Math.max(0, Math.round(syncedVideoStartMs))
+      : Math.max(0, Math.round(startSec * 1000));
     const textUnchanged = Boolean(text) && prevCue.text === text;
     const estDurMs = !text
       ? 100
@@ -5829,6 +7372,7 @@ function collectNarrationFromUI(options = {}) {
     };
   }
 
+  const briefHintVal = (document.getElementById("narration-brief-hint")?.value || "").trim();
   return {
     slug: selectedScenario,
     style: styleSelect ? styleSelect.value : existing.style || "manual",
@@ -5838,6 +7382,7 @@ function collectNarrationFromUI(options = {}) {
     enabled: enabledToggle ? enabledToggle.checked : true,
     showSubtitles: subtitleToggle ? subtitleToggle.checked : true,
     showIntroToc,
+    ...(briefHintVal ? { briefHint: briefHintVal } : {}),
     ...(introToc ? { introToc } : {}),
     ...(existing.siteBrand ? { siteBrand: existing.siteBrand } : {}),
     ...(existing.introBakedIntoVideo !== undefined ? { introBakedIntoVideo: existing.introBakedIntoVideo } : {}),
@@ -5862,10 +7407,11 @@ async function handleGenerateNarration() {
   const enabled = document.getElementById("narration-enabled-toggle")?.checked ?? true;
   const showSubtitles = document.getElementById("narration-subtitle-toggle")?.checked ?? true;
   const showIntroToc = document.getElementById("narration-toc-toggle")?.checked ?? true;
+  const briefHint = (document.getElementById("narration-brief-hint")?.value || "").trim();
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ AI 대본·목차 생성 & 음성·슬라이드 영상 합성 중...";
+    btn.innerHTML = `${uiIcon("clock")}<span>대본·음성 생성 중...</span>`;
   }
   stopRealtimeHoldAndAudio();
   if (typeof releaseVideoFileLock === "function") {
@@ -5875,13 +7421,15 @@ async function handleGenerateNarration() {
     const res = await fetch(`/api/narration/${selectedScenario}/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ style, voice, pitch, rate, enabled, showSubtitles, showIntroToc }),
+      body: JSON.stringify({ style, voice, pitch, rate, enabled, showSubtitles, showIntroToc, briefHint }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "생성 실패");
 
     if (scenarioDetailsCache[selectedScenario]) {
+      markLocalScenarioMutation(selectedScenario);
       scenarioDetailsCache[selectedScenario].narration = data.narration;
+      scenarioDetailsCache[selectedScenario]._narrationLintReport = data.lintReport || null;
       if (data.moments) {
         scenarioDetailsCache[selectedScenario].moments = data.moments;
       }
@@ -5891,6 +7439,9 @@ async function handleGenerateNarration() {
         scenarioDetailsCache[selectedScenario].editPlan.narration = data.narration;
       }
       syncScenarioTimelineInMemory(scenarioDetailsCache[selectedScenario]);
+      if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
+        loadBlurRegionsForScenario(selectedScenario, scenarioDetailsCache[selectedScenario].editPlan?.blurRegions);
+      }
     }
     window.__forcePreviewIntroToc = false;
     await clearNarrationUnapplied();
@@ -5903,9 +7454,10 @@ async function handleGenerateNarration() {
   } catch (err) {
     alert(`나레이션 생성 오류: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "✨ AI 대본 생성 & 음성 합성";
+      btn.innerHTML = `${uiIcon("sparkles")}<span>AI 대본 생성</span>`;
     }
   }
 }
@@ -5922,6 +7474,10 @@ function insertNarrationCueRelative(targetIdx, position) {
   let insertIndex = targetIdx;
 
   if (position === "before") {
+    if (targetIdx === 0 && refCue.isIntro) {
+      alert("오프닝 슬라이드(#1) 앞에는 새 대본 구간을 추가할 수 없습니다. 오프닝 바로 뒤에는 [+아래]를 사용해주세요.");
+      return;
+    }
     const prevCue = targetIdx > 0 ? cues[targetIdx - 1] : null;
     const prevAnchor = prevCue ? prevCue.videoStartMs ?? prevCue.startMs ?? 0 : 0;
     if (!prevCue) {
@@ -5949,7 +7505,7 @@ function insertNarrationCueRelative(targetIdx, position) {
     videoStartMs: newStartMs,
     startMs: newStartMs,
     endMs: newStartMs + 2400,
-    text: "새 나레이션 대본을 입력하세요.",
+    text: "",
     isIntro: insertIndex === 0 && newStartMs <= 600,
     holdAtStart: true,
     extraHoldMs: 0,
@@ -6001,25 +7557,29 @@ function handleAddNarrationIntro() {
 function handleAddNarrationCue() {
   if (!selectedScenario) return;
   const current = collectNarrationFromUI();
-  const playheadMs =
-    videoPlayer && Number.isFinite(videoPlayer.currentTime) && videoPlayer.currentTime > 0.1
-      ? Math.round(
-        currentVideoMode === "rendered"
-          ? compTimeMsToVideoTimeMs(videoPlayer.currentTime * 1000, scenarioDetailsCache[selectedScenario]?.editPlan)
-          : videoPlayer.currentTime * 1000
-      )
-      : null;
+  const details = scenarioDetailsCache[selectedScenario];
+  const bakedIntroMs = current?.introBakedIntoVideo ? Number(current.bakedIntroDurationMs || 0) : 0;
+  const rawTotalMs =
+    currentVideoMode === "raw" && videoPlayer && Number.isFinite(videoPlayer.duration) && videoPlayer.duration > 0
+      ? Math.round(videoPlayer.duration * 1000)
+      : Number(details?.moments?.metadata?.totalDurationMs || 0);
+  const rawSecNow = getCurrentRawVideoTimeSec();
+  const hasPlayhead =
+    videoPlayer && Number.isFinite(videoPlayer.currentTime) && (videoPlayer.currentTime > 0.1 || current.cues.length > 0);
+  const playheadMs = hasPlayhead ? Math.round(rawSecNow * 1000) : null;
 
   let nextStartMs;
   let insertIndex = current.cues.length;
 
   if (playheadMs !== null) {
-    nextStartMs = playheadMs;
+    const minMs = bakedIntroMs > 0 ? bakedIntroMs + 100 : 100;
+    const maxMs = rawTotalMs > minMs + 200 ? rawTotalMs - 200 : Number.MAX_SAFE_INTEGER;
+    nextStartMs = Math.min(maxMs, Math.max(minMs, playheadMs));
     const foundIdx = current.cues.findIndex((c) => (c.videoStartMs ?? c.startMs) > nextStartMs);
     insertIndex = foundIdx === -1 ? current.cues.length : foundIdx;
   } else {
     const lastCue = current.cues[current.cues.length - 1];
-    nextStartMs = lastCue ? (lastCue.videoStartMs ?? lastCue.startMs) + 2000 : 200;
+    nextStartMs = lastCue ? (lastCue.videoStartMs ?? lastCue.startMs) + 2000 : Math.max(200, bakedIntroMs + 200);
     insertIndex = current.cues.length;
   }
 
@@ -6028,8 +7588,8 @@ function handleAddNarrationCue() {
     videoStartMs: nextStartMs,
     startMs: nextStartMs,
     endMs: nextStartMs + 2500,
-    text: "새 나레이션 대본을 입력하세요.",
-    isIntro: insertIndex === 0 && nextStartMs <= 600,
+    text: "",
+    isIntro: insertIndex === 0 && nextStartMs <= 600 && bakedIntroMs === 0,
     holdAtStart: true,
     extraHoldMs: 0,
   });
@@ -6052,7 +7612,7 @@ async function handleSaveNarration() {
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ 정속 음성 재합성 & 싱크 계산 중...";
+    btn.innerHTML = `${uiIcon("clock")}<span>재합성 중...</span>`;
   }
   startStudioInlineProgress("narration-save", "1/4 대본 저장 준비 중...");
   stopRealtimeHoldAndAudio();
@@ -6076,6 +7636,7 @@ async function handleSaveNarration() {
     await clearNarrationUnapplied();
 
     if (scenarioDetailsCache[selectedScenario]) {
+      markLocalScenarioMutation(selectedScenario);
       const prevSig = scenarioDetailsCache[selectedScenario].narration?._bakedSlideSig;
       scenarioDetailsCache[selectedScenario].narration = data.narration;
       if (data.moments) {
@@ -6087,6 +7648,9 @@ async function handleSaveNarration() {
         scenarioDetailsCache[selectedScenario].editPlan.narration = data.narration;
       }
       syncScenarioTimelineInMemory(scenarioDetailsCache[selectedScenario]);
+      if (typeof loadBlurRegionsForScenario === "function") {
+        loadBlurRegionsForScenario(selectedScenario, scenarioDetailsCache[selectedScenario].editPlan?.blurRegions);
+      }
       if (
         (data.narration?._bakedSlideSig && data.narration._bakedSlideSig !== prevSig) ||
         data.renderedVideoUpdated ||
@@ -6113,10 +7677,11 @@ async function handleSaveNarration() {
   } catch (err) {
     alert(`대본 저장 오류: ${err.message}`);
   } finally {
+    restoreVideoFileLockIfReleased();
     stopStudioInlineProgress("narration-save", saveSucceeded);
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "💾 대본 저장 & 재합성";
+      btn.innerHTML = `${uiIcon("save")}<span>저장 &amp; 재합성</span>`;
     }
   }
 }
@@ -6194,7 +7759,7 @@ function renderRecorderLiveEvents(status) {
           <span style="color:${badgeColor}; font-weight:700; min-width:68px; white-space:nowrap;">#${ev.seq} ${kindLabel}</span>
           <span style="color:var(--text-main); font-weight:500;">${safeLabel}${safeText}</span>
           <span style="margin-left:auto; color:var(--text-muted); font-size:0.85em; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeSel}">${safeSel}${safeIframe}</span>
-          <button type="button" class="btn-recorder-del-ev" data-seq="${ev.seq}" title="잘못 클릭/입력한 #${ev.seq} 동작을 즉시 삭제합니다">🗑️</button>
+          <button type="button" class="btn-recorder-del-ev" data-seq="${ev.seq}" title="잘못 클릭/입력한 #${ev.seq} 동작을 즉시 삭제합니다">${uiIcon("trash", "xs")}</button>
         </div>
       `;
     })
@@ -6218,17 +7783,225 @@ function renderRecorderLiveEvents(status) {
   listEl.scrollTop = listEl.scrollHeight;
 }
 
+function updateEditorLockButtonUI() {
+  const lockBtn = document.getElementById("btn-toggle-lock-plan");
+  if (!lockBtn) return;
+  const targetSlug = currentSlug || selectedScenario || "";
+  const isLocked = Boolean(currentPlan?.locked || allScenariosList.find((x) => x.slug === targetSlug)?.locked);
+  lockBtn.textContent = isLocked ? "🔒 잠금됨 (해제)" : "🔓 잠금 보호";
+  lockBtn.classList.toggle("is-locked", isLocked);
+}
+
+async function toggleScenarioLock(slug, nextLocked) {
+  if (!slug) return;
+  try {
+    const res = await fetch(`/api/scenarios/${encodeURIComponent(slug)}/lock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ locked: nextLocked }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "잠금 상태 변경 실패");
+    if (currentPlan && (currentSlug === slug || selectedScenario === slug)) {
+      currentPlan.locked = nextLocked ? true : undefined;
+    }
+    delete scenarioDetailsCache[slug];
+    await fetchScenarios();
+    updateEditorLockButtonUI();
+  } catch (err) {
+    alert(`잠금 변경 오류: ${err.message}`);
+  }
+}
+
+async function openSnapshotRestoreModal(slug) {
+  if (!slug) {
+    alert("먼저 시나리오를 선택해주세요.");
+    return;
+  }
+  const overlay = document.getElementById("snapshot-modal-overlay");
+  const titleEl = document.getElementById("snapshot-modal-title");
+  const listEl = document.getElementById("snapshot-list-container");
+  if (!overlay || !listEl) return;
+
+  if (titleEl) titleEl.textContent = `🕒 '${slug}' 이전 버전 스냅샷 복원`;
+  listEl.innerHTML = `<div style="padding:16px; color:var(--text-muted);">스냅샷 목록을 불러오는 중...</div>`;
+  overlay.classList.remove("hidden");
+
+  try {
+    const res = await fetch(`/api/scenarios/${encodeURIComponent(slug)}/snapshots?t=${Date.now()}`, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "스냅샷 조회 실패");
+    const snaps = data.snapshots || [];
+
+    if (snaps.length === 0) {
+      listEl.innerHTML = `<div style="padding:16px; color:var(--text-muted);">저장된 백업 스냅샷이 아직 없습니다. 덮어쓰기 또는 재녹화 시 자동으로 생성됩니다.</div>`;
+      return;
+    }
+
+    const triggerLabelMap = {
+      before_eyedropper: "💧 스포이드 덮어쓰기 직전",
+      before_ai_plan: "✨ AI 플랜 덮어쓰기 직전",
+      before_record: "🎬 재녹화 덮어쓰기 직전",
+      before_restore: "🕒 복원 직전 안전 백업",
+      manual: "💾 수동 백업",
+    };
+
+    listEl.innerHTML = "";
+    snaps.forEach((sp) => {
+      const row = document.createElement("div");
+      row.className = "snapshot-item-row";
+      const dt = new Date(sp.createdAt).toLocaleString("ko-KR");
+      const sizeMb = ((sp.totalBytes || 0) / (1024 * 1024)).toFixed(1);
+      const triggerText = triggerLabelMap[sp.trigger] || sp.trigger;
+      const summaryParts = [...(sp.files || [])];
+      if (sp.hasAudioDir) summaryParts.push("audio/");
+      if (sp.hasOutputMp4) summaryParts.push("output.mp4");
+
+      row.innerHTML = `
+        <div class="snapshot-item-meta">
+          <div class="snapshot-item-title">${escapeHtmlAttr(dt)} · ${escapeHtmlAttr(triggerText)}</div>
+          <div class="snapshot-item-sub">${escapeHtmlAttr(summaryParts.join(", "))} (${sizeMb} MB)</div>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="btn btn-sm btn-primary btn-snapshot-restore">이 시점으로 복원</button>
+          <button type="button" class="btn btn-sm btn-inspector-danger-ghost btn-snapshot-delete" title="이 스냅샷 삭제">${uiIcon("trash", "xs")}</button>
+        </div>
+      `;
+      row.querySelector(".btn-snapshot-delete")?.addEventListener("click", async () => {
+        const ok = await showAppConfirm(`'${slug}'의 ${dt} 스냅샷 백업을 삭제하시겠습니까?`);
+        if (!ok) return;
+        try {
+          const dRes = await fetch(`/api/scenarios/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(sp.id)}`, {
+            method: "DELETE",
+          });
+          if (!dRes.ok) throw new Error("스냅샷 삭제 실패");
+          void openSnapshotRestoreModal(slug);
+        } catch (err) {
+          void showAppAlert(`스냅샷 삭제 오류: ${err.message}`);
+        }
+      });
+      row.querySelector(".btn-snapshot-restore")?.addEventListener("click", async () => {
+        const ok = await showAppConfirm(`'${slug}' 시나리오를 ${dt} 스냅샷 시점으로 복원하시겠습니까?\n(현재 상태도 안전 백업으로 먼저 저장됩니다.)`);
+        if (!ok) return;
+        if (selectedScenario === slug) {
+          stopRealtimeHoldAndAudio();
+          await releaseVideoFileLock();
+        }
+        try {
+          markLocalScenarioMutation(slug);
+          const rRes = await fetch(`/api/scenarios/${encodeURIComponent(slug)}/snapshots/restore`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ snapshotId: sp.id }),
+          });
+          const rData = await rRes.json();
+          if (!rRes.ok) throw new Error(rData.error || "복원 실패");
+          delete scenarioDetailsCache[slug];
+          overlay.classList.add("hidden");
+          await fetchScenarios();
+          if (currentSlug === slug) {
+            await loadScenarioIntoEditor(slug, false);
+          }
+          if (selectedScenario === slug) {
+            await selectScenario(slug, currentVideoMode);
+          }
+          alert(`✅ 스냅샷 복원 완료! (${(rData.restoredFiles || []).length}개 항목 복원)`);
+        } catch (err) {
+          restoreVideoFileLockIfReleased();
+          alert(`복원 실패: ${err.message}`);
+        } finally {
+          restoreVideoFileLockIfReleased();
+        }
+      });
+      listEl.appendChild(row);
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div style="padding:16px; color:#ef4444;">스냅샷 조회 실패: ${escapeHtmlAttr(err.message)}</div>`;
+  }
+}
+
+function promptEyedropperOverwriteGuard(existingSummary) {
+  return new Promise((resolve) => {
+    const overlay = document.getElementById("eyedropper-guard-modal-overlay");
+    const descEl = document.getElementById("eyedropper-guard-desc");
+    const newSlugEl = document.getElementById("eyedropper-guard-new-slug");
+    const btnCancel = document.getElementById("btn-eyedropper-guard-cancel");
+    const btnClose = document.getElementById("btn-close-eyedropper-guard");
+    const btnOverwrite = document.getElementById("btn-eyedropper-guard-overwrite");
+    const btnNew = document.getElementById("btn-eyedropper-guard-new");
+    if (!overlay || !descEl || !newSlugEl || !btnNew) {
+      resolve({ action: "overwrite", slug: existingSummary.slug });
+      return;
+    }
+
+    const isLocked = Boolean(existingSummary.locked);
+    descEl.innerHTML = isLocked
+      ? `🔒 <b>'${escapeHtmlAttr(existingSummary.slug)}'</b> 시나리오는 <b>잠금 보호</b> 상태입니다.<br>기존 시나리오를 보호하기 위해 새로운 시나리오 ID로 시작해주세요.`
+      : `⚠️ <b>'${escapeHtmlAttr(existingSummary.slug)}'</b> 시나리오가 이미 존재합니다 (${existingSummary.actionsCount || 0}단계${existingSummary.hasVideo ? ", 녹화본 있음" : ""}).<br>기존 시나리오를 덮어쓰지 않고 <b>새 시나리오로 분리</b>하는 것을 권장합니다.`;
+
+    newSlugEl.value = `${existingSummary.slug}-new`;
+    if (btnOverwrite) {
+      btnOverwrite.classList.toggle("hidden", isLocked);
+    }
+
+    overlay.classList.remove("hidden");
+    const cleanup = () => {
+      overlay.classList.add("hidden");
+      btnCancel?.removeEventListener("click", onCancel);
+      btnClose?.removeEventListener("click", onCancel);
+      btnOverwrite?.removeEventListener("click", onOverwrite);
+      btnNew?.removeEventListener("click", onNew);
+    };
+    const onCancel = () => {
+      cleanup();
+      resolve({ action: "cancel" });
+    };
+    const onOverwrite = () => {
+      cleanup();
+      resolve({ action: "overwrite", slug: existingSummary.slug });
+    };
+    const onNew = () => {
+      const nextSlug = newSlugEl.value.trim();
+      if (!nextSlug || !/^[a-zA-Z0-9_-]+$/.test(nextSlug)) {
+        alert("유효한 새 시나리오 ID(영문, 숫자, -, _)를 입력해주세요.");
+        return;
+      }
+      if (allScenariosList.some((x) => x.slug === nextSlug && x.locked)) {
+        alert(`🔒 '${nextSlug}'는 잠금 보호된 기존 시나리오입니다. 다른 이름을 입력해주세요.`);
+        return;
+      }
+      cleanup();
+      resolve({ action: "new", slug: nextSlug });
+    };
+
+    btnCancel?.addEventListener("click", onCancel);
+    btnClose?.addEventListener("click", onCancel);
+    btnOverwrite?.addEventListener("click", onOverwrite);
+    btnNew?.addEventListener("click", onNew);
+  });
+}
+
 async function startLiveDemoRecorder() {
   const modalOverlay = document.getElementById("recorder-modal-overlay");
   const btnConfirm = document.getElementById("btn-confirm-recorder-done");
   const url = targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "";
-  const slug = slugInput ? slugInput.value.trim() : "";
+  let slug = slugInput ? slugInput.value.trim() : "";
+
+  if (slug) {
+    const existing = allScenariosList.find((x) => x.slug === slug);
+    if (existing && (existing.hasBrowsePlan || existing.hasVideo || existing.locked)) {
+      const decision = await promptEyedropperOverwriteGuard(existing);
+      if (decision.action === "cancel") return;
+      slug = decision.slug;
+      if (slugInput) slugInput.value = slug;
+    }
+  }
 
   recorderFinishing = false;
   if (modalOverlay) modalOverlay.classList.remove("hidden");
   if (btnConfirm) {
     btnConfirm.disabled = false;
-    btnConfirm.textContent = "✅ 시범 완료 및 AI 시나리오 변환";
+    btnConfirm.innerHTML = `${uiIcon("check")}<span>시범 완료 및 AI 시나리오 변환</span>`;
   }
 
   // Connect SSE for live event updates
@@ -6267,14 +8040,15 @@ async function finishLiveDemoRecorder() {
 
   const modalOverlay = document.getElementById("recorder-modal-overlay");
   const btnConfirm = document.getElementById("btn-confirm-recorder-done");
+  const origConfirmHtml = btnConfirm ? btnConfirm.innerHTML : "";
   const statusTextEl = document.getElementById("recorder-modal-status-text");
 
   if (btnConfirm) {
     btnConfirm.disabled = true;
-    btnConfirm.textContent = "⏳ AI가 시나리오로 정제 중...";
+    btnConfirm.innerHTML = `${uiIcon("clock")}<span>AI가 시나리오로 정제 중...</span>`;
   }
   if (statusTextEl) {
-    statusTextEl.textContent = "✨ 캡처된 실제 DOM 셀렉터와 동작을 바탕으로 AI가 시나리오를 구성하고 있습니다...";
+    statusTextEl.textContent = "캡처된 실제 DOM 셀렉터와 동작을 바탕으로 AI가 시나리오를 구성하고 있습니다...";
   }
 
   try {
@@ -6319,7 +8093,9 @@ async function finishLiveDemoRecorder() {
     if (planSlugBadge) planSlugBadge.textContent = `시나리오: ${currentSlug} 💧 (스포이드 실측 완료 · 자동 저장됨)`;
     if (explanationText) explanationText.textContent = currentExplanation;
 
+    syncRecordOptionsToPlan();
     renderActionCards();
+    updateEditorLockButtonUI();
     fetchScenarios();
     fetchStatus();
 
@@ -6328,10 +8104,18 @@ async function finishLiveDemoRecorder() {
       editorCardEl.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   } catch (err) {
-    alert("시범 동작 변환 중 오류: " + err.message);
+    void showAppAlert("시범 동작 변환 중 오류: " + err.message);
     if (modalOverlay) modalOverlay.classList.add("hidden");
   } finally {
     recorderFinishing = false;
+    if (recorderEventSource) {
+      recorderEventSource.close();
+      recorderEventSource = null;
+    }
+    if (btnConfirm) {
+      btnConfirm.disabled = false;
+      btnConfirm.innerHTML = origConfirmHtml || `${uiIcon("check")}<span>시연 완료 · AI 플랜 생성</span>`;
+    }
   }
 }
 
@@ -6479,6 +8263,35 @@ function extractHumanTargetLabel(act) {
   return "";
 }
 
+function splitSelectorCandidatesJS(s) {
+  if (!s) return [];
+  const result = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'" && !inDouble && s[i - 1] !== "\\") inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && s[i - 1] !== "\\") inDouble = !inDouble;
+    else if (!inSingle && !inDouble) {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+        if (cur.trim()) result.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) result.push(cur.trim());
+  return result;
+}
+
 function applyHumanTargetLabelChange(act, newTargetRaw) {
   const newTarget = String(newTargetRaw || "").trim();
   if (!newTarget) return;
@@ -6486,10 +8299,7 @@ function applyHumanTargetLabelChange(act, newTargetRaw) {
   const safeNew = newTarget.replace(/'/g, "");
 
   if (oldTarget && oldTarget !== newTarget && act.selector && act.selector.includes(oldTarget)) {
-    const rawParts = act.selector
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const rawParts = splitSelectorCandidatesJS(act.selector);
     const updatedParts = [];
     for (const part of rawParts) {
       if ((part.includes(":nth-of-type(") || part.includes(":nth-child(")) && !part.includes(oldTarget)) {
@@ -6541,7 +8351,7 @@ function renderActionCards() {
       <div class="empty-state">
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
         <p>생성되거나 불러온 액션 플랜이 없습니다.</p>
-        <span>상단 [💧 브라우저 띄워서 시범 보이기]로 시연하거나 [📂 기존 시나리오 빠른 불러오기]를 선택해보세요.</span>
+        <span>상단 [브라우저 띄워서 시범 보이기]로 시연하거나 [기존 시나리오 빠른 불러오기]를 선택해보세요.</span>
         <button class="btn btn-sm btn-secondary" style="margin-top: 10px;" id="btn-empty-add-action">+ 첫 번째 액션 추가</button>
       </div>`;
     const btnEmptyAdd = document.getElementById("btn-empty-add-action");
@@ -6569,12 +8379,12 @@ function renderActionCards() {
     const waitCount = acts.filter((a) => a.type === "wait").length;
     planStatsPills.innerHTML = [
       `<span class="plan-stat-pill">총 ${acts.length}단계</span>`,
-      clickCount > 0 ? `<span class="plan-stat-pill" style="color:var(--run);">🖱️ 클릭 ${clickCount}</span>` : "",
-      typeCount > 0 ? `<span class="plan-stat-pill" style="color:var(--ok);">⌨️ 입력 ${typeCount}</span>` : "",
-      uploadCount > 0 ? `<span class="plan-stat-pill" style="color:var(--accent);">📎 첨부 ${uploadCount}</span>` : "",
-      dragCount > 0 ? `<span class="plan-stat-pill" style="color:var(--warn);">✊ 드래그 ${dragCount}</span>` : "",
-      scrollCount > 0 ? `<span class="plan-stat-pill" style="color:var(--neutral);">📜 스크롤 ${scrollCount}</span>` : "",
-      waitCount > 0 ? `<span class="plan-stat-pill" style="color:var(--neutral);">⏳ 대기 ${waitCount}</span>` : "",
+      clickCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--run);">${uiIcon("mouse-pointer", "xs")}<span>클릭 ${clickCount}</span></span>` : "",
+      typeCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--ok);">${uiIcon("edit", "xs")}<span>입력 ${typeCount}</span></span>` : "",
+      uploadCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--accent);">${uiIcon("paperclip", "xs")}<span>첨부 ${uploadCount}</span></span>` : "",
+      dragCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--warn);">${uiIcon("move", "xs")}<span>드래그 ${dragCount}</span></span>` : "",
+      scrollCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--tone-teal-text);">${uiIcon("sliders", "xs")}<span>스크롤 ${scrollCount}</span></span>` : "",
+      waitCount > 0 ? `<span class="plan-stat-pill btn-inline-icon" style="color:var(--text-2);">${uiIcon("clock", "xs")}<span>대기 ${waitCount}</span></span>` : "",
     ]
       .filter(Boolean)
       .join("");
@@ -6614,17 +8424,17 @@ function renderActionCards() {
     let inlineValueHtml = "";
     if (act.type === "type") {
       const displayVal = (act.text || "").replace(/\n/g, " ↵ ");
-      const tagLabel = act.pressEnter ? "📝 입력+⏎엔터" : act.text === "" ? "⌫ 지우기" : "📝 입력값";
+      const tagLabel = act.pressEnter ? "입력+엔터" : act.text === "" ? "지우기" : "입력값";
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-type-field">
           <span class="storyboard-field-tag">${tagLabel}</span>
-          <input type="text" class="storyboard-inline-input" placeholder="⌫ 비워두면 기존 내용 지우기 (백스페이스)" value="${escapeHtmlAttr(displayVal)}" data-field="text">
+          <input type="text" class="storyboard-inline-input" placeholder="비워두면 기존 내용 지우기 (백스페이스)" value="${escapeHtmlAttr(displayVal)}" data-field="text">
         </div>
       `;
     } else if (act.type === "wait") {
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-wait-field">
-          <span class="storyboard-field-tag">⏱️ 대기</span>
+          <span class="storyboard-field-tag">대기</span>
           <input type="number" step="0.5" min="0.1" max="30" class="storyboard-wait-input" value="${waitSecVal}" data-field="waitSec">
           <span class="storyboard-unit">초</span>
         </div>
@@ -6633,7 +8443,7 @@ function renderActionCards() {
       const fileDisplay = act.filePath || act.text || "";
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-type-field">
-          <span class="storyboard-field-tag">📎 첨부파일</span>
+          <span class="storyboard-field-tag">첨부파일</span>
           <input type="text" class="storyboard-inline-input" placeholder="파일 경로 또는 파일명 (예: 샘플문서.pdf)" value="${escapeHtmlAttr(fileDisplay)}" data-field="filePath">
         </div>
       `;
@@ -6641,15 +8451,29 @@ function renderActionCards() {
       const deltaVal = act.deltaY !== undefined ? act.deltaY : 300;
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-wait-field">
-          <span class="storyboard-field-tag">📜 이동거리</span>
+          <span class="storyboard-field-tag">이동거리</span>
           <input type="number" step="50" class="storyboard-inline-input" style="width:72px;" value="${deltaVal}" data-field="deltaY" title="양수는 아래로, 음수는 위로 스크롤">
           <span class="storyboard-unit">px</span>
+        </div>
+      `;
+    } else if (act.type === "navigate") {
+      inlineValueHtml = `
+        <div class="storyboard-inline-field storyboard-type-field">
+          <span class="storyboard-field-tag">이동 URL</span>
+          <input type="text" class="storyboard-inline-input" placeholder="이동할 URL (예: https://...)" value="${escapeHtmlAttr(act.url || "")}" data-field="url">
+        </div>
+      `;
+    } else if (act.type === "selectOption") {
+      inlineValueHtml = `
+        <div class="storyboard-inline-field storyboard-type-field">
+          <span class="storyboard-field-tag">선택값</span>
+          <input type="text" class="storyboard-inline-input" placeholder="선택할 옵션 텍스트 또는 value" value="${escapeHtmlAttr(act.text || "")}" data-field="text">
         </div>
       `;
     } else if (act.type === "click" || act.type === "rightclick" || act.type === "hover" || act.type === "dblclick") {
       inlineValueHtml = `
         <div class="storyboard-inline-field storyboard-target-field" title="클릭할 버튼이나 메뉴의 글자를 수정하면 내부 셀렉터가 자동으로 변경됩니다">
-          <span class="storyboard-field-tag">🎯 대상 글자</span>
+          <span class="storyboard-field-tag">대상 글자</span>
           <input type="text" class="storyboard-inline-input storyboard-target-input" placeholder="${isMissingSelector ? "누를 버튼/메뉴 이름 입력 (예: 저장)" : "자동 감지됨 (글자 수정 가능)"}" value="${escapeHtmlAttr(humanTarget)}" data-field="humanTarget">
         </div>
       `;
@@ -6658,8 +8482,8 @@ function renderActionCards() {
     const healInfo = act.healedInfo;
     const healBadgeHtml = healInfo
       ? healInfo.type === "ASYNC_WAIT" || healInfo.type === "WAIT_AND_RETRY"
-        ? `<span class="action-heal-badge heal-wait" title="${escapeHtmlAttr(healInfo.reason || "비동기 작업 완료 자동 대기 적용")}">⏳ +${((healInfo.addedWaitMs || 0) / 1000).toFixed(1)}s 자동대기</span>`
-        : `<span class="action-heal-badge" title="AI 자가 복구 (${escapeHtmlAttr(healInfo.type || "")}): ${escapeHtmlAttr(healInfo.reason || "")}">✨ 자가 복구</span>`
+        ? `<span class="action-heal-badge heal-wait btn-inline-icon" title="${escapeHtmlAttr(healInfo.reason || "비동기 작업 완료 자동 대기 적용")}">${uiIcon("clock", "xs")}<span>+${((healInfo.addedWaitMs || 0) / 1000).toFixed(1)}s 자동대기</span></span>`
+        : `<span class="action-heal-badge btn-inline-icon" title="AI 자가 복구 (${escapeHtmlAttr(healInfo.type || "")}): ${escapeHtmlAttr(healInfo.reason || "")}">${uiIcon("sparkles", "xs")}<span>자가 복구</span></span>`
       : "";
 
     card.innerHTML = `
@@ -6673,17 +8497,18 @@ function renderActionCards() {
         </div>
         <span class="action-index">#${idx + 1}</span>
         <select class="action-badge ${badgeClass}" data-field="type">
-          <option value="click" ${act.type === "click" ? "selected" : ""}>🖱️ 클릭</option>
-          <option value="type" ${act.type === "type" ? "selected" : ""}>⌨️ 입력</option>
-          <option value="upload" ${act.type === "upload" ? "selected" : ""}>📎 파일 첨부</option>
-          <option value="scroll" ${act.type === "scroll" ? "selected" : ""}>📜 스크롤</option>
-          <option value="wait" ${act.type === "wait" ? "selected" : ""}>⏳ 대기</option>
-          <option value="hover" ${act.type === "hover" ? "selected" : ""}>👆 마우스 올리기</option>
-          <option value="dragAndDrop" ${act.type === "dragAndDrop" ? "selected" : ""}>✊ 드래그 이동</option>
-          <option value="rightclick" ${act.type === "rightclick" ? "selected" : ""}>🖱️ 우클릭</option>
-          <option value="dblclick" ${act.type === "dblclick" ? "selected" : ""}>🖱️ 더블클릭</option>
-          <option value="closePopup" ${act.type === "closePopup" ? "selected" : ""}>🪟 팝업 닫기</option>
-          <option value="navigate" ${act.type === "navigate" ? "selected" : ""}>🌐 페이지 이동</option>
+          <option value="click" ${act.type === "click" ? "selected" : ""}>클릭</option>
+          <option value="type" ${act.type === "type" ? "selected" : ""}>입력</option>
+          <option value="selectOption" ${act.type === "selectOption" ? "selected" : ""}>선택</option>
+          <option value="upload" ${act.type === "upload" ? "selected" : ""}>파일 첨부</option>
+          <option value="scroll" ${act.type === "scroll" ? "selected" : ""}>스크롤</option>
+          <option value="wait" ${act.type === "wait" ? "selected" : ""}>대기</option>
+          <option value="hover" ${act.type === "hover" ? "selected" : ""}>마우스 올리기</option>
+          <option value="dragAndDrop" ${act.type === "dragAndDrop" ? "selected" : ""}>드래그 이동</option>
+          <option value="rightclick" ${act.type === "rightclick" ? "selected" : ""}>우클릭</option>
+          <option value="dblclick" ${act.type === "dblclick" ? "selected" : ""}>더블클릭</option>
+          <option value="closePopup" ${act.type === "closePopup" ? "selected" : ""}>팝업 닫기</option>
+          <option value="navigate" ${act.type === "navigate" ? "selected" : ""}>페이지 이동</option>
         </select>
 
         <input type="text" class="storyboard-desc-input" placeholder="단계 설명 (예: '결재' 메뉴 클릭)" value="${escapeHtmlAttr(act.description || "")}" data-field="description">
@@ -6691,20 +8516,20 @@ function renderActionCards() {
         ${inlineValueHtml}
         ${healBadgeHtml}
 
+        <div class="action-floating-toolbar">
+          <button type="button" class="btn-action-float action-move-up btn-inline-icon" title="위로 이동" ${idx === 0 ? "disabled" : ""}>${uiIcon("chevron-up", "xs")}</button>
+          <button type="button" class="btn-action-float action-move-down btn-inline-icon" title="아래로 이동" ${idx === totalActions - 1 ? "disabled" : ""}>${uiIcon("chevron-down", "xs")}</button>
+          <span class="cue-floating-sep"></span>
+          <button type="button" class="btn-action-float action-dup-btn btn-inline-icon" title="이 단계 복제">${uiIcon("copy", "xs")}<span>복제</span></button>
+          <button type="button" class="btn-action-float action-insert-btn btn-inline-icon" title="바로 아래에 새 단계 추가">${uiIcon("plus", "xs")}<span>추가</span></button>
+        </div>
+
         <div class="action-card-controls">
-          ${act.type !== "wait" && act.type !== "closePopup" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">🔧</button>` : ""}
+          ${act.type !== "wait" && act.type !== "closePopup" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">${uiIcon("settings", "xs")}</button>` : ""}
           <button type="button" class="action-delete-btn" title="이 단계 삭제">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
-      </div>
-
-      <div class="action-floating-toolbar">
-        <button type="button" class="btn-action-float action-move-up" title="위로 이동" ${idx === 0 ? "disabled" : ""}>▲ 위로</button>
-        <button type="button" class="btn-action-float action-move-down" title="아래로 이동" ${idx === totalActions - 1 ? "disabled" : ""}>▼ 아래로</button>
-        <span class="cue-floating-sep"></span>
-        <button type="button" class="btn-action-float action-dup-btn" title="이 단계 복제">📋 복제</button>
-        <button type="button" class="btn-action-float action-insert-btn" title="바로 아래에 새 단계 추가">+ 아래 추가</button>
       </div>
 
       ${act.type !== "wait" && act.type !== "closePopup" ? `
@@ -6722,6 +8547,15 @@ function renderActionCards() {
             <input type="text" value="${escapeHtmlAttr(act.selector || "")}" data-field="selector" placeholder="스포이드 또는 대상 글자 입력 시 자동 생성됩니다">
           </div>
         `}
+        <div class="raw-drawer-row" style="margin-top:6px;">
+          <span class="raw-drawer-label">iframe (선택)</span>
+          <input type="text" value="${escapeHtmlAttr(act.iframe || "")}" data-field="iframe" placeholder="예: iframe#content_frame">
+          ${act.type === "type" ? `
+          <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; margin-left:8px; cursor:pointer; white-space:nowrap;">
+            <input type="checkbox" ${act.pressEnter ? "checked" : ""} data-field="pressEnter">
+            <span>입력 후 Enter</span>
+          </label>` : ""}
+        </div>
       </div>` : ""}
     `;
 
@@ -6834,9 +8668,32 @@ function renderActionCards() {
   });
 }
 
+function getRecordOptionsFromUI() {
+  const narEl = document.getElementById("plan-generate-narration-toggle");
+  const slideEl = document.getElementById("plan-generate-slide-toggle");
+  return {
+    generateNarration: narEl ? Boolean(narEl.checked) : true,
+    generateSlide: slideEl ? Boolean(slideEl.checked) : true,
+  };
+}
+
+function syncRecordOptionsUI(opts = null) {
+  const targetOpts = opts || currentPlan?.recordOptions || {};
+  const narEl = document.getElementById("plan-generate-narration-toggle");
+  const slideEl = document.getElementById("plan-generate-slide-toggle");
+  if (narEl) narEl.checked = targetOpts.generateNarration !== false;
+  if (slideEl) slideEl.checked = targetOpts.generateSlide !== false;
+}
+
+function syncRecordOptionsToPlan() {
+  if (!currentPlan) return;
+  currentPlan.recordOptions = getRecordOptionsFromUI();
+}
+
 // 10.5 Sync DOM Card Inputs to currentPlan
 function syncCardsToPlan() {
   if (!currentPlan || !currentPlan.actions) return;
+  syncRecordOptionsToPlan();
   const cards = actionsList.querySelectorAll(".action-item-card");
   cards.forEach((card) => {
     const idxAttr = card.getAttribute("data-index");
@@ -6891,12 +8748,12 @@ async function handleSavePlan(silent = false) {
   const isSilent = typeof silent === "boolean" ? silent : false;
   syncCardsToPlan();
   if (!currentPlan || !Array.isArray(currentPlan.actions) || currentPlan.actions.length === 0) {
-    if (!isSilent) alert("저장할 액션 플랜이 없습니다. 먼저 스포이드로 시범을 보이거나 액션을 추가해주세요.");
+    if (!isSilent) void showAppAlert("저장할 액션 플랜이 없습니다. 먼저 스포이드로 시범을 보이거나 액션을 추가해주세요.");
     return false;
   }
   const slug = resolveOrAutoGenerateSlug();
   if (!slug) {
-    if (!isSilent) alert("시나리오 식별자(Slug)를 입력해주세요.");
+    if (!isSilent) void showAppAlert("시나리오 식별자(Slug)를 입력해주세요.");
     return false;
   }
 
@@ -6907,29 +8764,33 @@ async function handleSavePlan(silent = false) {
       body: JSON.stringify({ slug, plan: currentPlan }),
     });
     const data = await res.json();
-    if (data.success) {
-      if (btnSavePlan) {
-        const originalText = btnSavePlan.textContent;
-        btnSavePlan.textContent = "✅ 플랜 저장 완료!";
-        btnSavePlan.style.background = "var(--ok)";
-        btnSavePlan.style.color = "#fff";
-        setTimeout(() => {
-          btnSavePlan.textContent = originalText || "💾 플랜 저장";
-          btnSavePlan.style.background = "";
-          btnSavePlan.style.color = "";
-        }, 2000);
-      }
-      if (!isSilent) {
-        alert(`'${slug}' 브라우징 플랜이 성공적으로 저장되었습니다!`);
-      }
-      fetchScenarios();
-      return true;
+    if (!res.ok || !data.success) {
+      if (!isSilent) void showAppAlert(data?.error || `플랜 저장 실패 (HTTP ${res.status})`);
+      return false;
     }
+    currentSlug = slug;
+    if (planSlugBadge) planSlugBadge.textContent = `📌 ${slug}`;
+    updateEditorLockButtonUI();
+    if (btnSavePlan) {
+      const originalHtml = btnSavePlan.innerHTML;
+      btnSavePlan.innerHTML = `${uiIcon("check", "xs")}<span>저장 완료</span>`;
+      btnSavePlan.style.background = "var(--ok)";
+      btnSavePlan.style.color = "#fff";
+      setTimeout(() => {
+        btnSavePlan.innerHTML = originalHtml || `${uiIcon("save", "xs")}<span>플랜 저장</span>`;
+        btnSavePlan.style.background = "";
+        btnSavePlan.style.color = "";
+      }, 2000);
+    }
+    if (!isSilent) {
+      void showAppAlert(`'${slug}' 브라우징 플랜이 성공적으로 저장되었습니다!`);
+    }
+    fetchScenarios();
+    return true;
   } catch (err) {
-    if (!isSilent) alert("저장 실패: " + err.message);
+    if (!isSilent) void showAppAlert("저장 실패: " + err.message);
     return false;
   }
-  return false;
 }
 
 // 12. Run Pipeline (Record & Edit)
@@ -6960,7 +8821,7 @@ async function handleRunPipeline() {
     const missingActions = currentPlan.actions
       .map((a, i) => ({ act: a, index: i + 1 }))
       .filter(({ act }) => {
-        if (act.type === "wait" || act.type === "navigate") return false;
+        if (act.type === "wait" || act.type === "navigate" || act.type === "closePopup") return false;
         if (act.type === "dragAndDrop" || (act.sourceSelector && act.targetSelector)) {
           return (!act.sourceSelector || act.sourceSelector.trim() === "") ||
             (!act.targetSelector || act.targetSelector.trim() === "");
@@ -6997,13 +8858,18 @@ async function handleRunPipeline() {
 
   // 2. Save only if currentPlan is valid
   if (currentPlan && currentPlan.actions && currentPlan.actions.length > 0) {
-    await handleSavePlan(true);
+    const savedOk = await handleSavePlan(true);
+    if (!savedOk) {
+      void showAppAlert(`'${slug}' 플랜을 저장할 수 없습니다 (잠금 보호 상태이거나 저장 오류).`);
+      return;
+    }
   }
 
   switchTab("tab-terminal");
   appendTerminalLog(`🚀 '${slug}' 원클릭 자동 녹화 파이프라인 요청 중...`, "system-line");
 
   try {
+    const recOpts = getRecordOptionsFromUI();
     const res = await fetch("/api/scenarios/record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -7011,6 +8877,8 @@ async function handleRunPipeline() {
         slug,
         headed: headedToggle.checked,
         login: loginToggle.checked,
+        generateNarration: recOpts.generateNarration,
+        generateSlide: recOpts.generateSlide,
       }),
     });
 
@@ -7089,20 +8957,20 @@ function updateRenderUI(forceRebuildCards = false) {
   if (btnPlayerRender) {
     if (isRunning && selectedScenario && activeRenderTask.slug === selectedScenario) {
       const pct = Number(activeRenderTask.progress || 0);
-      btnPlayerRender.textContent = `⏳ 렌더링 중 (${pct}%)`;
+      btnPlayerRender.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-clock"></use></svg><span>렌더링 중 (${pct}%)</span>`;
       btnPlayerRender.disabled = true;
     } else if (
       selectedScenario &&
       Array.isArray(renderQueueList) &&
       renderQueueList.some((q) => q && q.slug === selectedScenario)
     ) {
-      btnPlayerRender.textContent = "🕒 렌더링 대기열 등록됨";
+      btnPlayerRender.innerHTML = '<svg class="ui-icon-sm"><use href="#ico-clock"></use></svg><span>대기열 등록됨</span>';
       btnPlayerRender.disabled = true;
     } else if (isRunning) {
-      btnPlayerRender.textContent = "🎞️ MP4 렌더링 (대기열)";
+      btnPlayerRender.innerHTML = '<svg class="ui-icon-sm"><use href="#ico-film"></use></svg><span>MP4 렌더링 (대기열)</span>';
       btnPlayerRender.disabled = false;
     } else {
-      btnPlayerRender.textContent = "🎞️ MP4 렌더링";
+      btnPlayerRender.innerHTML = '<svg class="ui-icon-sm"><use href="#ico-film"></use></svg><span>MP4 렌더링</span>';
       btnPlayerRender.disabled = false;
     }
   }
@@ -7114,14 +8982,13 @@ function updateRenderUI(forceRebuildCards = false) {
       `.status-tag[data-render-badge="${CSS.escape(activeRenderTask.slug)}"]`
     );
     if (cardBadge) {
-      cardBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}%`;
+      cardBadge.innerHTML = `${uiIcon("clock", "xs")}<span>렌더링 ${activeRenderTask.progress || 0}%</span>`;
     }
   }
 
   const playerLiveBadge = document.getElementById("player-live-render-badge");
   if (playerLiveBadge && isRunning && activeRenderTask.slug === selectedScenario) {
-    playerLiveBadge.textContent = `⏳ 렌더링 ${activeRenderTask.progress || 0}% (${activeRenderTask.fps || 30
-      }fps)`;
+    playerLiveBadge.innerHTML = `${uiIcon("clock", "xs")}<span>렌더링 ${activeRenderTask.progress || 0}% (${activeRenderTask.fps || 30}fps)</span>`;
   }
 
   if (!backgroundRenderDock) return;
@@ -7162,7 +9029,7 @@ function updateRenderUI(forceRebuildCards = false) {
     lastDockActivityKind = "merge";
     backgroundRenderDock.classList.remove("hidden", "dock-completed", "dock-failed");
     const pct = Math.min(100, Math.max(0, Number(activeMergeProgressState.percent || 0)));
-    if (renderDockTitle) renderDockTitle.textContent = "🔗 영상 합치기 진행 중";
+    if (renderDockTitle) renderDockTitle.textContent = "영상 합치기 진행 중";
     if (renderDockSlug) renderDockSlug.textContent = activeMergeProgressState.slug || "merged";
     if (renderDockFps) renderDockFps.textContent = "병합";
     if (renderDockQueue) renderDockQueue.classList.add("hidden");
@@ -7199,7 +9066,7 @@ function updateRenderUI(forceRebuildCards = false) {
     if (mState.status === "completed") {
       backgroundRenderDock.classList.add("dock-completed");
       backgroundRenderDock.classList.remove("dock-failed");
-      if (renderDockTitle) renderDockTitle.textContent = "✅ 영상 합치기 완료";
+      if (renderDockTitle) renderDockTitle.textContent = "영상 합치기 완료";
       if (renderDockProgressFill) renderDockProgressFill.style.width = "100%";
       const elapsedSec =
         mState.endTime && mState.startTime
@@ -7224,7 +9091,7 @@ function updateRenderUI(forceRebuildCards = false) {
       backgroundRenderDock.classList.remove("dock-completed");
       if (renderDockTitle) {
         renderDockTitle.textContent =
-          mState.status === "stopped" ? "⏹️ 영상 합치기 중지됨" : "❌ 영상 합치기 실패";
+          mState.status === "stopped" ? "영상 합치기 중지됨" : "영상 합치기 실패";
       }
       if (renderDockDetail) {
         renderDockDetail.textContent =
@@ -7251,7 +9118,7 @@ function updateRenderUI(forceRebuildCards = false) {
     if (doneTask.status === "completed") {
       backgroundRenderDock.classList.add("dock-completed");
       backgroundRenderDock.classList.remove("dock-failed");
-      if (renderDockTitle) renderDockTitle.textContent = "✅ 최종 MP4 렌더링 완료";
+      if (renderDockTitle) renderDockTitle.textContent = "최종 MP4 렌더링 완료";
       if (renderDockProgressFill) renderDockProgressFill.style.width = "100%";
       const elapsedSec =
         doneTask.endTime && doneTask.startTime
@@ -7276,7 +9143,7 @@ function updateRenderUI(forceRebuildCards = false) {
       backgroundRenderDock.classList.remove("dock-completed");
       if (renderDockTitle) {
         renderDockTitle.textContent =
-          doneTask.status === "stopped" ? "⏹️ 백그라운드 렌더링 취소됨" : "❌ 백그라운드 렌더링 실패";
+          doneTask.status === "stopped" ? "백그라운드 렌더링 취소됨" : "백그라운드 렌더링 실패";
       }
       if (renderDockDetail) {
         renderDockDetail.textContent =
@@ -7294,9 +9161,37 @@ function updateRenderUI(forceRebuildCards = false) {
 }
 
 // 13. SSE for Terminal Logs & Isolated Background Render Events
+let sseHadDisconnect = false;
 function initSSE() {
   if (sseSource) sseSource.close();
   sseSource = new EventSource("/api/record/stream");
+
+  sseSource.onopen = () => {
+    if (sseHadDisconnect) {
+      sseHadDisconnect = false;
+      appendTerminalLog("🔌 서버 실시간 스트림이 재연결되었습니다.", "system-line");
+      fetch("/api/render/status").then((r) => (r.ok ? r.json() : null)).then((d) => {
+        if (d) {
+          activeRenderTask = d.task || null;
+          renderQueueList = Array.isArray(d.queue) ? d.queue : [];
+          updateRenderUI(true);
+        }
+      }).catch(() => {});
+      fetch("/api/video-edit/merge/status").then((r) => (r.ok ? r.json() : null)).then((d) => {
+        if (d && d.job) {
+          activeMergeProgressState = d.job;
+          updateRenderUI(true);
+        }
+      }).catch(() => {});
+    }
+  };
+
+  sseSource.onerror = () => {
+    if (!sseHadDisconnect) {
+      sseHadDisconnect = true;
+      appendTerminalLog("⚠️ 실시간 연결이 끊겨 자동 재연결을 시도 중입니다...", "system-line");
+    }
+  };
 
   sseSource.onmessage = (event) => {
     try {
@@ -7322,6 +9217,9 @@ function initSSE() {
           return;
         }
         if (!selectedScenario || !data.slug || data.slug === selectedScenario) {
+          if (data.jobType === "narration-save" && autoTtsInFlight) {
+            return;
+          }
           updateStudioInlineProgress(data.jobType, data.percent, data.stage, Boolean(data.done));
         }
         return;
@@ -7350,7 +9248,14 @@ function initSSE() {
         const rTask = data.task;
         renderQueueList = Array.isArray(data.queue) ? data.queue : [];
         if (rTask && (rTask.status === "running" || rTask.status === "queued")) {
-          activeRenderTask = rTask;
+          if (
+            rTask.status === "running" ||
+            !activeRenderTask ||
+            activeRenderTask.status !== "running" ||
+            activeRenderTask.id === rTask.id
+          ) {
+            activeRenderTask = rTask;
+          }
           updateRenderUI(true);
         } else if (rTask) {
           lastCompletedRenderTask = rTask;
@@ -7361,10 +9266,15 @@ function initSSE() {
             delete scenarioDetailsCache[rTask.slug];
             fetchScenarios();
             fetchStatus();
-            // If the user is currently viewing this exact scenario in Studio and not playing raw video, refresh its rendered badge & download button without switching tabs
+            // If the user is currently viewing this exact scenario in Studio and not actively editing/playing, refresh its rendered view
             if (selectedScenario === rTask.slug) {
               const isUserPlaying = videoPlayer && !videoPlayer.paused;
-              if (!isUserPlaying) {
+              const isNarrationDirty = Boolean(
+                document.getElementById("narration-unapplied-banner") &&
+                  !document.getElementById("narration-unapplied-banner").classList.contains("hidden")
+              );
+              const isUserEditing = (typeof isBlurEditingBusy === "function" && isBlurEditingBusy()) || isNarrationDirty;
+              if (!isUserPlaying && !isUserEditing) {
                 selectScenario(rTask.slug, "rendered");
               } else {
                 fetch(`/api/render/info/${rTask.slug}`)
@@ -7375,7 +9285,7 @@ function initSSE() {
                       btnDownloadVideo.href = rInfo.downloadUrl;
                       btnDownloadVideo.download = `${rTask.slug}-final.mp4`;
                       const sizeMb = ((rInfo.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1);
-                      btnDownloadVideo.innerHTML = `💾 다운로드 <small>(${sizeMb}MB)</small>`;
+                      btnDownloadVideo.innerHTML = `${uiIcon("download")}<span>다운로드 <small>(${sizeMb}MB)</small></span>`;
                     }
                   })
                   .catch(() => { });
@@ -7404,34 +9314,73 @@ function initSSE() {
           if (terminalLoginBanner) terminalLoginBanner.style.display = "flex";
         }
       } else if (data.type === "snapshot") {
+        const livePulse = document.getElementById("terminal-live-pulse");
         if (data.task && data.task.logs) {
+          if (terminalOutput) terminalOutput.innerHTML = "";
           data.task.logs.forEach((l) => {
-            appendTerminalLog(l);
+            let lineClass = "";
+            if (l.includes("[ERR]") || l.includes("오류") || l.includes("FAIL")) {
+              lineClass = "log-error";
+            } else if (l.includes("완료") || l.includes("SUCCESS")) {
+              lineClass = "log-success";
+            } else if (l.includes("[Sync]") || l.includes("보정")) {
+              lineClass = "log-sync";
+            } else if (l.includes("] click:") || l.includes("] type:")) {
+              lineClass = "log-step";
+            }
+            appendTerminalLog(l, lineClass);
             if (l.includes("[Enter] 키를 눌러주세요") || l.includes("로그인을 완료해 주세요")) {
               if (data.task.status === "running" && terminalLoginBanner) {
                 terminalLoginBanner.style.display = "flex";
               }
             }
           });
-          if (data.task.status === "running") {
+          const isRunning = data.task.status === "running";
+          if (livePulse) livePulse.classList.toggle("hidden", !isRunning);
+          if (btnStopTask) btnStopTask.disabled = !isRunning;
+          if (isRunning) {
             terminalStatusText.textContent = `실행 중 (${data.task.slug})`;
           }
+        } else {
+          if (livePulse) livePulse.classList.add("hidden");
+          if (btnStopTask) btnStopTask.disabled = true;
         }
       } else if (data.type === "status") {
-        if (data.task.status === "completed") {
+        const livePulse = document.getElementById("terminal-live-pulse");
+        const isRunning = data.task.status === "running";
+        if (livePulse) livePulse.classList.toggle("hidden", !isRunning);
+        if (btnStopTask) btnStopTask.disabled = !isRunning;
+        if (isRunning) {
+          terminalStatusText.textContent = `실행 중 (${data.task.slug})`;
+        } else if (data.task.status === "completed") {
           terminalStatusText.textContent = "녹화 완료";
           if (terminalLoginBanner) terminalLoginBanner.style.display = "none";
           if (data.task.slug) {
             delete scenarioDetailsCache[data.task.slug];
+            if (currentSlug === data.task.slug) {
+              fetch(`/api/scenarios/${encodeURIComponent(data.task.slug)}`)
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.browsePlan && currentSlug === data.task.slug) {
+                    currentPlan = JSON.parse(JSON.stringify(d.browsePlan));
+                    syncRecordOptionsUI();
+                    renderActionCards();
+                  }
+                })
+                .catch(() => {});
+            }
           }
           fetchScenarios();
           fetchStatus();
+          const wasOnTerminal = document.getElementById("tab-terminal")?.classList.contains("active");
           setTimeout(() => {
             if (data.task.slug) {
               delete scenarioDetailsCache[data.task.slug];
             }
-            selectScenario(data.task.slug, "raw");
-            switchTab("tab-scenarios");
+            if (wasOnTerminal && document.getElementById("tab-terminal")?.classList.contains("active")) {
+              selectScenario(data.task.slug, "raw");
+              switchTab("tab-scenarios");
+            }
           }, 1500);
         } else if (data.task.status === "failed") {
           terminalStatusText.textContent = "녹화 실패";
@@ -7469,6 +9418,10 @@ async function sendTerminalInput(input = "\n") {
 }
 
 function appendTerminalLog(text, className = "") {
+  if (!terminalOutput) return;
+  while (terminalOutput.childElementCount >= 1500) {
+    terminalOutput.firstElementChild?.remove();
+  }
   const line = document.createElement("div");
   line.className = `terminal-line ${className}`;
   line.textContent = text;
@@ -7538,16 +9491,18 @@ function bindEvents() {
   if (btnUndoRecorderLast) {
     btnUndoRecorderLast.addEventListener("click", async () => {
       btnUndoRecorderLast.disabled = true;
+      let statusUpdated = false;
       try {
         const res = await fetch("/api/recorder/undo", { method: "POST" });
         const data = await res.json();
         if (res.ok && data.status) {
           renderRecorderLiveEvents(data.status);
+          statusUpdated = true;
         }
       } catch (err) {
         console.warn("Undo recorder event failed:", err);
       } finally {
-        btnUndoRecorderLast.disabled = false;
+        if (!statusUpdated) btnUndoRecorderLast.disabled = false;
       }
     });
   }
@@ -7587,6 +9542,10 @@ function bindEvents() {
   if (pillGw) {
     pillGw.addEventListener("click", () => {
       switchTab("tab-generator");
+      const popover = document.getElementById("record-options-popover");
+      const toggleBtn = document.getElementById("btn-toggle-record-options");
+      if (popover) popover.classList.remove("hidden");
+      if (toggleBtn) toggleBtn.classList.add("active");
       const details = targetBaseUrlInput.closest("details");
       if (details) details.open = true;
       targetBaseUrlInput.focus();
@@ -7638,44 +9597,8 @@ function bindEvents() {
   }
 
   if (pillAuth) {
-    pillAuth.addEventListener("click", async () => {
-      let url = targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "";
-      if (url && !/^https?:\/\//i.test(url)) {
-        url = "http://" + url;
-        targetBaseUrlInput.value = url;
-      }
-
-      const authLabel = document.getElementById("pill-auth-label");
-      if (authLabel) authLabel.textContent = "로그인 창 여는 중...";
-
-      // Open interactive login modal
-      if (loginModalOverlay) {
-        loginModalOverlay.classList.remove("hidden");
-        if (loginModalStatusText) {
-          loginModalStatusText.textContent = `브라우저 창(${url || '설정 URL'})에서 로그인 대기 중... 완료 후 버튼을 눌러주세요`;
-        }
-      }
-
-      try {
-        const res = await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: url || undefined }),
-        });
-        const result = await res.json();
-        closeLoginModal();
-
-        if (result.success) {
-          alert("🎉 로그인 세션이 성공적으로 저장되었습니다!");
-        } else {
-          alert(result.message || "로그인이 완료되지 않았습니다.");
-        }
-      } catch (e) {
-        closeLoginModal();
-        alert("로그인 요청 실패: " + e.message);
-      } finally {
-        fetchStatus();
-      }
+    pillAuth.addEventListener("click", () => {
+      openAuthSessionModal();
     });
   }
 
@@ -7693,6 +9616,7 @@ function bindEvents() {
         url: targetBaseUrlInput ? targetBaseUrlInput.value.trim() : "",
         viewport: { width: 1920, height: 1080 },
         requiresLogin: true,
+        recordOptions: { generateNarration: true, generateSlide: true },
         actions: [],
       };
       currentSlug = "";
@@ -7701,8 +9625,9 @@ function bindEvents() {
       if (planSlugBadge) planSlugBadge.textContent = "시나리오 미선택";
       if (explanationText) {
         explanationText.textContent =
-          "상단 [💧 브라우저 띄워서 시범 보이기]로 동작을 시연하거나, 드롭다운에서 기존 시나리오를 선택하면 단계별 액션 카드가 표시됩니다.";
+          "상단 [브라우저 띄워서 시범 보이기]로 동작을 시연하거나, 드롭다운에서 기존 시나리오를 선택하면 단계별 액션 카드가 표시됩니다.";
       }
+      syncRecordOptionsUI();
       renderActionCards();
     });
   }
@@ -7715,16 +9640,22 @@ function bindEvents() {
 
   if (btnStopTask) {
     btnStopTask.addEventListener("click", async () => {
+      const origHtml = btnStopTask.innerHTML;
       btnStopTask.disabled = true;
       btnStopTask.textContent = "중단 중...";
       try {
-        await fetch("/api/scenarios/stop", { method: "POST" });
-        appendTerminalLog("⏹️ 작업 중단 요청이 전송되었습니다.", "system-line");
+        const res = await fetch("/api/scenarios/stop", { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (data.success) {
+          appendTerminalLog("⏹️ 작업 중단 요청이 전송되었습니다.", "system-line");
+        } else {
+          appendTerminalLog("ℹ️ 현재 실행 중인 녹화 작업이 없습니다.", "system-line");
+        }
       } finally {
         setTimeout(() => {
           btnStopTask.disabled = false;
-          btnStopTask.textContent = "⏹️ 작업 중단";
-        }, 1000);
+          btnStopTask.innerHTML = origHtml || `${uiIcon("square", "xs")}<span>작업 중단</span>`;
+        }, 800);
       }
     });
   }
@@ -7736,13 +9667,38 @@ function bindEvents() {
     });
   }
 
+  const planNarToggle = document.getElementById("plan-generate-narration-toggle");
+  const planSlideToggle = document.getElementById("plan-generate-slide-toggle");
+  const handleRecordOptionToggleChange = () => {
+    syncRecordOptionsToPlan();
+    if (currentSlug && currentPlan && Array.isArray(currentPlan.actions) && currentPlan.actions.length > 0) {
+      void handleSavePlan(true);
+    }
+  };
+  if (planNarToggle) planNarToggle.addEventListener("change", handleRecordOptionToggleChange);
+  if (planSlideToggle) planSlideToggle.addEventListener("change", handleRecordOptionToggleChange);
+
   if (btnDirectRerecord) {
     btnDirectRerecord.addEventListener("click", async () => {
       if (!selectedScenario) {
-        alert("먼저 재녹화할 시나리오를 선택해주세요.");
+        void showAppAlert("먼저 재녹화할 시나리오를 선택해주세요.");
         return;
       }
       const slug = selectedScenario;
+      const isLocked = Boolean(
+        scenarioDetailsCache[slug]?.browsePlan?.locked ||
+          allScenariosList.find((x) => x.slug === slug)?.locked
+      );
+      if (isLocked) {
+        void showAppAlert(`🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 재녹화하려면 먼저 잠금을 해제해주세요.`);
+        return;
+      }
+      const savedOpts =
+        currentSlug === slug && currentPlan?.recordOptions
+          ? currentPlan.recordOptions
+          : scenarioDetailsCache[slug]?.browsePlan?.recordOptions || {};
+      stopRealtimeHoldAndAudio();
+      await releaseVideoFileLock();
       switchTab("tab-terminal");
       appendTerminalLog(`🚀 '${slug}' 시나리오 즉시 재녹화 파이프라인 요청 중...`, "system-line");
       try {
@@ -7753,12 +9709,15 @@ function bindEvents() {
             slug,
             headed: headedToggle ? headedToggle.checked : true,
             login: loginToggle ? loginToggle.checked : false,
+            generateNarration: savedOpts.generateNarration !== false,
+            generateSlide: savedOpts.generateSlide !== false,
           }),
         });
         const data = await res.json();
         if (!data.success) throw new Error(data.error);
         if (terminalStatusText) terminalStatusText.textContent = `실행 중 (${slug})`;
       } catch (err) {
+        restoreVideoFileLockIfReleased();
         appendTerminalLog(`❌ 재녹화 시작 실패: ${err.message}`, "log-error");
       }
     });
@@ -7801,6 +9760,41 @@ function bindEvents() {
     });
   });
 
+  const scenarioDomainSelect = document.getElementById("scenario-domain-select");
+  if (scenarioDomainSelect) {
+    scenarioDomainSelect.addEventListener("change", (e) => {
+      scenarioDomainFilter = e.target.value || "all";
+      renderScenarioList();
+    });
+  }
+
+  const scenarioLabelSelect = document.getElementById("scenario-label-select");
+  if (scenarioLabelSelect) {
+    scenarioLabelSelect.addEventListener("change", (e) => {
+      scenarioLabelFilter = e.target.value || "all";
+      renderScenarioList();
+    });
+  }
+
+  const scenarioSortSelect = document.getElementById("scenario-sort-select");
+  if (scenarioSortSelect) {
+    scenarioSortSelect.addEventListener("change", (e) => {
+      scenarioSortMode = e.target.value || "recent";
+      renderScenarioList();
+    });
+  }
+
+  const groupModeToggleBtn = document.getElementById("btn-toggle-group-mode");
+  if (groupModeToggleBtn) {
+    groupModeToggleBtn.addEventListener("click", () => {
+      scenarioGroupMode = scenarioGroupMode === "label" ? "domain" : "label";
+      try {
+        localStorage.setItem("sd_scenario_group_mode", scenarioGroupMode);
+      } catch {}
+      renderScenarioList();
+    });
+  }
+
   const btnRenderAllOutdated = document.getElementById("btn-render-all-outdated");
   if (btnRenderAllOutdated) {
     btnRenderAllOutdated.addEventListener("click", async () => {
@@ -7816,12 +9810,22 @@ function bindEvents() {
         if (!res.ok || !data.success) {
           throw new Error(data.error || "구버전 일괄 렌더링 요청 실패");
         }
-        const queuedCount = Array.isArray(data.queued) ? data.queued.length : 0;
+        const queuedSlugs = Array.isArray(data.tasks) ? data.tasks.map((t) => t.slug).filter(Boolean) : [];
+        const queuedCount = Number(data.queuedCount ?? queuedSlugs.length);
+        if (data.task && (data.task.status === "running" || !activeRenderTask)) {
+          activeRenderTask = data.task;
+        }
+        if (Array.isArray(data.queue)) {
+          renderQueueList = data.queue;
+        }
+        if (queuedCount > 0) {
+          updateRenderUI(true);
+        }
         if (queuedCount === 0) {
           void showAppAlert("현재 재렌더링이 필요한 구버전 시나리오가 없습니다.");
         } else {
           void showAppAlert(
-            `🔄 구버전 시나리오 ${queuedCount}건 (${data.queued.join(", ")})을 백그라운드 렌더링 대기열에 등록했습니다.`
+            `🔄 구버전 시나리오 ${queuedCount}건 (${queuedSlugs.join(", ")})을 백그라운드 렌더링 대기열에 등록했습니다.`
           );
           await fetchScenarios();
         }
@@ -7833,12 +9837,10 @@ function bindEvents() {
     });
   }
 
-  // Studio Workspace Sub-Tabs (Moments / Narration / JSON)
+  // Studio Workspace Sub-Tabs (Moments / Narration / Cut / Blur / JSON)
   studioSubtabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const targetId = btn.getAttribute("data-subtab");
-      studioSubtabBtns.forEach((b) => b.classList.toggle("active", b === btn));
-      studioSubtabPanes.forEach((p) => p.classList.toggle("active", p.id === targetId));
+      switchStudioSubtab(btn.getAttribute("data-subtab"));
     });
   });
 
@@ -7880,6 +9882,7 @@ function bindEvents() {
         return;
       }
       // User manually paused playback: preserve completed hold regions so unpausing doesn't re-trigger past holds
+      cutPreviewStopRawSec = null;
       stopRealtimeHoldAndAudio(true);
       updateVideoPlaybackSync();
     });
@@ -7889,6 +9892,7 @@ function bindEvents() {
         return;
       }
       // Genuine user scrub on native video player controls
+      cutPreviewStopRawSec = null;
       realtimeHoldState.active = false;
       realtimeHoldState.isProgrammaticPause = false;
       realtimeHoldState.isProgrammaticResume = false;
@@ -7997,8 +10001,8 @@ function bindEvents() {
       const outSec = Math.max(timelineDragCutState.startRawSec, curRawSec);
       const cutInInput = document.getElementById("cut-in-input");
       const cutOutInput = document.getElementById("cut-out-input");
-      if (cutInInput) cutInInput.value = inSec.toFixed(1);
-      if (cutOutInput) cutOutInput.value = outSec.toFixed(1);
+      if (cutInInput) cutInInput.value = inSec.toFixed(2);
+      if (cutOutInput) cutOutInput.value = outSec.toFixed(2);
       updateCutSelectionUI();
     });
 
@@ -8080,6 +10084,20 @@ function bindEvents() {
   if (extendDurationInput) extendDurationInput.addEventListener("input", updateExtendMarkerUI);
   if (btnClearExtend) btnClearExtend.addEventListener("click", handleClearExtend);
   if (btnApplyVideoExtend) btnApplyVideoExtend.addEventListener("click", handleApplyVideoExtend);
+  const btnSetInsertAt = document.getElementById("btn-set-insert-at");
+  const insertSourceSelect = document.getElementById("insert-source-select");
+  const insertSrcStartInput = document.getElementById("insert-src-start-input");
+  const insertSrcEndInput = document.getElementById("insert-src-end-input");
+  const insertUseBodyOnlyToggle = document.getElementById("insert-use-body-only-toggle");
+  const btnClearInsert = document.getElementById("btn-clear-insert");
+  const btnApplyVideoInsert = document.getElementById("btn-apply-video-insert");
+  if (btnSetInsertAt) btnSetInsertAt.addEventListener("click", handleSetInsertAtFromPlayhead);
+  if (insertSourceSelect) insertSourceSelect.addEventListener("change", handleInsertSourceChange);
+  if (insertSrcStartInput) insertSrcStartInput.addEventListener("input", updateInsertPreviewUI);
+  if (insertSrcEndInput) insertSrcEndInput.addEventListener("input", updateInsertPreviewUI);
+  if (insertUseBodyOnlyToggle) insertUseBodyOnlyToggle.addEventListener("change", updateInsertPreviewUI);
+  if (btnClearInsert) btnClearInsert.addEventListener("click", handleClearInsert);
+  if (btnApplyVideoInsert) btnApplyVideoInsert.addEventListener("click", handleApplyVideoInsert);
   document.querySelectorAll(".btn-extend-preset").forEach((presetBtn) => {
     presetBtn.addEventListener("click", () => {
       const val = presetBtn.getAttribute("data-extend");
@@ -8098,10 +10116,10 @@ function bindEvents() {
     btnCopyJson.addEventListener("click", () => {
       const txt = jsonViewerContent.textContent || "";
       navigator.clipboard.writeText(txt).then(() => {
-        const orig = btnCopyJson.textContent;
-        btnCopyJson.textContent = "✅ 복사 완료!";
+        const origHtml = btnCopyJson.innerHTML;
+        btnCopyJson.innerHTML = `${uiIcon("check", "xs")}<span>복사 완료</span>`;
         setTimeout(() => {
-          btnCopyJson.textContent = orig || "📋 JSON 복사";
+          btnCopyJson.innerHTML = origHtml || `${uiIcon("copy", "xs")}<span>JSON 복사</span>`;
         }, 1500);
       });
     });
@@ -8123,6 +10141,7 @@ function bindEvents() {
       if (recPitch) {
         narrationPitchSelect.value = recPitch;
       }
+      if (typeof updateVoiceOptionsSummaryUI === "function") updateVoiceOptionsSummaryUI();
       const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
       if (hasCues) runAutoSynthesizeAndFitNow();
     });
@@ -8130,6 +10149,7 @@ function bindEvents() {
   [narrationVoiceSelect, narrationRateSelect, narrationPitchSelect].forEach((sel) => {
     if (sel) {
       sel.addEventListener("change", () => {
+        if (typeof updateVoiceOptionsSummaryUI === "function") updateVoiceOptionsSummaryUI();
         const hasCues = document.querySelectorAll("#narration-cues-container .narration-cue-row").length > 0;
         if (hasCues) runAutoSynthesizeAndFitNow();
       });
@@ -8149,7 +10169,7 @@ function bindEvents() {
           scenarioDetailsCache[selectedScenario].editPlan.narration = updated;
         }
         renderIntroTocEditor(scenarioDetailsCache[selectedScenario], updated);
-        updateVideoProgressUI();
+        updateVideoPlaybackSync();
         updateJsonViewer("narration");
         markNarrationUnapplied("음성·자막·목차 표시 설정이 변경되었습니다. 영상에 반영하려면 [지금 영상에 즉시 반영]을 눌러주세요.", {
           needsSlideBake: chk === narrationTocToggle,
@@ -8184,6 +10204,10 @@ function bindEvents() {
   if (btnToggleCutEditor) {
     btnToggleCutEditor.addEventListener("click", () => toggleCutEditorBar());
   }
+  const btnCloseCutEditor = document.getElementById("btn-close-cut-editor");
+  if (btnCloseCutEditor) {
+    btnCloseCutEditor.addEventListener("click", () => toggleCutEditorBar(false));
+  }
 
   const btnToggleVoiceOptions = document.getElementById("btn-toggle-voice-options");
   const voiceOptionsDrawer = document.getElementById("narration-voice-options-drawer");
@@ -8211,9 +10235,7 @@ function bindEvents() {
       isIntroTocDrawerOpen = !isIntroTocDrawerOpen;
       tocEl.classList.toggle("hidden", !isIntroTocDrawerOpen);
       btnToggleIntroTocDrawer.classList.toggle("active", isIntroTocDrawerOpen);
-      btnToggleIntroTocDrawer.textContent = isIntroTocDrawerOpen
-        ? "📑 오프닝 목차 ▴"
-        : "📑 오프닝 목차 ▾";
+      btnToggleIntroTocDrawer.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span>오프닝 목차</span> <span class="drawer-caret">${isIntroTocDrawerOpen ? "▴" : "▾"}</span>`;
     });
   }
 
@@ -8228,6 +10250,21 @@ function bindEvents() {
       }
       const details = scenarioDetailsCache[selectedScenario];
       renderSiteBrandBar(details, details?.narration);
+    });
+  }
+
+  const btnToggleStyleGuideDrawer = document.getElementById("btn-toggle-style-guide-drawer");
+  if (btnToggleStyleGuideDrawer) {
+    btnToggleStyleGuideDrawer.addEventListener("click", async () => {
+      const drawer = document.getElementById("narration-style-guide-drawer");
+      if (!drawer) return;
+      const willOpen = drawer.classList.contains("hidden");
+      drawer.classList.toggle("hidden", !willOpen);
+      btnToggleStyleGuideDrawer.classList.toggle("active", willOpen);
+      btnToggleStyleGuideDrawer.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span>스타일 학습</span> <span class="drawer-caret">${willOpen ? "▴" : "▾"}</span>`;
+      if (willOpen) {
+        await loadAndRenderStyleGuideDrawer();
+      }
     });
   }
 
@@ -8250,7 +10287,15 @@ function bindEvents() {
 
   const btnExecuteStorageCleanup = document.getElementById("btn-execute-storage-cleanup");
   if (btnExecuteStorageCleanup) {
-    btnExecuteStorageCleanup.addEventListener("click", handleExecuteStorageCleanup);
+    btnExecuteStorageCleanup.addEventListener("click", async () => {
+      stopRealtimeHoldAndAudio();
+      await releaseVideoFileLock();
+      try {
+        await handleExecuteStorageCleanup();
+      } finally {
+        restoreVideoFileLockIfReleased();
+      }
+    });
   }
 
   for (const chkId of [
@@ -8321,6 +10366,14 @@ function bindEvents() {
 
   const autoFitStudioLeftWidth = () => {
     if (!playerStudioSplitEl || playerStudioSplitEl.classList.contains("layout-stacked")) return;
+    const cuesEl = document.getElementById("narration-cues-container");
+    const active = document.activeElement;
+    if (
+      autoTtsInFlight ||
+      (cuesEl && active && cuesEl.contains(active) && (active.tagName === "TEXTAREA" || active.tagName === "INPUT"))
+    ) {
+      return;
+    }
     const customPct = parseFloat(localStorage.getItem("screen_demo_studio_left_custom_pct") || "NaN");
     if (Number.isFinite(customPct) && customPct >= 36 && customPct <= 72) {
       playerStudioSplitEl.style.setProperty("--studio-left-width", `${customPct.toFixed(1)}%`);
@@ -8344,6 +10397,7 @@ function bindEvents() {
     const targetLeftPx = Math.min(maxAllowedLeftPx, idealLeftPx);
     const idealPct = Math.min(64, Math.max(42, (targetLeftPx / splitRect.width) * 100));
     playerStudioSplitEl.style.setProperty("--studio-left-width", `${idealPct.toFixed(1)}%`);
+    requestAnimationFrame(() => updateLiveVideoBlurOverlay());
   };
 
   const applyStudioLayoutMode = (mode) => {
@@ -8352,11 +10406,15 @@ function bindEvents() {
     playerStudioSplitEl.classList.toggle("layout-stacked", isStacked);
     if (btnToggleStudioLayout) {
       btnToggleStudioLayout.classList.toggle("active", !isStacked);
-      btnToggleStudioLayout.textContent = isStacked ? "⊟ 상하 뷰" : "◫ 와이드 뷰";
+      btnToggleStudioLayout.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-panel-left"></use></svg><span>${
+        isStacked ? "상하 뷰" : "와이드 뷰"
+      }</span>`;
     }
     localStorage.setItem("screen_demo_studio_layout", isStacked ? "stacked" : "split");
     if (!isStacked) {
       requestAnimationFrame(autoFitStudioLeftWidth);
+    } else {
+      requestAnimationFrame(() => updateLiveVideoBlurOverlay());
     }
   };
 
@@ -8434,6 +10492,7 @@ function bindEvents() {
     terminalInputText.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
+        e.stopPropagation();
         const val = terminalInputText.value;
         terminalInputText.value = "";
         sendTerminalInput(val ? val + "\n" : "\n");
@@ -8473,8 +10532,292 @@ function bindEvents() {
     }
   });
 
+  // Tab 1 slim record-options popover toggle
+  const btnToggleRecordOpts = document.getElementById("btn-toggle-record-options");
+  const recordOptsPopover = document.getElementById("record-options-popover");
+  if (btnToggleRecordOpts && recordOptsPopover) {
+    btnToggleRecordOpts.addEventListener("click", () => {
+      const willOpen = recordOptsPopover.classList.contains("hidden");
+      recordOptsPopover.classList.toggle("hidden", !willOpen);
+      btnToggleRecordOpts.classList.toggle("active", willOpen);
+    });
+  }
+
+  // Moments tab mini search & zoom filter
+  const momentsSearchInput = document.getElementById("moments-search-input");
+  const momentsFilterChips = document.getElementById("moments-filter-chips");
+  let activeMomentsFilter = "all";
+
+  const applyMomentsStepFilter = () => {
+    if (!momentsStepList) return;
+    const q = (momentsSearchInput?.value || "").trim().toLowerCase();
+    const cards = momentsStepList.querySelectorAll(".moment-step-card");
+    cards.forEach((card) => {
+      const matchFilter = activeMomentsFilter === "all" || card.dataset.hasZoom === "true";
+      const matchQuery = !q || (card.dataset.searchText || "").includes(q);
+      card.classList.toggle("hidden", !(matchFilter && matchQuery));
+    });
+  };
+  window.applyMomentsStepFilter = applyMomentsStepFilter;
+
+  if (momentsSearchInput) {
+    momentsSearchInput.addEventListener("input", applyMomentsStepFilter);
+  }
+  if (momentsFilterChips) {
+    momentsFilterChips.querySelectorAll(".moments-filter-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeMomentsFilter = chip.dataset.momentsFilter || "all";
+        momentsFilterChips.querySelectorAll(".moments-filter-chip").forEach((c) => {
+          c.classList.toggle("active", c === chip);
+        });
+        applyMomentsStepFilter();
+      });
+    });
+  }
+
+  // Studio editor keyboard shortcuts & cheat-sheet modal
+  const shortcutsModal = document.getElementById("modal-shortcuts-help");
+  const btnOpenShortcuts = document.getElementById("btn-open-shortcuts-modal");
+  const btnCloseShortcuts = document.getElementById("btn-close-shortcuts-modal");
+
+  const toggleShortcutsModal = (forceOpen) => {
+    if (!shortcutsModal) return;
+    const willOpen = typeof forceOpen === "boolean" ? forceOpen : shortcutsModal.classList.contains("hidden");
+    shortcutsModal.classList.toggle("hidden", !willOpen);
+  };
+
+  if (btnOpenShortcuts) {
+    btnOpenShortcuts.addEventListener("click", () => toggleShortcutsModal(true));
+  }
+  if (btnCloseShortcuts) {
+    btnCloseShortcuts.addEventListener("click", () => toggleShortcutsModal(false));
+  }
+  if (shortcutsModal) {
+    shortcutsModal.addEventListener("click", (e) => {
+      if (e.target === shortcutsModal) toggleShortcutsModal(false);
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    const activeEl = document.activeElement;
+    const isTyping =
+      activeEl &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable);
+
+    if (document.querySelector(".fluent-dialog-overlay")) {
+      return;
+    }
+
+    if (e.key === "Escape") {
+      if (shortcutsModal && !shortcutsModal.classList.contains("hidden")) {
+        toggleShortcutsModal(false);
+        return;
+      }
+      const openOverlay = Array.from(document.querySelectorAll(".login-modal-overlay")).find(
+        (el) => !el.classList.contains("hidden")
+      );
+      if (openOverlay) {
+        openOverlay.classList.add("hidden");
+        return;
+      }
+    }
+
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const scenariosTab = document.getElementById("tab-scenarios");
+    if (!scenariosTab || !scenariosTab.classList.contains("active")) return;
+
+    if (e.key === "?") {
+      e.preventDefault();
+      toggleShortcutsModal();
+      return;
+    }
+
+    const hasOtherModalOpen = Array.from(document.querySelectorAll(".login-modal-overlay")).some(
+      (el) => el !== shortcutsModal && !el.classList.contains("hidden")
+    );
+    if (hasOtherModalOpen) return;
+    if (shortcutsModal && !shortcutsModal.classList.contains("hidden")) return;
+
+    if (e.code === "Space" && videoPlayer && videoPlayer.src) {
+      e.preventDefault();
+      if (realtimeHoldState.active) {
+        stopRealtimeHoldAndAudio(true);
+        updateVideoPlaybackSync();
+      } else if (videoPlayer.paused) {
+        videoPlayer.play().catch(() => {});
+      } else {
+        videoPlayer.pause();
+      }
+      return;
+    }
+
+    if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && videoPlayer && videoPlayer.duration) {
+      e.preventDefault();
+      const step = e.shiftKey ? 5 : 1;
+      const next = e.code === "ArrowLeft" ? videoPlayer.currentTime - step : videoPlayer.currentTime + step;
+      videoPlayer.currentTime = Math.max(0, Math.min(videoPlayer.duration, next));
+      return;
+    }
+
+    if (!e.shiftKey && (e.code === "KeyI" || e.code === "KeyO")) {
+      const blurPane = document.getElementById("subtab-blur");
+      const isBlurActive = blurPane && blurPane.classList.contains("active");
+      const targetBtnId =
+        e.code === "KeyI"
+          ? isBlurActive
+            ? "btn-set-blur-time-in"
+            : "btn-set-cut-in"
+          : isBlurActive
+          ? "btn-set-blur-time-out"
+          : "btn-set-cut-out";
+      const targetBtn = document.getElementById(targetBtnId);
+      if (targetBtn && !targetBtn.disabled) {
+        e.preventDefault();
+        targetBtn.click();
+      }
+    }
+  });
+
   // Auto-refresh scenario list & active scenario when browser window regains focus (e.g. after CLI recording)
   window.addEventListener("focus", () => {
     fetchScenarios();
+  });
+
+  document.getElementById("btn-close-snapshot-modal")?.addEventListener("click", () => {
+    document.getElementById("snapshot-modal-overlay")?.classList.add("hidden");
+  });
+  document.getElementById("btn-toggle-lock-plan")?.addEventListener("click", () => {
+    const targetSlug = currentSlug || selectedScenario || slugInput?.value?.trim() || "";
+    if (!targetSlug) {
+      alert("먼저 시나리오를 선택해주세요.");
+      return;
+    }
+    const isLocked = Boolean(currentPlan?.locked || allScenariosList.find((x) => x.slug === targetSlug)?.locked);
+    toggleScenarioLock(targetSlug, !isLocked);
+  });
+  document.getElementById("btn-open-snapshots")?.addEventListener("click", () => {
+    const targetSlug = currentSlug || selectedScenario || slugInput?.value?.trim() || "";
+    openSnapshotRestoreModal(targetSlug);
+  });
+}
+
+// ── Narration Style Guide Learning & Quality Lint UI ─────────────────────────────
+let cachedNarrationStyleGuide = null;
+
+function renderNarrationLintBanner(report) {
+  const el = document.getElementById("narration-lint-banner");
+  if (!el) return;
+  if (!report) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+  el.classList.remove("hidden");
+  if (warnings.length === 0) {
+    el.classList.add("lint-ok");
+    el.innerHTML = `✅ <strong>대본 품질 진단 통과</strong> · 큐 ${report.cueCount}개 · 최대 무음 간격 ${(report.maxSilenceGapMs / 1000).toFixed(1)}s · 자동홀드 ${report.autoHoldCueCount}건`;
+  } else {
+    el.classList.remove("lint-ok");
+    el.innerHTML = `⚠️ <strong>대본 품질 진단 (${warnings.length}건)</strong> · 최대 무음 ${(report.maxSilenceGapMs / 1000).toFixed(1)}s<br>${warnings.map((w) => `• ${escapeHtmlAttr(w)}`).join("<br>")}`;
+  }
+}
+
+async function loadAndRenderStyleGuideDrawer() {
+  const drawer = document.getElementById("narration-style-guide-drawer");
+  if (!drawer) return;
+  drawer.innerHTML = `<div style="font-size:12px; color:var(--text-3);">스타일 가이드 불러오는 중...</div>`;
+  try {
+    const res = await fetch("/api/narration-style");
+    const data = await res.json();
+    cachedNarrationStyleGuide = data.guide || { glossary: [], customRules: [], examples: [] };
+    renderStyleGuideDrawerContent(drawer, cachedNarrationStyleGuide);
+  } catch (err) {
+    drawer.innerHTML = `<div style="font-size:12px; color:var(--fail);">스타일 가이드 로드 실패: ${escapeHtmlAttr(err.message)}</div>`;
+  }
+}
+
+function renderStyleGuideDrawerContent(drawer, guide) {
+  const glossaryText = (guide.glossary || []).map((g) => `${g.from} => ${g.to}`).join("\n");
+  const rulesText = (guide.customRules || []).join("\n");
+  const examplesCount = (guide.examples || []).length;
+
+  drawer.innerHTML = `
+    <div class="style-guide-head">
+      <div class="style-guide-title">✨ 누적 스타일 학습 가이드 (Few-Shot 예시 ${examplesCount}쌍 적용 중)</div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-inspector-subtle" id="btn-extract-style-guide">📥 내 수정 이력에서 자동 추출</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-save-style-guide">💾 스타일 가이드 저장</button>
+      </div>
+    </div>
+    <div class="style-guide-grid">
+      <div class="style-guide-field">
+        <label>용어 통일 사전 (한 줄에 <code>원래말 => 바꿀말</code>)</label>
+        <textarea id="style-guide-glossary" class="style-guide-textarea" placeholder="타임라인 => 진행내역&#10;협업 모듈 => 협업 도구">${escapeHtmlAttr(glossaryText)}</textarea>
+      </div>
+      <div class="style-guide-field">
+        <label>선호 문체 규칙 (한 줄에 하나씩)</label>
+        <textarea id="style-guide-rules" class="style-guide-textarea" placeholder="선택 가능한 필터·정렬 옵션은 '~할 수 있습니다'로 안내한다.">${escapeHtmlAttr(rulesText)}</textarea>
+      </div>
+    </div>
+  `;
+
+  drawer.querySelector("#btn-extract-style-guide")?.addEventListener("click", async () => {
+    const btn = drawer.querySelector("#btn-extract-style-guide");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/narration-style/extract", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "추출 실패");
+      cachedNarrationStyleGuide = data.guide;
+      renderStyleGuideDrawerContent(drawer, data.guide);
+      alert(`${data.scannedScenarios}개 수정 이력 시나리오에서 예시 ${data.extractedExamplesCount}쌍과 용어 사전을 학습했습니다.`);
+    } catch (err) {
+      alert(`스타일 추출 실패: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  drawer.querySelector("#btn-save-style-guide")?.addEventListener("click", async () => {
+    const rawGlossary = drawer.querySelector("#style-guide-glossary")?.value || "";
+    const rawRules = drawer.querySelector("#style-guide-rules")?.value || "";
+    const glossary = rawGlossary
+      .split(/\r?\n/)
+      .map((line) => {
+        const parts = line.split("=>");
+        if (parts.length < 2) return null;
+        const from = parts[0].trim();
+        const to = parts.slice(1).join("=>").trim();
+        return from && to ? { from, to } : null;
+      })
+      .filter(Boolean);
+    const customRules = rawRules
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    try {
+      const res = await fetch("/api/narration-style", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          glossary,
+          customRules,
+          examples: cachedNarrationStyleGuide?.examples || [],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "저장 실패");
+      cachedNarrationStyleGuide = data.guide;
+      renderStyleGuideDrawerContent(drawer, data.guide);
+      alert("스타일 가이드가 저장되었습니다. 다음 [AI 대본 생성]부터 자동 반영됩니다.");
+    } catch (err) {
+      alert(`저장 실패: ${err.message}`);
+    }
   });
 }

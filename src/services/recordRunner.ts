@@ -22,7 +22,10 @@ class RecordRunner extends EventEmitter {
     return this.currentTask;
   }
 
-  startRecord(slug: string, options: { headed?: boolean; login?: boolean } = {}): RecordTask {
+  startRecord(
+    slug: string,
+    options: { headed?: boolean; login?: boolean; generateNarration?: boolean; generateSlide?: boolean } = {}
+  ): RecordTask {
     // 1. Forcefully kill any previous running task or child process to prevent zombie duplicates
     if (this.childProcess || (this.currentTask && this.currentTask.status === "running")) {
       this.stopCurrentTask();
@@ -46,6 +49,8 @@ class RecordRunner extends EventEmitter {
       args.push("--headless");
     }
     if (options.login) args.push("--login");
+    args.push(options.generateNarration === false ? "--skip-narration" : "--generate-narration");
+    args.push(options.generateSlide === false ? "--skip-slide" : "--generate-slide");
 
     const rootDir = path.resolve(__dirname, "..", "..");
     this.log(`🚀 [시작] '${slug}' 자동 녹화 및 후가공 파이프라인 시작 (tsx ${args.join(" ")})`);
@@ -66,6 +71,8 @@ class RecordRunner extends EventEmitter {
       if (isHeaded) runArgs.push("--headed");
       else runArgs.push("--headless");
       if (options.login) runArgs.push("--login");
+      runArgs.push(options.generateNarration === false ? "--skip-narration" : "--generate-narration");
+      runArgs.push(options.generateSlide === false ? "--skip-slide" : "--generate-slide");
 
       child = spawn(runnerBin, runArgs, {
         cwd: rootDir,
@@ -128,7 +135,7 @@ class RecordRunner extends EventEmitter {
     });
 
     child.on("close", (code) => {
-      if (!this.currentTask) return;
+      if (!this.currentTask || this.currentTask.id !== taskId) return;
       if (this.currentTask.status === "stopped") {
         this.childProcess = null;
         return;
@@ -139,7 +146,10 @@ class RecordRunner extends EventEmitter {
 
       if (code === 0) {
         this.currentTask.status = "completed";
-        this.log(`✅ [완료] 녹화, 줌 플랜, AI 대본·음성 및 오프닝 슬라이드 합성이 완료되었습니다! (총 소요 시간: ${elapsed}초)`);
+        const doneSteps = ["녹화", "줌 플랜"];
+        if (options.generateNarration !== false) doneSteps.push("AI 대본·음성");
+        if (options.generateSlide !== false) doneSteps.push("오프닝 슬라이드");
+        this.log(`✅ [완료] ${doneSteps.join(", ")} 처리가 완료되었습니다! (총 소요 시간: ${elapsed}초)`);
       } else {
         this.currentTask.status = "failed";
         this.currentTask.error = `종료 코드: ${code}`;
@@ -151,7 +161,7 @@ class RecordRunner extends EventEmitter {
     });
 
     child.on("error", (err) => {
-      if (!this.currentTask) return;
+      if (!this.currentTask || this.currentTask.id !== taskId) return;
       this.currentTask.status = "failed";
       this.currentTask.error = err.message;
       this.log(`❌ [프로세스 오류] ${err.message}`);

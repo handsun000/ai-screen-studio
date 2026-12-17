@@ -82,12 +82,12 @@ function renderAppUpdateModalContent() {
 
     if (btnAction) {
       btnAction.disabled = true;
-      btnAction.textContent = `⏳ 다운로드 중 (${pct}%)`;
+      btnAction.textContent = `다운로드 중 (${pct}%)`;
       btnAction.className = "btn btn-secondary";
     }
   } else if (status === "downloaded") {
     if (progressWrap) progressWrap.classList.remove("hidden");
-    if (progressStatus) progressStatus.textContent = "✅ 새 버전 다운로드 완료!";
+    if (progressStatus) progressStatus.textContent = "새 버전 다운로드 완료";
     if (progressPercent) progressPercent.textContent = "100%";
     if (progressFill) {
       progressFill.style.width = "100%";
@@ -97,7 +97,7 @@ function renderAppUpdateModalContent() {
 
     if (btnAction) {
       btnAction.disabled = false;
-      btnAction.textContent = "🔄 재시작하여 업데이트 적용";
+      btnAction.textContent = "재시작하여 업데이트 적용";
       btnAction.className = "btn btn-primary btn-glow";
       btnAction.style.background = "#10b981";
       btnAction.style.borderColor = "#10b981";
@@ -106,7 +106,7 @@ function renderAppUpdateModalContent() {
     if (progressWrap) progressWrap.classList.add("hidden");
     if (btnAction) {
       btnAction.disabled = false;
-      btnAction.textContent = "📥 지금 다운로드";
+      btnAction.textContent = "지금 다운로드";
       btnAction.className = "btn btn-primary btn-glow";
       btnAction.style.background = "";
       btnAction.style.borderColor = "";
@@ -132,14 +132,14 @@ function renderAppUpdateUI() {
       btnUpdate.classList.add("downloading");
       const pct = downloadProgress?.percent ?? 0;
       updateLabel.textContent = `다운로드 ${pct}%`;
-      updateIcon.textContent = "⏳";
+      updateIcon.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-clock"></use></svg>';
     } else if (status === "downloaded") {
       btnUpdate.classList.add("ready-to-restart");
-      updateLabel.textContent = "🔄 재시작하여 적용";
-      updateIcon.textContent = "🔄";
+      updateLabel.textContent = "재시작하여 적용";
+      updateIcon.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-refresh"></use></svg>';
     } else {
       updateLabel.textContent = latestVersion ? `Update v${latestVersion}` : "Update";
-      updateIcon.textContent = "✨";
+      updateIcon.innerHTML = '<svg class="ui-icon-xs"><use href="#ico-sparkles"></use></svg>';
     }
   } else {
     widget.style.display = "none";

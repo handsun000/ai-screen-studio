@@ -9,6 +9,7 @@ import {
   buildSlideHtmlDocument,
   encodeSlidePngToMp4Async,
   ensureRenderedBaseVideo,
+  ensureSyncedPureBody,
   fastApplyNarrationToRenderedMp4,
   renderSlideHtmlToPng,
   resolveCoverSlideCopy,
@@ -16,6 +17,21 @@ import {
 } from "./slideVideoComposer";
 import { videoTimeMsToCompTimeMs } from "../components/FrameMapper";
 import { linkOrCopyFileSafe, replaceFileSafeWithNewInode } from "./storageOptimizerService";
+import {
+  VIDEO_EDITS_FILENAME,
+  VIDEO_EDITS_UNDO_FILENAME,
+  type VideoEditHistoryItemView,
+  appendCutEntriesToHistory,
+  appendExtendEntryToHistory,
+  appendInsertEntryToHistory,
+  buildVideoEditHistoryViews,
+  deleteVideoEditHistory,
+  getClipCutsForParent,
+  mapCurrentSecToOrigSec,
+  mapOrigSecToCurrentSec,
+  readVideoEditHistory,
+  writeVideoEditHistory,
+} from "./videoEditHistory";
 import type { IntroTocConfig, IntroTocItem } from "../types";
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
@@ -84,6 +100,7 @@ export interface VideoEditStatus {
   hasUndoBackup: boolean;
   durationSec: number;
   originalDurationSec?: number;
+  edits?: VideoEditHistoryItemView[];
 }
 
 export interface VideoCutResult {
@@ -93,11 +110,34 @@ export interface VideoCutResult {
   cutDurationSec: number;
   extendDurationSec?: number;
   renderedVideoUpdated?: boolean;
+  renderInvalidateReason?: string;
   zoomJumpDetected?: boolean;
   editStatus: VideoEditStatus;
   moments?: any;
   editPlan?: any;
   narration?: any;
+}
+
+export interface InsertableSourceInfo {
+  slug: string;
+  hasVideo: boolean;
+  hasBodyVideo: boolean;
+  fullDurationSec: number;
+  bodyDurationSec: number;
+  bakedIntroSec: number;
+  nonIntroCueCount: number;
+  blurCount: number;
+}
+
+export interface InsertVideoClipOptions {
+  atSec: number;
+  sourceSlug: string;
+  srcStartSec?: number;
+  srcEndSec?: number;
+  useBodyOnly?: boolean;
+  includeNarration?: boolean;
+  includeBlurs?: boolean;
+  skipHistoryAndBackup?: boolean;
 }
 
 export interface VideoMergeResult {
@@ -215,12 +255,29 @@ export function getVideoEditStatus(slug: string): VideoEditStatus {
   const hasUndoBackup = fs.existsSync(undoMp4Path);
   const durationSec = probeVideoDurationSec(mp4Path);
   const originalDurationSec = hasOriginalBackup ? probeVideoDurationSec(origMp4Path) : undefined;
+  const history = readVideoEditHistory(sDir);
+  let slideShiftSec = 0;
+  if (history && history.entries.length > 0) {
+    try {
+      const curNar = getNarration(slug);
+      const origNarPath = path.join(sDir, "narration.orig.json");
+      const origNar = fs.existsSync(origNarPath) ? JSON.parse(fs.readFileSync(origNarPath, "utf-8")) : null;
+      const origIntroSec = Number(
+        history.origBakedIntroSec ?? ((origNar?.introBakedIntoVideo ? Number(origNar?.bakedIntroDurationMs || 0) : 0) / 1000)
+      );
+      const curIntroSec = curNar?.introBakedIntoVideo ? Number(curNar?.bakedIntroDurationMs || 0) / 1000 : origIntroSec;
+      if (Math.abs(curIntroSec - origIntroSec) > 0.05) {
+        slideShiftSec = Number((curIntroSec - origIntroSec).toFixed(3));
+      }
+    } catch {}
+  }
 
   return {
     hasOriginalBackup,
     hasUndoBackup,
     durationSec,
     originalDurationSec,
+    edits: history ? buildVideoEditHistoryViews(history.entries, slideShiftSec) : [],
   };
 }
 
@@ -273,6 +330,15 @@ function backupFilesBeforeEdit(sDir: string, slug: string) {
   } else if (fs.existsSync(undoOutDst)) {
     try {
       fs.unlinkSync(undoOutDst);
+    } catch {}
+  }
+  const editsSrc = path.join(sDir, VIDEO_EDITS_FILENAME);
+  const editsUndoDst = path.join(sDir, VIDEO_EDITS_UNDO_FILENAME);
+  if (fs.existsSync(editsSrc)) {
+    copyBackupFile(editsSrc, editsUndoDst);
+  } else if (fs.existsSync(editsUndoDst)) {
+    try {
+      fs.unlinkSync(editsUndoDst);
     } catch {}
   }
 }
@@ -465,7 +531,7 @@ function rippleShiftBlurRegions(blurRegions: any[], op: RippleEditOp, newDurSec:
           if (r.endMs != null && r.endMs > 0) {
             next.endMs = Math.max(Math.min(newDurMs, Math.round(mappedE.ms)), (next.startMs || 0) + 100);
           } else {
-            next.endMs = Math.max(200, newDurMs);
+            delete next.endMs;
           }
         } else {
           next.startSec = Math.max(0, newS);
@@ -1008,6 +1074,8 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
   editOp: RippleEditOp;
   completeMessage: string;
   fastSyncRendered?: boolean;
+  isFreshBodyRecording?: boolean;
+  skipFastSyncReason?: string;
   onProgress?: (percent: number, stage: string) => void;
 }): Promise<VideoCutResult> {
   const {
@@ -1020,6 +1088,8 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
     editOp,
     completeMessage,
     fastSyncRendered = true,
+    isFreshBodyRecording = false,
+    skipFastSyncReason,
     onProgress,
   } = params;
   const editPlanPath = path.join(sDir, "edit-plan.json");
@@ -1047,9 +1117,11 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
   onProgress?.(74, "3/4 편집 파일 교체 및 모멘트·줌 키프레임 재계산 중...");
   replaceFileSafeWindows(tmpOut, mp4Path);
   syncPublicRecordingCopy(slug, mp4Path);
-  try {
-    fs.writeFileSync(path.join(sDir, ".body_sync_needed"), String(Date.now()), "utf-8");
-  } catch {}
+  if (!isFreshBodyRecording) {
+    try {
+      fs.writeFileSync(path.join(sDir, ".body_sync_needed"), String(Date.now()), "utf-8");
+    } catch {}
+  }
 
   const bpCutCheckPath = path.join(sDir, "browse-plan.json");
   let isMergedScenario = false;
@@ -1109,6 +1181,57 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
           id: idx + 1,
         }));
       }
+      if (Array.isArray(momentsData.sensitiveElements)) {
+        momentsData.sensitiveElements = momentsData.sensitiveElements
+          .map((se: any) => {
+            if (isCutEdit) {
+              const s = remapMsAcrossCutRanges(Number(se.startMs || 0), cutRanges, newDurMs).ms;
+              const e = remapMsAcrossCutRanges(Number(se.endMs || 0), cutRanges, newDurMs).ms;
+              const kfs = Array.isArray(se.keyframes)
+                ? se.keyframes.map((kf: any) => ({
+                    ...kf,
+                    ms: remapMsAcrossCutRanges(Number(kf.ms || 0), cutRanges, newDurMs).ms,
+                  }))
+                : se.keyframes;
+              return { ...se, startMs: s, endMs: Math.max(s + 100, e), keyframes: kfs };
+            }
+            const rawS = Number(se.startMs || 0);
+            const rawE = Number(se.endMs || 0);
+            const kfs = Array.isArray(se.keyframes)
+              ? se.keyframes.map((kf: any) => {
+                  const km = Number(kf?.ms || 0);
+                  return { ...kf, ms: km > atMs ? Math.min(newDurMs, km + deltaMs) : km };
+                })
+              : se.keyframes;
+            return {
+              ...se,
+              startMs: rawS > atMs ? Math.min(newDurMs, rawS + deltaMs) : rawS,
+              endMs: rawE > atMs ? Math.min(newDurMs, rawE + deltaMs) : rawE,
+              keyframes: kfs,
+            };
+          })
+          .filter((se: any) => Number(se.endMs) > Number(se.startMs));
+      }
+      for (const spanKey of ["loadingSpans", "selfHealSpans"] as const) {
+        if (Array.isArray(momentsData[spanKey])) {
+          momentsData[spanKey] = momentsData[spanKey]
+            .map((sp: any) => {
+              const rawS = Number(sp.startMs || 0);
+              const rawE = Number(sp.endMs || 0);
+              if (isCutEdit) {
+                const s = remapMsAcrossCutRanges(rawS, cutRanges, newDurMs).ms;
+                const e = remapMsAcrossCutRanges(rawE, cutRanges, newDurMs).ms;
+                return { ...sp, startMs: s, endMs: e };
+              }
+              return {
+                ...sp,
+                startMs: rawS > atMs ? Math.min(newDurMs, rawS + deltaMs) : rawS,
+                endMs: rawE > atMs ? Math.min(newDurMs, rawE + deltaMs) : rawE,
+              };
+            })
+            .filter((sp: any) => Number(sp.endMs) > Number(sp.startMs) + 50);
+        }
+      }
       momentsData.metadata = {
         ...(momentsData.metadata || {}),
         totalDurationMs: newDurMs,
@@ -1135,20 +1258,17 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
       editPlan.rawDurationFrames = exactRawFrames;
       editPlan.totalDurationFrames = exactRawFrames;
       if (prevBlurRegions.length > 0) {
-        const shiftedBlurs = rippleShiftBlurRegions(prevBlurRegions, appliedOp, newDurSec);
-        if (shiftedBlurs.length > 0) {
-          editPlan.blurRegions = shiftedBlurs;
-        }
+        editPlan.blurRegions = rippleShiftBlurRegions(prevBlurRegions, appliedOp, newDurSec);
       }
       delete editPlan.timeRegions;
       fs.writeFileSync(editPlanPath, JSON.stringify(editPlan, null, 2), "utf-8");
     } catch {}
   }
 
-  // 3) Ripple-update narration.json if present
+  // 3) Ripple-update narration.json if present (skip when trimming a fresh pre-narration recording)
   onProgress?.(78, "4/4 대본 타임라인 및 타임워프 싱크 재정렬 중...");
   let updatedNarration: any = null;
-  if (existingNarration && Array.isArray(existingNarration.cues) && existingNarration.cues.length > 0) {
+  if (!isFreshBodyRecording && existingNarration && Array.isArray(existingNarration.cues) && existingNarration.cues.length > 0) {
     const origCues = existingNarration.cues;
     const filteredCues = isCutEdit
       ? origCues.filter((c, idx) => {
@@ -1177,7 +1297,7 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
               anchorInsideCut = true;
             }
           }
-          if (!c.isIntro && (overlapMs / span >= 0.85 || (anchorInsideCut && speechOverlapMs / speechSpan >= 0.7))) {
+          if (!c.isIntro && (anchorInsideCut || overlapMs / span >= 0.5 || speechOverlapMs / speechSpan >= 0.5)) {
             return false;
           }
           return true;
@@ -1247,7 +1367,7 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
       linkOrCopyFileSafe(mp4Path, path.join(sDir, "merged.orig.mp4"));
       renderedVideoUpdated = true;
     } catch {}
-  } else if (fastSyncRendered && prevBaseMeta && fs.existsSync(baseMp4Path)) {
+  } else if (!skipFastSyncReason && fastSyncRendered && prevBaseMeta && fs.existsSync(baseMp4Path)) {
     const baseDurSec = probeVideoDurationSec(baseMp4Path);
     const planFps = Number(prevBaseMeta.planFps || prevEditPlan?.fps || 60);
     const mappingPlan = {
@@ -1362,6 +1482,7 @@ async function finalizeModifiedRecordingAndRippleSync(params: {
     cutDurationSec: isCutEdit ? Number((totalCutDurMs / 1000).toFixed(3)) : 0,
     extendDurationSec: appliedOp.mode === "extend" ? Number((deltaMs / 1000).toFixed(3)) : 0,
     renderedVideoUpdated,
+    ...(skipFastSyncReason && !renderedVideoUpdated ? { renderInvalidateReason: skipFastSyncReason } : {}),
     zoomJumpDetected,
     editStatus: getVideoEditStatus(slug),
     moments: momentsData,
@@ -1374,7 +1495,12 @@ export async function cutVideoSegments(
   slug: string,
   rawRanges: CutRange[],
   onProgress?: (percent: number, stage: string) => void,
-  options?: { fastSyncRendered?: boolean }
+  options?: {
+    fastSyncRendered?: boolean;
+    isFreshBodyRecording?: boolean;
+    skipHistoryAndBackup?: boolean;
+    skipFastSyncReason?: string;
+  }
 ): Promise<VideoCutResult> {
   onProgress?.(5, "1/4 원본 영상 분석 및 편집 백업 준비 중...");
   const sDir = path.join(DATA_DIR, slug);
@@ -1403,19 +1529,22 @@ export async function cutVideoSegments(
     throw new Error("영상을 모두 잘라낼 수 없습니다. 최소 1초 이상의 영상이 남아야 합니다.");
   }
 
-  // Opening slide protection guard
-  const existingNarration = getNarration(slug);
-  const bakedIntroMs = existingNarration?.introBakedIntoVideo
-    ? Number(existingNarration?.bakedIntroDurationMs || 0)
-    : 0;
-  if (bakedIntroMs > 500 && normalizedRanges[0].startSec < bakedIntroMs / 1000 - 0.15) {
-    const introEndStr = (bakedIntroMs / 1000).toFixed(1);
-    throw new Error(
-      `오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s)은 대본 스튜디오의 [오프닝 목차 표시] 설정이나 오프닝 대본 수정으로 조절해주세요. (${introEndStr}s 이후 본문 구간만 자르기 가능)`
-    );
-  }
+  const isFreshBodyRecording = Boolean(options?.isFreshBodyRecording);
+  if (!isFreshBodyRecording && !options?.skipHistoryAndBackup) {
+    // Opening slide protection guard
+    const existingNarration = getNarration(slug);
+    const bakedIntroMs = existingNarration?.introBakedIntoVideo
+      ? Number(existingNarration?.bakedIntroDurationMs || 0)
+      : 0;
+    if (bakedIntroMs > 500 && normalizedRanges[0].startSec < bakedIntroMs / 1000 - 0.15) {
+      const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+      throw new Error(
+        `오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s)은 대본 스튜디오의 [오프닝 목차 표시] 설정이나 오프닝 대본 수정으로 조절해주세요. (${introEndStr}s 이후 본문 구간만 자르기 가능)`
+      );
+    }
 
-  backupFilesBeforeEdit(sDir, slug);
+    backupFilesBeforeEdit(sDir, slug);
+  }
 
   const editOp: RippleEditOp =
     normalizedRanges.length === 1
@@ -1440,6 +1569,26 @@ export async function cutVideoSegments(
     onProgress
   );
 
+  if (!isFreshBodyRecording && !options?.skipHistoryAndBackup) {
+    const origMp4Path = path.join(sDir, "recording.orig.mp4");
+    const origDurSec = fs.existsSync(origMp4Path) ? probeVideoDurationSec(origMp4Path) || totalDurSec : totalDurSec;
+    let origBakedIntroSec: number | undefined;
+    let currentBakedIntroSec: number | undefined;
+    try {
+      const curNar = getNarration(slug);
+      currentBakedIntroSec = curNar?.introBakedIntoVideo ? Number(curNar?.bakedIntroDurationMs || 0) / 1000 : 0;
+      const origNarPath = path.join(sDir, "narration.orig.json");
+      const origNar = fs.existsSync(origNarPath) ? JSON.parse(fs.readFileSync(origNarPath, "utf-8")) : null;
+      origBakedIntroSec = origNar?.introBakedIntoVideo
+        ? Number(origNar?.bakedIntroDurationMs || 0) / 1000
+        : currentBakedIntroSec;
+    } catch {}
+    appendCutEntriesToHistory(sDir, origDurSec, normalizedRanges, {
+      origBakedIntroSec,
+      currentBakedIntroSec,
+    });
+  }
+
   return finalizeModifiedRecordingAndRippleSync({
     slug,
     sDir,
@@ -1453,6 +1602,8 @@ export async function cutVideoSegments(
         ? `${normalizedRanges.length}개 구간 일괄 잘라내기 및 타임라인 동기화 완료!`
         : "구간 잘라내기 및 타임라인 동기화 완료!",
     fastSyncRendered: options?.fastSyncRendered !== false,
+    isFreshBodyRecording,
+    skipFastSyncReason: options?.skipFastSyncReason,
     onProgress,
   });
 }
@@ -1472,7 +1623,7 @@ export async function extendVideoSegment(
   rawAtSec: number,
   rawExtendSec: number,
   onProgress?: (percent: number, stage: string) => void,
-  options?: { fastSyncRendered?: boolean }
+  options?: { fastSyncRendered?: boolean; skipHistoryAndBackup?: boolean; skipFastSyncReason?: string }
 ): Promise<VideoCutResult> {
   onProgress?.(5, "1/4 원본 영상 분석 및 정지 프레임 삽입 백업 준비 중...");
   const sDir = path.join(DATA_DIR, slug);
@@ -1492,7 +1643,21 @@ export async function extendVideoSegment(
     throw new Error("늘릴 시간(초)은 0.2초 이상 30.0초 이하로 지정해야 합니다.");
   }
 
-  backupFilesBeforeEdit(sDir, slug);
+  if (!options?.skipHistoryAndBackup) {
+    // Opening slide protection guard
+    const existingNarration = getNarration(slug);
+    const bakedIntroMs = existingNarration?.introBakedIntoVideo
+      ? Number(existingNarration?.bakedIntroDurationMs || 0)
+      : 0;
+    if (bakedIntroMs > 500 && atSec < bakedIntroMs / 1000 - 0.15) {
+      const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+      throw new Error(
+        `오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s)은 대본 스튜디오의 [오프닝 목차 표시] 설정이나 오프닝 대본 수정으로 조절해주세요. (${introEndStr}s 이후 본문 구간만 연장 가능)`
+      );
+    }
+
+    backupFilesBeforeEdit(sDir, slug);
+  }
 
   const tmpOut = path.join(sDir, "recording_extend_tmp.mp4");
   const ffmpegArgs = buildFfmpegCutOrExtendArgs(mp4Path, tmpOut, totalDurSec, {
@@ -1512,6 +1677,29 @@ export async function extendVideoSegment(
     onProgress
   );
 
+  if (!options?.skipHistoryAndBackup) {
+    const probedExtendDur = probeVideoDurationSec(tmpOut);
+    const actualDeltaSec =
+      probedExtendDur > totalDurSec ? Number((probedExtendDur - totalDurSec).toFixed(3)) : extendDurSec;
+    const origMp4Path = path.join(sDir, "recording.orig.mp4");
+    const origDurSec = fs.existsSync(origMp4Path) ? probeVideoDurationSec(origMp4Path) || totalDurSec : totalDurSec;
+    let origBakedIntroSec: number | undefined;
+    let currentBakedIntroSec: number | undefined;
+    try {
+      const curNar = getNarration(slug);
+      currentBakedIntroSec = curNar?.introBakedIntoVideo ? Number(curNar?.bakedIntroDurationMs || 0) / 1000 : 0;
+      const origNarPath = path.join(sDir, "narration.orig.json");
+      const origNar = fs.existsSync(origNarPath) ? JSON.parse(fs.readFileSync(origNarPath, "utf-8")) : null;
+      origBakedIntroSec = origNar?.introBakedIntoVideo
+        ? Number(origNar?.bakedIntroDurationMs || 0) / 1000
+        : currentBakedIntroSec;
+    } catch {}
+    appendExtendEntryToHistory(sDir, origDurSec, atSec, actualDeltaSec, {
+      origBakedIntroSec,
+      currentBakedIntroSec,
+    });
+  }
+
   return finalizeModifiedRecordingAndRippleSync({
     slug,
     sDir,
@@ -1522,8 +1710,795 @@ export async function extendVideoSegment(
     editOp: { mode: "extend", atSec, deltaSec: extendDurSec },
     completeMessage: `구간 늘리기(+${extendDurSec.toFixed(1)}s) 및 타임라인 동기화 완료!`,
     fastSyncRendered: options?.fastSyncRendered !== false,
+    skipFastSyncReason: options?.skipFastSyncReason,
     onProgress,
   });
+}
+
+function resolveInsertSourcePaths(sourceSlug: string, useBodyOnly: boolean) {
+  const srcDir = path.join(DATA_DIR, sourceSlug);
+  const srcMp4Path = path.join(srcDir, "recording.mp4");
+  const srcBodyMp4Path = path.join(srcDir, "recording.body.mp4");
+  const srcMomentsJsonPath = path.join(srcDir, "moments.json");
+  const srcMomentsBodyJsonPath = path.join(srcDir, "moments.body.json");
+  const srcEditPlanPath = path.join(srcDir, "edit-plan.json");
+  const srcNarration = getNarration(sourceSlug);
+  const srcBakedIntroSec = srcNarration?.introBakedIntoVideo
+    ? Number(srcNarration?.bakedIntroDurationMs || 0) / 1000
+    : 0;
+
+  if (!fs.existsSync(srcMp4Path) && !fs.existsSync(srcBodyMp4Path)) {
+    throw new Error(`삽입할 소스 시나리오 '${sourceSlug}'의 녹화 영상 파일이 존재하지 않습니다.`);
+  }
+
+  const hasBodyVideo = fs.existsSync(srcBodyMp4Path);
+  const fullDurationSec = fs.existsSync(srcMp4Path) ? probeVideoDurationSec(srcMp4Path) : 0;
+
+  if (useBodyOnly && hasBodyVideo) {
+    const bodyDurationSec = probeVideoDurationSec(srcBodyMp4Path);
+    const hasMomentsBody = fs.existsSync(srcMomentsBodyJsonPath);
+    return {
+      srcDir,
+      srcVideoPath: srcBodyMp4Path,
+      availDurSec: bodyDurationSec,
+      srcFileBaseOffsetSec: 0,
+      srcMetaOffsetSec: srcBakedIntroSec,
+      srcMomentsPath: hasMomentsBody ? srcMomentsBodyJsonPath : srcMomentsJsonPath,
+      srcMomentsOffsetSec: hasMomentsBody ? 0 : srcBakedIntroSec,
+      srcEditPlanPath,
+      srcNarration,
+      srcBakedIntroSec,
+      hasBodyVideo,
+      fullDurationSec: fullDurationSec || bodyDurationSec,
+    };
+  }
+
+  if (useBodyOnly && srcBakedIntroSec > 0.3) {
+    const availDurSec = Math.max(0, Number((fullDurationSec - srcBakedIntroSec).toFixed(3)));
+    return {
+      srcDir,
+      srcVideoPath: srcMp4Path,
+      availDurSec,
+      srcFileBaseOffsetSec: srcBakedIntroSec,
+      srcMetaOffsetSec: srcBakedIntroSec,
+      srcMomentsPath: srcMomentsJsonPath,
+      srcMomentsOffsetSec: srcBakedIntroSec,
+      srcEditPlanPath,
+      srcNarration,
+      srcBakedIntroSec,
+      hasBodyVideo,
+      fullDurationSec,
+    };
+  }
+
+  return {
+    srcDir,
+    srcVideoPath: fs.existsSync(srcMp4Path) ? srcMp4Path : srcBodyMp4Path,
+    availDurSec: fullDurationSec || probeVideoDurationSec(srcBodyMp4Path),
+    srcFileBaseOffsetSec: 0,
+    srcMetaOffsetSec: 0,
+    srcMomentsPath: srcMomentsJsonPath,
+    srcMomentsOffsetSec: 0,
+    srcEditPlanPath,
+    srcNarration,
+    srcBakedIntroSec,
+    hasBodyVideo,
+    fullDurationSec,
+  };
+}
+
+export function getInsertableSourceInfo(sourceSlug: string): InsertableSourceInfo {
+  const srcDir = path.join(DATA_DIR, sourceSlug);
+  const srcMp4Path = path.join(srcDir, "recording.mp4");
+  const srcBodyMp4Path = path.join(srcDir, "recording.body.mp4");
+  const hasVideo = fs.existsSync(srcMp4Path) || fs.existsSync(srcBodyMp4Path);
+  const hasBodyVideo = fs.existsSync(srcBodyMp4Path);
+  const fullDurationSec = fs.existsSync(srcMp4Path) ? probeVideoDurationSec(srcMp4Path) : 0;
+  const srcNarration = getNarration(sourceSlug);
+  const bakedIntroSec = srcNarration?.introBakedIntoVideo
+    ? Number((Number(srcNarration?.bakedIntroDurationMs || 0) / 1000).toFixed(3))
+    : 0;
+  const hasBodySyncMarker = fs.existsSync(path.join(srcDir, ".body_sync_needed"));
+  const bodyDurationSec =
+    hasBodyVideo && !hasBodySyncMarker
+      ? probeVideoDurationSec(srcBodyMp4Path)
+      : Math.max(0, Number((fullDurationSec - bakedIntroSec).toFixed(3)));
+  const nonIntroCueCount = Array.isArray(srcNarration?.cues)
+    ? srcNarration.cues.filter((c: any) => !c?.isIntro).length
+    : 0;
+
+  let blurCount = 0;
+  try {
+    const epPath = path.join(srcDir, "edit-plan.json");
+    if (fs.existsSync(epPath)) {
+      const ep = JSON.parse(fs.readFileSync(epPath, "utf-8"));
+      if (Array.isArray(ep?.blurRegions)) blurCount = ep.blurRegions.length;
+    }
+  } catch {}
+
+  return {
+    slug: sourceSlug,
+    hasVideo,
+    hasBodyVideo,
+    fullDurationSec: Number((fullDurationSec || bodyDurationSec).toFixed(3)),
+    bodyDurationSec: Number(bodyDurationSec.toFixed(3)),
+    bakedIntroSec,
+    nonIntroCueCount,
+    blurCount,
+  };
+}
+
+function getBlurTimeBoundsSec(r: any, fallbackEndSec: number): { usesMs: boolean; startSec: number; endSec: number } {
+  const usesMs = r?.startMs != null || r?.endMs != null;
+  const startSec = usesMs ? (r.startMs != null && r.startMs > 0 ? Number(r.startMs) / 1000 : 0) : Number(r?.startSec ?? 0);
+  const endSec = usesMs
+    ? r.endMs != null && r.endMs > 0
+      ? Number(r.endMs) / 1000
+      : fallbackEndSec
+    : Number(r?.endSec ?? fallbackEndSec);
+  return { usesMs, startSec, endSec };
+}
+
+function assignBlurTimeBounds(region: any, usesMs: boolean, startSec: number, endSec: number) {
+  const next = { ...region };
+  if (usesMs) {
+    next.startMs = Math.round(Math.max(0, startSec) * 1000);
+    next.endMs = Math.max(next.startMs + 100, Math.round(endSec * 1000));
+  } else {
+    next.startSec = Number(Math.max(0, startSec).toFixed(2));
+    next.endSec = Number(Math.max(next.startSec + 0.05, endSec).toFixed(2));
+  }
+  return next;
+}
+
+function shiftAndSplitBlurRegionsForInsert(
+  blurRegions: any[],
+  atSec: number,
+  insertSec: number,
+  oldDurSec: number,
+  newDurSec: number
+): any[] {
+  if (!Array.isArray(blurRegions) || blurRegions.length === 0) return [];
+  const atMs = Math.round(atSec * 1000);
+  const insertMs = Math.round(insertSec * 1000);
+  const out: any[] = [];
+
+  for (let i = 0; i < blurRegions.length; i++) {
+    const r = blurRegions[i];
+    const { usesMs, startSec, endSec } = getBlurTimeBoundsSec(r, oldDurSec);
+    if (endSec <= startSec + 0.05) continue;
+
+    if (endSec <= atSec + 0.02) {
+      const kfs = Array.isArray(r?.keyframes)
+        ? r.keyframes.filter((kf: any) => Number(kf?.ms ?? 0) <= atMs)
+        : undefined;
+      out.push({ ...r, ...(kfs ? { keyframes: kfs } : {}) });
+    } else if (startSec >= atSec - 0.02) {
+      const kfs = Array.isArray(r?.keyframes)
+        ? r.keyframes.map((kf: any) => ({ ...kf, ms: Number(kf?.ms ?? 0) + insertMs }))
+        : undefined;
+      const shifted = assignBlurTimeBounds(
+        { ...r, ...(kfs ? { keyframes: kfs } : {}) },
+        usesMs,
+        Math.min(newDurSec, startSec + insertSec),
+        Math.min(newDurSec, endSec + insertSec)
+      );
+      out.push(shifted);
+    } else {
+      // Split blur region straddling insertion boundary so it never leaks across the inserted clip
+      const kfsBefore = Array.isArray(r?.keyframes)
+        ? r.keyframes.filter((kf: any) => Number(kf?.ms ?? 0) <= atMs)
+        : undefined;
+      if (atSec - startSec >= 0.1) {
+        out.push(
+          assignBlurTimeBounds({ ...r, ...(kfsBefore ? { keyframes: kfsBefore } : {}) }, usesMs, startSec, atSec)
+        );
+      }
+      const kfsAfter = Array.isArray(r?.keyframes)
+        ? r.keyframes
+            .filter((kf: any) => Number(kf?.ms ?? 0) > atMs)
+            .map((kf: any) => ({ ...kf, ms: Number(kf?.ms ?? 0) + insertMs }))
+        : undefined;
+      if (endSec - atSec >= 0.1) {
+        out.push(
+          assignBlurTimeBounds(
+            {
+              ...r,
+              id: `${r?.id || `blur_${i}`}_split_${Date.now()}_${i}`,
+              ...(kfsAfter ? { keyframes: kfsAfter } : {}),
+            },
+            usesMs,
+            atSec + insertSec,
+            Math.min(newDurSec, endSec + insertSec)
+          )
+        );
+      }
+    }
+  }
+  return out;
+}
+
+function extractSourceBlurRegionsForInsert(
+  srcEditPlanPath: string,
+  srcMetaOffsetSec: number,
+  availDurSec: number,
+  srcStartSec: number,
+  srcEndSec: number,
+  atSec: number,
+  actualInsertSec: number
+): any[] {
+  if (!fs.existsSync(srcEditPlanPath)) return [];
+  try {
+    const srcPlan = JSON.parse(fs.readFileSync(srcEditPlanPath, "utf-8"));
+    const srcBlurs: any[] = Array.isArray(srcPlan?.blurRegions) ? srcPlan.blurRegions : [];
+    const out: any[] = [];
+    const stamp = Date.now();
+    const srcMetaOffsetMs = Math.round(srcMetaOffsetSec * 1000);
+    const srcStartMs = Math.round(srcStartSec * 1000);
+    const srcEndMs = Math.round(srcEndSec * 1000);
+    const atMs = Math.round(atSec * 1000);
+
+    for (let idx = 0; idx < srcBlurs.length; idx++) {
+      const r = srcBlurs[idx];
+      const { usesMs, startSec, endSec } = getBlurTimeBoundsSec(r, availDurSec + srcMetaOffsetSec);
+      const bodyStart = Math.max(0, startSec - srcMetaOffsetSec);
+      const bodyEnd = Math.max(bodyStart, endSec - srcMetaOffsetSec);
+      const clampedStart = Math.max(srcStartSec, bodyStart);
+      const clampedEnd = Math.min(srcEndSec, bodyEnd);
+      if (clampedEnd - clampedStart < 0.08) continue;
+
+      const mappedStart = Number((atSec + (clampedStart - srcStartSec)).toFixed(2));
+      const mappedEnd = Number(
+        Math.min(atSec + actualInsertSec, atSec + (clampedEnd - srcStartSec)).toFixed(2)
+      );
+      if (mappedEnd <= mappedStart + 0.05) continue;
+
+      const mappedKfs = Array.isArray(r?.keyframes)
+        ? r.keyframes
+            .map((kf: any) => {
+              const bodyKfMs = Number(kf?.ms ?? 0) - srcMetaOffsetMs;
+              return { ...kf, bodyKfMs };
+            })
+            .filter((kf: any) => kf.bodyKfMs >= srcStartMs - 50 && kf.bodyKfMs <= srcEndMs + 50)
+            .map(({ bodyKfMs, ...rest }: any) => ({
+              ...rest,
+              ms: Math.max(atMs, atMs + (bodyKfMs - srcStartMs)),
+            }))
+        : undefined;
+
+      const normalizedItem: any = {
+        ...r,
+        id: `ins_${stamp}_${idx}`,
+        ...(mappedKfs && mappedKfs.length > 0 ? { keyframes: mappedKfs } : {}),
+      };
+      if (!usesMs || (r.startSec != null && r.endSec != null)) {
+        normalizedItem.startSec = mappedStart;
+        normalizedItem.endSec = mappedEnd;
+        delete normalizedItem.startMs;
+        delete normalizedItem.endMs;
+      } else {
+        normalizedItem.startMs = Math.round(mappedStart * 1000);
+        normalizedItem.endMs = Math.round(mappedEnd * 1000);
+      }
+      out.push(normalizedItem);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function insertVideoClip(
+  slug: string,
+  options: InsertVideoClipOptions,
+  onProgress?: (percent: number, stage: string) => void
+): Promise<VideoCutResult> {
+  onProgress?.(5, "1/4 대상 영상 및 삽입 클립 분석 중...");
+  const sourceSlug = String(options?.sourceSlug || "").trim();
+  if (!sourceSlug) {
+    throw new Error("삽입할 소스 시나리오를 선택해주세요.");
+  }
+  if (sourceSlug === slug) {
+    throw new Error("자기 자신의 녹화 영상은 끼워넣을 수 없습니다.");
+  }
+
+  const sDir = path.join(DATA_DIR, slug);
+  const targetMp4Path = path.join(sDir, "recording.mp4");
+  if (!fs.existsSync(targetMp4Path)) {
+    throw new Error(`'${slug}' 시나리오의 녹화 파일(recording.mp4)이 존재하지 않습니다.`);
+  }
+
+  const targetDurSec = probeVideoDurationSec(targetMp4Path);
+  if (targetDurSec <= 0.5) {
+    throw new Error("대상 영상 길이를 확인할 수 없거나 영상이 너무 짧습니다.");
+  }
+
+  const atSec = Math.max(0, Math.min(targetDurSec, Number(Number(options.atSec || 0).toFixed(3))));
+  const useBodyOnly = options.useBodyOnly !== false;
+  const includeNarration = options.includeNarration !== false;
+  const includeBlurs = options.includeBlurs !== false;
+
+  await ensureSyncedPureBody(sourceSlug);
+  const srcPaths = resolveInsertSourcePaths(sourceSlug, useBodyOnly);
+  if (srcPaths.availDurSec < 0.2) {
+    throw new Error(`소스 시나리오 '${sourceSlug}'의 사용 가능한 영상 길이가 너무 짧습니다.`);
+  }
+
+  const rawStart =
+    options.srcStartSec != null && Number.isFinite(Number(options.srcStartSec))
+      ? Number(options.srcStartSec)
+      : 0;
+  const rawEnd =
+    options.srcEndSec != null && Number.isFinite(Number(options.srcEndSec))
+      ? Number(options.srcEndSec)
+      : srcPaths.availDurSec;
+  const srcStartSec = Math.max(0, Math.min(srcPaths.availDurSec, Number(rawStart.toFixed(3))));
+  const srcEndSec = Math.max(0, Math.min(srcPaths.availDurSec, Number(rawEnd.toFixed(3))));
+  const clipDurSec = Number((srcEndSec - srcStartSec).toFixed(3));
+  if (!Number.isFinite(clipDurSec) || clipDurSec < 0.2) {
+    throw new Error("삽입할 소스 구간은 최소 0.2초 이상이어야 합니다.");
+  }
+
+  const existingNarration = getNarration(slug);
+  if (!options.skipHistoryAndBackup) {
+    const bakedIntroMs = existingNarration?.introBakedIntoVideo
+      ? Number(existingNarration?.bakedIntroDurationMs || 0)
+      : 0;
+    if (bakedIntroMs > 500 && atSec < bakedIntroMs / 1000 - 0.15) {
+      const introEndStr = (bakedIntroMs / 1000).toFixed(1);
+      throw new Error(
+        `오프닝 소개 슬라이드 구간(0.0s ~ ${introEndStr}s) 안에는 다른 녹화를 끼워넣을 수 없습니다. (${introEndStr}s 이후 본문 위치 지정)`
+      );
+    }
+    backupFilesBeforeEdit(sDir, slug);
+  }
+
+  const targetMeta = probeClipMeta(targetMp4Path);
+  const srcMeta = probeClipMeta(srcPaths.srcVideoPath);
+  const targetW = targetMeta.width || 1920;
+  const targetH = targetMeta.height || 1080;
+  const targetFps = parseFrameRateNum(targetMeta.rFrameRate) >= 50 ? 60 : 30;
+  const targetPixFmt = targetMeta.pixFmt === "yuvj420p" ? "yuvj420p" : "yuv420p";
+
+  const keepBefore = atSec > 0.05;
+  const keepAfter = targetDurSec - atSec > 0.05;
+  const trimStart = Number((srcPaths.srcFileBaseOffsetSec + srcStartSec).toFixed(3));
+  const trimEnd = Number((srcPaths.srcFileBaseOffsetSec + srcEndSec).toFixed(3));
+
+  const filterParts: string[] = [];
+  const concatPairs: string[] = [];
+  const hasAudioOut = targetMeta.hasAudio;
+  const targetSampleRate = targetMeta.sampleRate > 0 ? targetMeta.sampleRate : 44100;
+
+  if (keepBefore) {
+    filterParts.push(`[0:v]trim=start=0:end=${atSec.toFixed(3)},setpts=PTS-STARTPTS,fps=${targetFps},setsar=1,format=${targetPixFmt}[v0]`);
+    concatPairs.push("[v0]");
+    if (hasAudioOut) {
+      filterParts.push(
+        `[0:a]atrim=start=0:end=${atSec.toFixed(3)},asetpts=PTS-STARTPTS,aformat=sample_rates=${targetSampleRate}:channel_layouts=stereo[a0]`
+      );
+      concatPairs.push("[a0]");
+    }
+  }
+
+  filterParts.push(
+    `[1:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},setpts=PTS-STARTPTS,scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${targetFps},setsar=1,format=${targetPixFmt}[v1]`
+  );
+  concatPairs.push("[v1]");
+  if (hasAudioOut) {
+    if (srcMeta.hasAudio) {
+      filterParts.push(
+        `[1:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=async=1,aformat=sample_rates=${targetSampleRate}:channel_layouts=stereo[a1]`
+      );
+    } else {
+      filterParts.push(
+        `anullsrc=channel_layout=stereo:sample_rate=${targetSampleRate},atrim=duration=${clipDurSec.toFixed(3)},asetpts=PTS-STARTPTS[a1]`
+      );
+    }
+    concatPairs.push("[a1]");
+  }
+
+  if (keepAfter) {
+    filterParts.push(`[0:v]trim=start=${atSec.toFixed(3)},setpts=PTS-STARTPTS,fps=${targetFps},setsar=1,format=${targetPixFmt}[v2]`);
+    concatPairs.push("[v2]");
+    if (hasAudioOut) {
+      filterParts.push(
+        `[0:a]atrim=start=${atSec.toFixed(3)},asetpts=PTS-STARTPTS,aformat=sample_rates=${targetSampleRate}:channel_layouts=stereo[a2]`
+      );
+      concatPairs.push("[a2]");
+    }
+  }
+
+  const segCount = (keepBefore ? 1 : 0) + 1 + (keepAfter ? 1 : 0);
+  filterParts.push(`${concatPairs.join("")}concat=n=${segCount}:v=1:a=${hasAudioOut ? 1 : 0}[vout]${hasAudioOut ? "[aout]" : ""}`);
+
+  const tmpOut = path.join(sDir, "recording_insert_tmp.mp4");
+  const ffmpegArgs = [
+    "-y",
+    "-v",
+    "error",
+    "-i",
+    targetMp4Path,
+    "-i",
+    srcPaths.srcVideoPath,
+    "-filter_complex",
+    filterParts.join(";"),
+    "-map",
+    "[vout]",
+    ...(hasAudioOut ? ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"] : ["-an"]),
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "18",
+    "-pix_fmt",
+    targetPixFmt,
+    "-g",
+    String(targetFps),
+    "-movflags",
+    "+faststart",
+    tmpOut,
+  ];
+
+  onProgress?.(18, `2/4 FFmpeg 클립 삽입 및 포맷 정합 인코딩 중 (${sourceSlug}, +${clipDurSec.toFixed(1)}s)...`);
+  await runFfmpegWithProgress(
+    ffmpegArgs,
+    Math.max(1000, Math.round((targetDurSec + clipDurSec) * 1000)),
+    `2/4 FFmpeg '${sourceSlug}' 클립 삽입 중...`,
+    "FFmpeg 클립 삽입 실패",
+    tmpOut,
+    onProgress
+  );
+
+  const editPlanPath = path.join(sDir, "edit-plan.json");
+  let prevBlurRegions: any[] = [];
+  if (fs.existsSync(editPlanPath)) {
+    try {
+      const prevEditPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+      if (Array.isArray(prevEditPlan?.blurRegions)) {
+        prevBlurRegions = prevEditPlan.blurRegions;
+      }
+    } catch {}
+  }
+
+  onProgress?.(74, "3/4 모멘트 · 블러 · 줌 타임라인 동기화 중...");
+  replaceFileSafeWindows(tmpOut, targetMp4Path);
+  syncPublicRecordingCopy(slug, targetMp4Path);
+  try {
+    fs.writeFileSync(path.join(sDir, ".body_sync_needed"), String(Date.now()), "utf-8");
+  } catch {}
+
+  const newDurSec = probeVideoDurationSec(targetMp4Path) || Number((targetDurSec + clipDurSec).toFixed(3));
+  const actualInsertSec = newDurSec > targetDurSec ? Number((newDurSec - targetDurSec).toFixed(3)) : clipDurSec;
+  const newDurMs = Math.round(newDurSec * 1000);
+  const atMs = Math.round(atSec * 1000);
+  const actualInsertMs = Math.round(actualInsertSec * 1000);
+  const srcStartMs = Math.round(srcStartSec * 1000);
+  const srcEndMs = Math.round(srcEndSec * 1000);
+  const srcMomentsOffsetMs = Math.round(srcPaths.srcMomentsOffsetSec * 1000);
+
+  if (!options.skipHistoryAndBackup) {
+    const origMp4Path = path.join(sDir, "recording.orig.mp4");
+    const origDurSec = fs.existsSync(origMp4Path) ? probeVideoDurationSec(origMp4Path) || targetDurSec : targetDurSec;
+    let origBakedIntroSec: number | undefined;
+    let currentBakedIntroSec: number | undefined;
+    try {
+      currentBakedIntroSec = existingNarration?.introBakedIntoVideo
+        ? Number(existingNarration?.bakedIntroDurationMs || 0) / 1000
+        : 0;
+      const origNarPath = path.join(sDir, "narration.orig.json");
+      const origNar = fs.existsSync(origNarPath) ? JSON.parse(fs.readFileSync(origNarPath, "utf-8")) : null;
+      origBakedIntroSec = origNar?.introBakedIntoVideo
+        ? Number(origNar?.bakedIntroDurationMs || 0) / 1000
+        : currentBakedIntroSec;
+    } catch {}
+    appendInsertEntryToHistory(
+      sDir,
+      origDurSec,
+      atSec,
+      actualInsertSec,
+      {
+        sourceSlug,
+        srcStartSec,
+        srcEndSec,
+        useBodyOnly,
+        includeNarration,
+        includeBlurs,
+      },
+      { origBakedIntroSec, currentBakedIntroSec }
+    );
+  }
+
+  // 1) Splice & shift moments.json
+  const momentsPath = path.join(sDir, "moments.json");
+  let momentsData: any = null;
+  if (fs.existsSync(momentsPath)) {
+    try {
+      momentsData = JSON.parse(fs.readFileSync(momentsPath, "utf-8"));
+      const targetMoments: any[] = Array.isArray(momentsData?.moments) ? momentsData.moments : [];
+      const shiftedTargetMoments = targetMoments.map((m: any) => {
+        const ts = Number(m?.timestamp || 0);
+        return {
+          ...m,
+          timestamp: ts >= atMs ? Math.min(newDurMs, ts + actualInsertMs) : ts,
+        };
+      });
+
+      const insertedMoments: any[] = [];
+      if (fs.existsSync(srcPaths.srcMomentsPath)) {
+        try {
+          const srcMomentsJson = JSON.parse(fs.readFileSync(srcPaths.srcMomentsPath, "utf-8"));
+          const rawSrcMoments: any[] = Array.isArray(srcMomentsJson?.moments) ? srcMomentsJson.moments : [];
+          for (const sm of rawSrcMoments) {
+            const bBodyMs = Number(sm?.timestamp || 0) - srcMomentsOffsetMs;
+            if (bBodyMs < srcStartMs - 100 || bBodyMs > srcEndMs + 100) continue;
+            const mappedTs = Math.max(
+              atMs,
+              Math.min(atMs + actualInsertMs, atMs + Math.max(0, bBodyMs - srcStartMs))
+            );
+            insertedMoments.push({
+              ...sm,
+              timestamp: mappedTs,
+              description: sm?.description ? `[삽입:${sourceSlug}] ${sm.description}` : `[삽입:${sourceSlug}]`,
+            });
+          }
+        } catch {}
+      }
+
+      const combinedMoments = [...shiftedTargetMoments, ...insertedMoments]
+        .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0))
+        .map((m, idx) => ({ ...m, id: idx + 1 }));
+      momentsData.moments = combinedMoments;
+
+      if (Array.isArray(momentsData.sensitiveElements)) {
+        momentsData.sensitiveElements = momentsData.sensitiveElements.map((se: any) => {
+          const s = Number(se.startMs || 0);
+          const e = Number(se.endMs || 0);
+          const kfs = Array.isArray(se.keyframes)
+            ? se.keyframes.map((kf: any) => {
+                const km = Number(kf?.ms || 0);
+                return { ...kf, ms: km >= atMs ? Math.min(newDurMs, km + actualInsertMs) : km };
+              })
+            : se.keyframes;
+          return {
+            ...se,
+            startMs: s >= atMs ? Math.min(newDurMs, s + actualInsertMs) : s,
+            endMs: e >= atMs ? Math.min(newDurMs, e + actualInsertMs) : e,
+            keyframes: kfs,
+          };
+        });
+      }
+
+      for (const spanKey of ["loadingSpans", "selfHealSpans"] as const) {
+        if (Array.isArray(momentsData[spanKey])) {
+          momentsData[spanKey] = momentsData[spanKey].map((sp: any) => {
+            const rawS = Number(sp.startMs || 0);
+            const rawE = Number(sp.endMs || 0);
+            return {
+              ...sp,
+              startMs: rawS >= atMs ? Math.min(newDurMs, rawS + actualInsertMs) : rawS,
+              endMs: rawE >= atMs ? Math.min(newDurMs, rawE + actualInsertMs) : rawE,
+            };
+          });
+        }
+      }
+
+      momentsData.metadata = {
+        ...(momentsData.metadata || {}),
+        totalDurationMs: newDurMs,
+        calibratedToVideoDurationMs: newDurMs,
+      };
+      fs.writeFileSync(momentsPath, JSON.stringify(momentsData, null, 2), "utf-8");
+    } catch (e) {
+      console.warn("[VideoInsert] moments.json 업데이트 경고:", e);
+    }
+  }
+
+  // 2) Rebuild edit-plan.json zoom segments + split/merge blurRegions
+  await runCommandAsync("python", [path.join(ROOT_DIR, "scripts", "build-edit-plan.py"), slug, "--keep-last"], {
+    cwd: ROOT_DIR,
+  });
+
+  let editPlan: any = null;
+  if (fs.existsSync(editPlanPath)) {
+    try {
+      editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+      const fps = Number(editPlan.fps || 60);
+      const exactRawFrames = Math.max(60, Math.round(newDurSec * fps));
+      editPlan.rawDurationFrames = exactRawFrames;
+      editPlan.totalDurationFrames = exactRawFrames;
+
+      const shiftedTargetBlurs = shiftAndSplitBlurRegionsForInsert(
+        prevBlurRegions,
+        atSec,
+        actualInsertSec,
+        targetDurSec,
+        newDurSec
+      );
+      const extractedSrcBlurs = includeBlurs
+        ? extractSourceBlurRegionsForInsert(
+            srcPaths.srcEditPlanPath,
+            srcPaths.srcMetaOffsetSec,
+            srcPaths.availDurSec,
+            srcStartSec,
+            srcEndSec,
+            atSec,
+            actualInsertSec
+          )
+        : [];
+      const mergedBlurs = [...shiftedTargetBlurs, ...extractedSrcBlurs];
+      if (mergedBlurs.length > 0) {
+        editPlan.blurRegions = mergedBlurs;
+      }
+      delete editPlan.timeRegions;
+      fs.writeFileSync(editPlanPath, JSON.stringify(editPlan, null, 2), "utf-8");
+    } catch {}
+  }
+
+  // 3) Shift target narration + copy source cues & MP3s independently
+  onProgress?.(84, "4/4 대본 및 음성 MP3 병합 동기화 중...");
+  const srcMetaOffsetMs = Math.round(srcPaths.srcMetaOffsetSec * 1000);
+  const srcRawCues: any[] =
+    includeNarration && Array.isArray(srcPaths.srcNarration?.cues)
+      ? srcPaths.srcNarration.cues.filter((c: any) => (useBodyOnly ? !c?.isIntro : true))
+      : [];
+  const extractedSrcCues: any[] = [];
+  if (srcRawCues.length > 0) {
+    const srcAudioDir = path.join(srcPaths.srcDir, "audio");
+    const srcPubDir = path.join(PUBLIC_DIR, "narration", sourceSlug);
+    const dstAudioDir = path.join(sDir, "audio");
+    const dstPubDir = path.join(PUBLIC_DIR, "narration", slug);
+    const stamp = Date.now();
+
+    for (let idx = 0; idx < srcRawCues.length; idx++) {
+      const c = srcRawCues[idx];
+      const vStart = Number(c.videoStartMs ?? c.startMs ?? 0);
+      const bBodyStartMs = vStart - srcMetaOffsetMs;
+      if (bBodyStartMs < srcStartMs - 150 || bBodyStartMs > srcEndMs - 50) continue;
+
+      const mappedVStart = Math.round(
+        atMs + Math.max(0, Math.min(Math.max(0, actualInsertMs - 200), bBodyStartMs - srcStartMs))
+      );
+
+      let nextHoldStart = c.holdStartVideoMs;
+      let nextHoldEnd = c.holdEndVideoMs;
+      if (typeof nextHoldStart === "number" && typeof nextHoldEnd === "number") {
+        const hsBody = nextHoldStart - srcMetaOffsetMs;
+        const heBody = nextHoldEnd - srcMetaOffsetMs;
+        nextHoldStart = Math.round(atMs + Math.max(0, Math.min(actualInsertMs, hsBody - srcStartMs)));
+        nextHoldEnd = Math.round(atMs + Math.max(0, Math.min(actualInsertMs, heBody - srcStartMs)));
+        if (nextHoldEnd <= nextHoldStart) {
+          nextHoldStart = undefined;
+          nextHoldEnd = undefined;
+        }
+      }
+
+      let copiedAudioFile: string | undefined;
+      if (c.audioFile) {
+        const audioBaseName = path.basename(String(c.audioFile));
+        const candidates = [path.join(srcAudioDir, audioBaseName), path.join(srcPubDir, audioBaseName)];
+        const existingAudioSrc = candidates.find((p) => fs.existsSync(p));
+        if (existingAudioSrc) {
+          const ext = path.extname(audioBaseName) || ".mp3";
+          const safeSrcTag = sourceSlug.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24) || "clip";
+          const newFileName = `ins_${safeSrcTag}_${stamp}_${idx}${ext}`;
+          fs.mkdirSync(dstAudioDir, { recursive: true });
+          fs.mkdirSync(dstPubDir, { recursive: true });
+          // Always copy (never hardlink) across scenarios so edits stay isolated
+          fs.copyFileSync(existingAudioSrc, path.join(dstAudioDir, newFileName));
+          fs.copyFileSync(existingAudioSrc, path.join(dstPubDir, newFileName));
+          copiedAudioFile = `narration/${slug}/${newFileName}`;
+        }
+      }
+
+      extractedSrcCues.push({
+        ...c,
+        videoStartMs: mappedVStart,
+        startMs: mappedVStart,
+        audioFile: copiedAudioFile,
+        holdStartVideoMs: nextHoldStart,
+        holdEndVideoMs: nextHoldEnd,
+      });
+    }
+  }
+
+  let updatedNarration: any = existingNarration || null;
+  if (existingNarration || extractedSrcCues.length > 0) {
+    const baseNar = existingNarration || {
+      slug,
+      voice: srcPaths.srcNarration?.voice || "ko-KR-SunHiNeural",
+      rate: srcPaths.srcNarration?.rate || "+0%",
+      pitch: srcPaths.srcNarration?.pitch || "+0Hz",
+      style: srcPaths.srcNarration?.style || "friendly",
+      enabled: true,
+      showSubtitles: true,
+      cues: [],
+      updatedAt: new Date().toISOString(),
+    };
+    const origCues: any[] = Array.isArray(baseNar.cues) ? baseNar.cues : [];
+    const shiftedTargetCues = origCues.map((c: any) => {
+      const vStart = Number(c.videoStartMs ?? c.startMs ?? 0);
+      const shouldShift = !c.isIntro && vStart >= atMs;
+      const newVStart = shouldShift ? Math.min(Math.max(0, newDurMs - 300), vStart + actualInsertMs) : vStart;
+      let nextHoldStart = c.holdStartVideoMs;
+      let nextHoldEnd = c.holdEndVideoMs;
+      if (typeof nextHoldStart === "number" && typeof nextHoldEnd === "number" && nextHoldStart >= atMs) {
+        nextHoldStart = Math.min(newDurMs, nextHoldStart + actualInsertMs);
+        nextHoldEnd = Math.min(newDurMs, nextHoldEnd + actualInsertMs);
+      }
+      return {
+        ...c,
+        videoStartMs: newVStart,
+        startMs: newVStart,
+        holdStartVideoMs: nextHoldStart,
+        holdEndVideoMs: nextHoldEnd,
+      };
+    });
+
+    const introCues = shiftedTargetCues.filter((c: any) => Boolean(c.isIntro));
+    const bodyCues = [...shiftedTargetCues.filter((c: any) => !c.isIntro), ...extractedSrcCues].sort(
+      (a, b) => Number(a.videoStartMs ?? a.startMs ?? 0) - Number(b.videoStartMs ?? b.startMs ?? 0)
+    );
+    const mergedCues = [...introCues, ...bodyCues].map((c, idx) => ({ ...c, id: idx + 1 }));
+    updatedNarration = saveNarrationFile(slug, { ...baseNar, cues: mergedCues });
+  }
+
+  // 4) Clean stale rendered MP4 outputs (newly inserted frames require full render)
+  let renderedVideoUpdated = false;
+  let isMergedScenario = false;
+  const bpCheckPath = path.join(sDir, "browse-plan.json");
+  if (fs.existsSync(bpCheckPath)) {
+    try {
+      const bpObj = JSON.parse(fs.readFileSync(bpCheckPath, "utf-8"));
+      if (Array.isArray(bpObj?.mergedFromSlugs) && bpObj.mergedFromSlugs.length > 0) {
+        isMergedScenario = true;
+      }
+    } catch {}
+  }
+
+  const staleRendered = path.join(ROOT_DIR, "output", `${slug}.mp4`);
+  const baseMp4Path = path.join(sDir, "rendered.base.mp4");
+  const baseJsonPath = path.join(sDir, "rendered.base.json");
+  if (isMergedScenario) {
+    try {
+      linkOrCopyFileSafe(targetMp4Path, staleRendered);
+      linkOrCopyFileSafe(targetMp4Path, path.join(sDir, "merged.orig.mp4"));
+      renderedVideoUpdated = true;
+    } catch {}
+  } else {
+    for (const stalePath of [staleRendered, baseMp4Path, baseJsonPath]) {
+      if (fs.existsSync(stalePath)) {
+        try {
+          fs.unlinkSync(stalePath);
+        } catch {}
+      }
+    }
+  }
+
+  if (fs.existsSync(editPlanPath)) {
+    try {
+      editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+    } catch {}
+  }
+
+  const renderInvalidateReason = !renderedVideoUpdated
+    ? "새 녹화 구간이 끼워넣어져 최종 MP4 재렌더링이 필요합니다."
+    : undefined;
+  onProgress?.(100, `클립 삽입 완료! ('${sourceSlug}' +${actualInsertSec.toFixed(1)}s)`);
+  return {
+    success: true,
+    oldDurationSec: targetDurSec,
+    newDurationSec: newDurSec,
+    cutDurationSec: 0,
+    extendDurationSec: actualInsertSec,
+    renderedVideoUpdated,
+    ...(renderInvalidateReason ? { renderInvalidateReason } : {}),
+    editStatus: getVideoEditStatus(slug),
+    moments: momentsData,
+    editPlan,
+    narration: updatedNarration,
+  };
 }
 
 export function restoreVideoBackup(slug: string, mode: "undo" | "orig"): VideoCutResult {
@@ -1546,7 +2521,11 @@ export function restoreVideoBackup(slug: string, mode: "undo" | "orig"): VideoCu
   const restoreBackupPair = (backupFile: string, targetFile: string) => {
     if (!fs.existsSync(backupFile)) return false;
     if (backupFile.endsWith(".mp4")) {
-      linkOrCopyFileSafe(backupFile, targetFile);
+      if (mode === "undo") {
+        replaceFileSafeWithNewInode(backupFile, targetFile);
+      } else {
+        linkOrCopyFileSafe(backupFile, targetFile);
+      }
       return true;
     }
     if (mode === "undo") {
@@ -1617,6 +2596,13 @@ export function restoreVideoBackup(slug: string, mode: "undo" | "orig"): VideoCu
 
   // If restored to original, clean up both .orig and .undo backups so state is clean
   if (mode === "orig") {
+    deleteVideoEditHistory(sDir);
+    const editsUndo = path.join(sDir, VIDEO_EDITS_UNDO_FILENAME);
+    if (fs.existsSync(editsUndo)) {
+      try {
+        fs.unlinkSync(editsUndo);
+      } catch {}
+    }
     const allBackupBases = [...files, "rendered.base.mp4", "rendered.base.json", "rendered.mp4"];
     for (const sfx of [".orig", ".undo"]) {
       for (const f of allBackupBases) {
@@ -1629,6 +2615,14 @@ export function restoreVideoBackup(slug: string, mode: "undo" | "orig"): VideoCu
           } catch {}
         }
       }
+    }
+  } else {
+    const editsUndo = path.join(sDir, VIDEO_EDITS_UNDO_FILENAME);
+    const editsCur = path.join(sDir, VIDEO_EDITS_FILENAME);
+    if (fs.existsSync(editsUndo)) {
+      replaceFileSafeWithNewInode(editsUndo, editsCur);
+    } else {
+      deleteVideoEditHistory(sDir);
     }
   }
   const newDurSec = probeVideoDurationSec(mp4Path);
@@ -1652,6 +2646,471 @@ export function restoreVideoBackup(slug: string, mode: "undo" | "orig"): VideoCu
     moments: readJsonSafe(path.join(sDir, "moments.json")),
     editPlan: readJsonSafe(path.join(sDir, "edit-plan.json")),
     narration: readJsonSafe(path.join(sDir, "narration.json")),
+  };
+}
+
+function areBlurListsEquivalent(a: any[], b: any[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ba = a[i] || {};
+    const bb = b[i] || {};
+    if (
+      Math.abs(Number(ba.startSec || 0) - Number(bb.startSec || 0)) > 0.12 ||
+      Math.abs(Number(ba.endSec || 0) - Number(bb.endSec || 0)) > 0.12 ||
+      Math.abs(Number(ba.x || 0) - Number(bb.x || 0)) > 0.005 ||
+      Math.abs(Number(ba.y || 0) - Number(bb.y || 0)) > 0.005 ||
+      Math.abs(Number(ba.width || 0) - Number(bb.width || 0)) > 0.005 ||
+      Math.abs(Number(ba.height || 0) - Number(bb.height || 0)) > 0.005 ||
+      String(ba.style || "blur") !== String(bb.style || "blur") ||
+      Number(ba.intensity ?? 18) !== Number(bb.intensity ?? 18)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function restoreSpecificVideoEdit(
+  slug: string,
+  editId: string,
+  onProgress?: (percent: number, stage: string) => void,
+  options?: { fastSyncRendered?: boolean }
+): Promise<VideoCutResult> {
+  const sDir = path.join(DATA_DIR, slug);
+  const mp4Path = path.join(sDir, "recording.mp4");
+  const origMp4Path = path.join(sDir, "recording.orig.mp4");
+  const origMomentsPath = path.join(sDir, "moments.orig.json");
+  const origEditPlanPath = path.join(sDir, "edit-plan.orig.json");
+  const origNarrationPath = path.join(sDir, "narration.orig.json");
+
+  if (!fs.existsSync(origMp4Path)) {
+    throw new Error("복원할 최초 원본 백업(recording.orig.mp4)이 없습니다.");
+  }
+  const history = readVideoEditHistory(sDir);
+  if (!history || history.entries.length === 0) {
+    throw new Error("개별 복원할 편집 이력(video-edits.json)이 없습니다.");
+  }
+  const targetEntry = history.entries.find((e) => e.id === editId);
+  if (!targetEntry) {
+    throw new Error("선택한 편집 구간을 찾을 수 없습니다.");
+  }
+
+  onProgress?.(6, "1/4 선택 복원 준비 및 현재 편집 상태 백업 중...");
+  const oldDurSec = probeVideoDurationSec(mp4Path);
+  const oldEntries = history.entries;
+  const remainingEntries = oldEntries.filter(
+    (e) => e.id !== editId && !(e.kind === "clip-cut" && e.parentEditId === editId)
+  );
+
+  // Pre-validate remaining insert entries before modifying active files
+  for (const rem of remainingEntries) {
+    if (rem.kind === "insert") {
+      const remSource = String(rem.sourceSlug || "").trim();
+      const srcDir = path.join(DATA_DIR, remSource);
+      if (
+        !remSource ||
+        (!fs.existsSync(path.join(srcDir, "recording.mp4")) && !fs.existsSync(path.join(srcDir, "recording.body.mp4")))
+      ) {
+        throw new Error(
+          `함께 유지해야 할 삽입 소스 시나리오 '${remSource || "(알 수 없음)"}'의 녹화 파일이 없어 선택 복원을 진행할 수 없습니다.`
+        );
+      }
+    }
+  }
+
+  // Save .undo snapshot of current state so this selective restore itself can be undone
+  backupFilesBeforeEdit(sDir, slug);
+
+  // Capture post-cut user modifications (blurRegions + edited narration cues) mapped back to .orig coordinates
+  const readJsonSafe = (p: string) => {
+    if (!fs.existsSync(p)) return undefined;
+    try {
+      return JSON.parse(fs.readFileSync(p, "utf-8"));
+    } catch {
+      return undefined;
+    }
+  };
+
+  const curEditPlan = readJsonSafe(path.join(sDir, "edit-plan.json"));
+  const origEditPlan = readJsonSafe(origEditPlanPath);
+  const curBlurs: any[] = Array.isArray(curEditPlan?.blurRegions) ? curEditPlan.blurRegions : [];
+  const origBlurs: any[] = Array.isArray(origEditPlan?.blurRegions) ? origEditPlan.blurRegions : [];
+  const origDurSec = probeVideoDurationSec(origMp4Path) || history.originalDurationSec || oldDurSec;
+
+  const curNarration = getNarration(slug);
+  const origNarration = readJsonSafe(origNarrationPath);
+  const origBakedSec = Number(
+    history.origBakedIntroSec ?? ((origNarration?.introBakedIntoVideo ? Number(origNarration?.bakedIntroDurationMs || 0) : 0) / 1000)
+  );
+  const curBakedSec = curNarration?.introBakedIntoVideo ? Number(curNarration?.bakedIntroDurationMs || 0) / 1000 : origBakedSec;
+  const slideShiftSec = Math.abs(curBakedSec - origBakedSec) > 0.05 ? Number((curBakedSec - origBakedSec).toFixed(3)) : 0;
+  const mapCurBodySecToOrig = (curSec: number) => {
+    const adj = slideShiftSec !== 0 && curSec >= curBakedSec - 0.1 ? Math.max(origBakedSec, curSec - slideShiftSec) : curSec;
+    return mapCurrentSecToOrigSec(adj, oldEntries);
+  };
+
+  const remappedOrigBlurs = curBlurs
+    .map((b: any) => {
+      const { usesMs, startSec: rawS, endSec: rawE } = getBlurTimeBoundsSec(b, oldDurSec);
+      const sOrig = mapCurBodySecToOrig(rawS);
+      const eOrig = mapCurBodySecToOrig(rawE);
+      const clampedS = Number(Math.max(0, Math.min(origDurSec, sOrig)).toFixed(2));
+      const clampedE = Number(Math.max(0, Math.min(origDurSec, eOrig)).toFixed(2));
+      const mappedKfs = Array.isArray(b.keyframes)
+        ? b.keyframes.map((kf: any) => ({
+            ...kf,
+            ms: Math.round(Math.max(0, Math.min(origDurSec, mapCurBodySecToOrig(Number(kf?.ms ?? 0) / 1000))) * 1000),
+          }))
+        : undefined;
+      const nextBlur: any = {
+        ...b,
+        ...(mappedKfs ? { keyframes: mappedKfs } : {}),
+      };
+      if (usesMs && b.startSec == null && b.endSec == null) {
+        nextBlur.startMs = Math.round(clampedS * 1000);
+        nextBlur.endMs = Math.round(clampedE * 1000);
+      } else {
+        nextBlur.startSec = clampedS;
+        nextBlur.endSec = clampedE;
+        delete nextBlur.startMs;
+        delete nextBlur.endMs;
+      }
+      return nextBlur;
+    })
+    .filter((b: any) => {
+      const bounds = getBlurTimeBoundsSec(b, origDurSec);
+      return bounds.endSec > bounds.startSec + 0.05;
+    });
+
+  const normalizedOrigBlursForCompare = origBlurs.map((b: any) => {
+    const bounds = getBlurTimeBoundsSec(b, origDurSec);
+    return { ...b, startSec: bounds.startSec, endSec: bounds.endSec };
+  });
+  const normalizedRemappedForCompare = remappedOrigBlurs.map((b: any) => {
+    const bounds = getBlurTimeBoundsSec(b, origDurSec);
+    return { ...b, startSec: bounds.startSec, endSec: bounds.endSec };
+  });
+  const blurChangedSinceOrig = !areBlurListsEquivalent(normalizedRemappedForCompare, normalizedOrigBlursForCompare);
+
+  let narrationTextModified = false;
+  const origSlideSig = (origNarration as any)?._bakedSlideSig;
+  const curSlideSig = (curNarration as any)?._bakedSlideSig;
+  const slideNeedsRebake = Boolean(
+    curNarration &&
+      origNarration &&
+      (slideShiftSec !== 0 ||
+        (curSlideSig && origSlideSig && curSlideSig !== origSlideSig) ||
+        Boolean(curNarration.introBakedIntoVideo) !== Boolean(origNarration.introBakedIntoVideo))
+  );
+
+  const preservedCueEdits: Array<{ origMs: number; cue: any }> = [];
+  if (curNarration && Array.isArray(curNarration.cues)) {
+    for (const c of curNarration.cues) {
+      const curSec = Number(c.videoStartMs ?? c.startMs ?? 0) / 1000;
+      const origMs = Math.round(mapCurBodySecToOrig(curSec) * 1000);
+      preservedCueEdits.push({ origMs, cue: c });
+    }
+  }
+
+  // Restore .orig master files onto active files (keeping .orig intact for future selective restores)
+  linkOrCopyFileSafe(origMp4Path, mp4Path);
+  for (const [srcP, dstP] of [
+    [origMomentsPath, path.join(sDir, "moments.json")],
+    [origEditPlanPath, path.join(sDir, "edit-plan.json")],
+    [origNarrationPath, path.join(sDir, "narration.json")],
+    [path.join(sDir, "rendered.base.orig.json"), path.join(sDir, "rendered.base.json")],
+  ] as const) {
+    if (fs.existsSync(srcP)) {
+      try {
+        if (fs.existsSync(dstP)) fs.unlinkSync(dstP);
+      } catch {}
+      fs.copyFileSync(srcP, dstP);
+    }
+  }
+  const origBaseMp4 = path.join(sDir, "rendered.base.orig.mp4");
+  const curBaseMp4 = path.join(sDir, "rendered.base.mp4");
+  if (fs.existsSync(origBaseMp4)) {
+    linkOrCopyFileSafe(origBaseMp4, curBaseMp4);
+  } else if (fs.existsSync(curBaseMp4)) {
+    try {
+      fs.unlinkSync(curBaseMp4);
+    } catch {}
+  }
+
+  // Merge preserved blurRegions back onto restored .orig edit-plan.json
+  const activeEditPlanPath = path.join(sDir, "edit-plan.json");
+  const restoredEditPlan = readJsonSafe(activeEditPlanPath);
+  if (restoredEditPlan && blurChangedSinceOrig) {
+    restoredEditPlan.blurRegions = remappedOrigBlurs;
+    fs.writeFileSync(activeEditPlanPath, JSON.stringify(restoredEditPlan, null, 2), "utf-8");
+  }
+
+  // Merge preserved narration settings & surviving cue edits back onto restored .orig narration.json
+  let mergedOrigNarration: any = origNarration ? { ...origNarration } : undefined;
+  if (mergedOrigNarration && curNarration) {
+    mergedOrigNarration = {
+      ...mergedOrigNarration,
+      voice: curNarration.voice ?? mergedOrigNarration.voice,
+      rate: curNarration.rate ?? mergedOrigNarration.rate,
+      pitch: curNarration.pitch ?? mergedOrigNarration.pitch,
+      style: curNarration.style ?? mergedOrigNarration.style,
+      enabled: curNarration.enabled ?? mergedOrigNarration.enabled,
+      showSubtitles: curNarration.showSubtitles ?? mergedOrigNarration.showSubtitles,
+      showIntroToc: curNarration.showIntroToc ?? mergedOrigNarration.showIntroToc,
+      introToc: curNarration.introToc ?? mergedOrigNarration.introToc,
+      siteBrand: curNarration.siteBrand ?? mergedOrigNarration.siteBrand,
+      briefHint: curNarration.briefHint ?? mergedOrigNarration.briefHint,
+    };
+    if (Array.isArray(mergedOrigNarration.cues)) {
+      const usedIdx = new Set<number>();
+      mergedOrigNarration.cues = mergedOrigNarration.cues.map((oc: any) => {
+        const ocMs = Number(oc.videoStartMs ?? oc.startMs ?? 0);
+        let bestIdx = -1;
+        let bestDist = 801;
+        for (let i = 0; i < preservedCueEdits.length; i++) {
+          if (usedIdx.has(i)) continue;
+          const p = preservedCueEdits[i];
+          if (Boolean(p.cue.isIntro) !== Boolean(oc.isIntro)) continue;
+          const d = Math.abs(p.origMs - ocMs);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx >= 0) {
+          usedIdx.add(bestIdx);
+          const edited = preservedCueEdits[bestIdx].cue;
+          if ((edited.text || "").trim() !== (oc.text || "").trim()) {
+            narrationTextModified = true;
+          }
+          return {
+            ...oc,
+            text: edited.text,
+            audioFile: edited.audioFile ?? oc.audioFile,
+            audioDurationMs: edited.audioDurationMs ?? oc.audioDurationMs,
+            _ttsSig: edited._ttsSig ?? oc._ttsSig,
+            extraHoldMs: edited.extraHoldMs ?? oc.extraHoldMs,
+            holdAtStart: edited.holdAtStart ?? oc.holdAtStart,
+          };
+        }
+        return oc;
+      });
+      // Preserve newly added user cues that weren't part of original .orig cues (excluding cues copied from deleted inserts)
+      for (let i = 0; i < preservedCueEdits.length; i++) {
+        if (usedIdx.has(i)) continue;
+        const p = preservedCueEdits[i];
+        const audioStr = String(p.cue.audioFile || "");
+        if (audioStr.includes("/ins_") || p.cue.isIntro) continue;
+        narrationTextModified = true;
+        mergedOrigNarration.cues.push({
+          ...p.cue,
+          videoStartMs: p.origMs,
+          startMs: p.origMs,
+        });
+      }
+      mergedOrigNarration.cues.sort(
+        (a: any, b: any) => Number(a.videoStartMs ?? a.startMs ?? 0) - Number(b.videoStartMs ?? b.startMs ?? 0)
+      );
+      mergedOrigNarration.cues = mergedOrigNarration.cues.map((c: any, idx: number) => ({ ...c, id: idx + 1 }));
+    }
+    saveNarrationFile(slug, mergedOrigNarration);
+  }
+
+  const bpCheck = readJsonSafe(path.join(sDir, "browse-plan.json"));
+  const isMergedScenario = Array.isArray(bpCheck?.mergedFromSlugs) && bpCheck.mergedFromSlugs.length > 0;
+  const skipFastSyncReason = blurChangedSinceOrig
+    ? "편집 이후 블러 영역이 변경되어 렌더링된 영상의 고속 패치를 건너뛰었습니다. 재렌더링이 필요합니다."
+    : undefined;
+
+  if (remainingEntries.length === 0) {
+    deleteVideoEditHistory(sDir);
+    syncPublicRecordingCopy(slug, mp4Path);
+    try {
+      fs.writeFileSync(path.join(sDir, ".body_sync_needed"), new Date().toISOString(), "utf-8");
+    } catch {}
+
+    if (slideNeedsRebake && !isMergedScenario) {
+      try {
+        await bakeOpeningSlideIntoRecording(slug, { force: true });
+      } catch (e) {
+        console.warn("[SelectiveRestore] 오프닝 슬라이드 재합성 경고:", e);
+      }
+    }
+
+    const outputMp4 = path.join(ROOT_DIR, "output", `${slug}.mp4`);
+    const origRendered = path.join(sDir, "rendered.orig.mp4");
+    let renderedVideoUpdated = false;
+    let renderInvalidateReason = skipFastSyncReason;
+
+    if (isMergedScenario) {
+      try {
+        linkOrCopyFileSafe(mp4Path, outputMp4);
+        linkOrCopyFileSafe(mp4Path, path.join(sDir, "merged.orig.mp4"));
+        renderedVideoUpdated = true;
+      } catch {}
+    } else if (!skipFastSyncReason && options?.fastSyncRendered !== false) {
+      if (!narrationTextModified && !slideNeedsRebake && fs.existsSync(origRendered)) {
+        linkOrCopyFileSafe(origRendered, outputMp4);
+        renderedVideoUpdated = fs.existsSync(outputMp4);
+      } else if (fs.existsSync(curBaseMp4) && fs.existsSync(path.join(sDir, "rendered.base.json"))) {
+        const fastRes = await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
+        renderedVideoUpdated = Boolean(fastRes?.updated);
+        if (!renderedVideoUpdated) {
+          renderInvalidateReason = "대본/홀드/슬라이드 변경으로 렌더링된 MP4 고속 재조립이 불가해 재렌더링이 필요합니다.";
+        }
+      }
+    }
+
+    if (!renderedVideoUpdated && !isMergedScenario) {
+      for (const stalePath of [outputMp4, curBaseMp4, path.join(sDir, "rendered.base.json")]) {
+        if (fs.existsSync(stalePath)) {
+          try {
+            fs.unlinkSync(stalePath);
+          } catch {}
+        }
+      }
+    }
+
+    const newDurSec = probeVideoDurationSec(mp4Path);
+    onProgress?.(100, renderedVideoUpdated ? "선택 구간 복원 완료 (최종 MP4 반영됨)" : "선택 구간 복원 완료!");
+    return {
+      success: true,
+      oldDurationSec: oldDurSec,
+      newDurationSec: newDurSec,
+      cutDurationSec: Number((oldDurSec - newDurSec).toFixed(3)),
+      renderedVideoUpdated,
+      ...(renderInvalidateReason ? { renderInvalidateReason } : {}),
+      editStatus: getVideoEditStatus(slug),
+      moments: readJsonSafe(path.join(sDir, "moments.json")),
+      editPlan: readJsonSafe(path.join(sDir, "edit-plan.json")),
+      narration: readJsonSafe(path.join(sDir, "narration.json")),
+    };
+  }
+
+  // Replay remaining edits from clean .orig state in a single pass for cuts + sequential extends/inserts
+  const remainingCuts = remainingEntries
+    .filter((e) => e.kind === "cut" && Number(e.origEndSec) > Number(e.origStartSec))
+    .sort((a, b) => Number(a.origStartSec) - Number(b.origStartSec));
+  const remainingInsertions = remainingEntries
+    .filter((e) => (e.kind === "extend" || e.kind === "insert") && Number(e.deltaSec) > 0)
+    .sort((a, b) => Number(a.origAtSec || 0) - Number(b.origAtSec || 0));
+
+  const hasRemainingInserts = remainingInsertions.some((e) => e.kind === "insert");
+  let latestResult: VideoCutResult | null = null;
+  const wantFastSync = options?.fastSyncRendered !== false && !skipFastSyncReason && !hasRemainingInserts;
+  const effectiveSkipReason =
+    skipFastSyncReason ||
+    (hasRemainingInserts ? "삽입된 녹화 구간이 포함되어 있어 최종 MP4 재렌더링이 필요합니다." : undefined);
+
+  if (remainingCuts.length > 0) {
+    latestResult = await cutVideoSegments(
+      slug,
+      remainingCuts.map((c) => ({ startSec: Number(c.origStartSec), endSec: Number(c.origEndSec) })),
+      onProgress,
+      {
+        fastSyncRendered: remainingInsertions.length === 0 && wantFastSync,
+        skipHistoryAndBackup: true,
+        skipFastSyncReason: effectiveSkipReason,
+      }
+    );
+  }
+
+  let addedDeltaSoFar = 0;
+  for (let i = 0; i < remainingInsertions.length; i++) {
+    const ins = remainingInsertions[i];
+    const mappedAt = mapOrigSecToCurrentSec(Number(ins.origAtSec || 0), remainingCuts) + addedDeltaSoFar;
+    const isLast = i === remainingInsertions.length - 1;
+    const clipCuts = getClipCutsForParent(ins.id, remainingEntries);
+    if (ins.kind === "insert") {
+      latestResult = await insertVideoClip(
+        slug,
+        {
+          atSec: mappedAt,
+          sourceSlug: String(ins.sourceSlug || ""),
+          srcStartSec: ins.srcStartSec,
+          srcEndSec: ins.srcEndSec,
+          useBodyOnly: ins.useBodyOnly,
+          includeNarration: ins.includeNarration,
+          includeBlurs: ins.includeBlurs,
+          skipHistoryAndBackup: true,
+        },
+        onProgress
+      );
+    } else {
+      latestResult = await extendVideoSegment(slug, mappedAt, Number(ins.deltaSec), onProgress, {
+        fastSyncRendered: isLast && clipCuts.length === 0 && wantFastSync,
+        skipHistoryAndBackup: true,
+        skipFastSyncReason: effectiveSkipReason,
+      });
+    }
+    let thisEffectiveDelta = Number(latestResult.extendDurationSec ?? ins.deltaSec ?? 0);
+    if (clipCuts.length > 0) {
+      const cutRangesForThisClip = clipCuts.map((cc) => ({
+        startSec: Number((mappedAt + cc.clipStartSec).toFixed(3)),
+        endSec: Number((mappedAt + cc.clipEndSec).toFixed(3)),
+      }));
+      latestResult = await cutVideoSegments(slug, cutRangesForThisClip, onProgress, {
+        fastSyncRendered: isLast && wantFastSync,
+        skipHistoryAndBackup: true,
+        skipFastSyncReason: effectiveSkipReason,
+      });
+      const cutRemoved = clipCuts.reduce((acc, cc) => acc + Math.max(0, cc.clipEndSec - cc.clipStartSec), 0);
+      thisEffectiveDelta = Math.max(0, thisEffectiveDelta - cutRemoved);
+    }
+    addedDeltaSoFar += thisEffectiveDelta;
+  }
+
+  writeVideoEditHistory(sDir, {
+    version: 1,
+    originalDurationSec: origDurSec,
+    ...(history.origBakedIntroSec !== undefined
+      ? { origBakedIntroSec: history.origBakedIntroSec }
+      : { origBakedIntroSec: origBakedSec }),
+    entries: remainingEntries,
+  });
+
+  if (!latestResult) {
+    throw new Error("남은 편집 이력을 재적용하지 못했습니다.");
+  }
+
+  if (slideNeedsRebake && !isMergedScenario) {
+    try {
+      fs.writeFileSync(path.join(sDir, ".body_sync_needed"), new Date().toISOString(), "utf-8");
+      await bakeOpeningSlideIntoRecording(slug, { force: true });
+      if (wantFastSync && fs.existsSync(curBaseMp4) && fs.existsSync(path.join(sDir, "rendered.base.json"))) {
+        const fastRes = await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
+        latestResult.renderedVideoUpdated = Boolean(fastRes?.updated);
+      } else {
+        latestResult.renderedVideoUpdated = false;
+      }
+      if (!latestResult.renderedVideoUpdated) {
+        const outputMp4 = path.join(ROOT_DIR, "output", `${slug}.mp4`);
+        for (const stalePath of [outputMp4, curBaseMp4, path.join(sDir, "rendered.base.json")]) {
+          if (fs.existsSync(stalePath)) {
+            try {
+              fs.unlinkSync(stalePath);
+            } catch {}
+          }
+        }
+        if (!latestResult.renderInvalidateReason) {
+          latestResult.renderInvalidateReason =
+            "오프닝 슬라이드 변경으로 렌더링된 MP4 고속 재조립이 불가해 재렌더링이 필요합니다.";
+        }
+      }
+      latestResult.newDurationSec = probeVideoDurationSec(mp4Path);
+      latestResult.moments = readJsonSafe(path.join(sDir, "moments.json"));
+      latestResult.editPlan = readJsonSafe(path.join(sDir, "edit-plan.json"));
+      latestResult.narration = readJsonSafe(path.join(sDir, "narration.json"));
+    } catch (e) {
+      console.warn("[SelectiveRestore] 남은 컷 후 오프닝 슬라이드 재합성 경고:", e);
+    }
+  }
+
+  return {
+    ...latestResult,
+    oldDurationSec: oldDurSec,
+    cutDurationSec: Number((oldDurSec - latestResult.newDurationSec).toFixed(3)),
+    editStatus: getVideoEditStatus(slug),
   };
 }
 
@@ -2045,6 +3504,7 @@ async function getScenarioPureBodyVideoAsync(
   );
   const introDurationMs = hasIntroBaked ? Number(chNarration!.bakedIntroDurationMs) : 0;
 
+  await ensureSyncedPureBody(slug);
   if (fs.existsSync(bodyMp4Path)) {
     return { bodyMp4Path, introDurationMs };
   }
@@ -2406,9 +3866,10 @@ async function mergeAsSingleVideo(params: {
     }
 
     if (ep && Array.isArray(ep.segments)) {
+      const segScale = fps / Math.max(1, Number(ep.fps || fps));
       for (const seg of ep.segments) {
-        const sStart = mapRawFrameToCompFrame(Number(seg.startFrame || 0), ep);
-        const sEnd = mapRawFrameToCompFrame(Number(seg.endFrame || 0), ep);
+        const sStart = Math.round(mapRawFrameToCompFrame(Number(seg.startFrame || 0), ep) * segScale);
+        const sEnd = Math.round(mapRawFrameToCompFrame(Number(seg.endFrame || 0), ep) * segScale);
         if (sEnd > sStart) {
           combinedSegments.push({
             ...seg,
@@ -2501,6 +3962,8 @@ async function mergeAsSingleVideo(params: {
     metadata: {
       totalDurationMs: actualTotalMs,
       calibratedToVideoDurationMs: actualTotalMs,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
       viewport: { width: 1920, height: 1080 },
       recordedAt: new Date().toISOString(),
       mergedFromSlugs: rawSlugs,
@@ -3179,9 +4642,10 @@ async function mergeAsChaptersVideo(params: {
     }
 
     if (ep && Array.isArray(ep.segments)) {
+      const segScale = fps / Math.max(1, Number(ep.fps || fps));
       for (const seg of ep.segments) {
-        const sStart = mapRawFrameToCompFrame(Number(seg.startFrame || 0), ep);
-        const sEnd = mapRawFrameToCompFrame(Number(seg.endFrame || 0), ep);
+        const sStart = Math.round(mapRawFrameToCompFrame(Number(seg.startFrame || 0), ep) * segScale);
+        const sEnd = Math.round(mapRawFrameToCompFrame(Number(seg.endFrame || 0), ep) * segScale);
         if (sEnd > sStart) {
           combinedSegments.push({
             ...seg,
@@ -3345,6 +4809,8 @@ async function mergeAsChaptersVideo(params: {
     metadata: {
       totalDurationMs: actualTotalMs,
       calibratedToVideoDurationMs: actualTotalMs,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
       viewport: { width: 1920, height: 1080 },
       recordedAt: new Date().toISOString(),
       mergedFromSlugs: rawSlugs,

@@ -14,6 +14,10 @@ import {
   spliceVideoWithGopCopy,
   type DirtyFrameRange,
 } from "./partialBlurRenderer";
+import {
+  areBlurRegionsVisuallyEqual,
+  cloneBlurRegionsSnapshot,
+} from "./partialBlurRenderer";
 import { linkOrCopyFileSafe, replaceFileSafeWithNewInode } from "./storageOptimizerService";
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
@@ -936,11 +940,210 @@ function syncPublicRecording(slug: string, recordingMp4Path: string): void {
 }
 
 /**
+ * 오프닝 슬라이드 합성·길이 변경·비활성화 시 edit-plan.json 의 blurRegions 및 keyframes 타임스탬프를
+ * 영상 본문 시프트(deltaMs)와 동일하게 동기화합니다.
+ */
+export function shiftBlurRegionsByMs(
+  blurRegions: any[],
+  deltaMs: number,
+  maxDurationMs?: number
+): any[] {
+  if (!Array.isArray(blurRegions) || blurRegions.length === 0) return blurRegions;
+  const roundedDelta = Math.round(deltaMs);
+  if (!Number.isFinite(deltaMs) || roundedDelta === 0) return blurRegions;
+
+  const hasMax = typeof maxDurationMs === "number" && Number.isFinite(maxDurationMs) && maxDurationMs > 0;
+  const maxSec = hasMax ? maxDurationMs! / 1000 : undefined;
+  const clampMs = (ms: number): number => {
+    const clampedMin = Math.max(0, Math.round(ms));
+    return hasMax ? Math.min(Math.round(maxDurationMs!), clampedMin) : clampedMin;
+  };
+
+  return blurRegions.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const next: any = { ...r };
+    const usesMs = r.startMs != null || r.endMs != null;
+
+    if (usesMs) {
+      if (r.startMs != null && Number(r.startMs) > 0) {
+        next.startMs = clampMs(Number(r.startMs) + deltaMs);
+      }
+      if (r.endMs != null && Number(r.endMs) > 0) {
+        const minEnd = (next.startMs ?? 0) + 100;
+        let shiftedEnd = Math.max(minEnd, Math.round(Number(r.endMs) + deltaMs));
+        if (hasMax) shiftedEnd = Math.min(Math.round(maxDurationMs!), shiftedEnd);
+        next.endMs = shiftedEnd;
+      }
+    } else if (r.startSec != null || r.endSec != null) {
+      const deltaSec = deltaMs / 1000;
+      if (r.startSec != null && Number(r.startSec) > 0) {
+        let sSec = Math.max(0, Number(r.startSec) + deltaSec);
+        if (maxSec !== undefined) sSec = Math.min(maxSec, sSec);
+        next.startSec = Number(sSec.toFixed(2));
+      }
+      if (r.endSec != null && Number(r.endSec) > 0) {
+        const minEndSec = (next.startSec ?? 0) + 0.1;
+        let eSec = Math.max(minEndSec, Number(r.endSec) + deltaSec);
+        if (maxSec !== undefined) eSec = Math.min(maxSec, eSec);
+        next.endSec = Number(eSec.toFixed(2));
+      }
+    }
+
+    if (Array.isArray(r.keyframes) && r.keyframes.length > 0) {
+      next.keyframes = r.keyframes.map((kf: any) => ({
+        ...kf,
+        ms: clampMs(Number(kf?.ms || 0) + deltaMs),
+      }));
+    }
+
+    return next;
+  });
+}
+
+/**
  * 시나리오의 오프닝 목차 슬라이드(IntroTocConfig + SiteBrandProfile)를
  * 실제 영상 구간(intro-slide.mp4)으로 렌더링하여 recording.mp4 앞단에 즉시 합성합니다.
  * 원본 순수 브라우저 녹화본은 recording.body.mp4 / moments.body.json에 보존되어
  * 언제든 목차 문구나 대본을 수정하면 1~2초 만에 슬라이드 구간만 깔끔하게 재합성됩니다.
  */
+function shiftSpanItemsByOffset(items: any[] | undefined, offsetMs: number, maxMs: number): any[] | undefined {
+  if (!Array.isArray(items)) return items;
+  return items
+    .map((sp: any) => {
+      const s = Math.max(0, Math.round(Number(sp?.startMs || 0) + offsetMs));
+      const e = Math.min(maxMs, Math.max(0, Math.round(Number(sp?.endMs || 0) + offsetMs)));
+      const kfs = Array.isArray(sp?.keyframes)
+        ? sp.keyframes.map((kf: any) => ({ ...kf, ms: Math.max(0, Math.round(Number(kf?.ms || 0) + offsetMs)) }))
+        : undefined;
+      return {
+        ...sp,
+        startMs: s,
+        endMs: e,
+        ...(kfs ? { keyframes: kfs } : {}),
+      };
+    })
+    .filter((sp: any) => Number(sp.endMs) > Number(sp.startMs));
+}
+
+export async function ensureSyncedPureBody(slug: string): Promise<void> {
+  const sDir = path.join(DATA_DIR, slug);
+  const recMp4Path = path.join(sDir, "recording.mp4");
+  const bodyMp4Path = path.join(sDir, "recording.body.mp4");
+  const momentsPath = path.join(sDir, "moments.json");
+  const bodyMomentsPath = path.join(sDir, "moments.body.json");
+  const narrationPath = path.join(sDir, "narration.json");
+  const bodySyncFlagPath = path.join(sDir, ".body_sync_needed");
+
+  if (!fs.existsSync(recMp4Path) || !fs.existsSync(momentsPath)) return;
+
+  let introBaked = false;
+  let prevBakedMs = 0;
+  if (fs.existsSync(narrationPath)) {
+    try {
+      const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+      const isUnshifted = Boolean(nar?._cuesAreUnshiftedBody || !nar?.introBakedIntoVideo);
+      introBaked = Boolean(nar?.introBakedIntoVideo);
+      prevBakedMs = isUnshifted ? 0 : Number(nar?.bakedIntroDurationMs || 0);
+    } catch {}
+  }
+
+  if (!fs.existsSync(bodyMp4Path)) {
+    if (!introBaked || prevBakedMs <= 500) {
+      fs.copyFileSync(recMp4Path, bodyMp4Path);
+    }
+  }
+  if (!fs.existsSync(bodyMomentsPath) && (!introBaked || prevBakedMs <= 500)) {
+    fs.copyFileSync(momentsPath, bodyMomentsPath);
+  }
+
+  const hasSyncMarker = fs.existsSync(bodySyncFlagPath);
+  const recProbe = probeVideoMetaQuick(recMp4Path);
+  const bodyProbe = fs.existsSync(bodyMp4Path) ? probeVideoMetaQuick(bodyMp4Path) : { durationSec: 0 };
+
+  if (introBaked && prevBakedMs > 500) {
+    const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
+    const bodyDurationMismatch =
+      !fs.existsSync(bodyMp4Path) || Math.abs(recProbe.durationSec - prevBakedSec - bodyProbe.durationSec) > 0.35;
+
+    if ((hasSyncMarker || bodyDurationMismatch) && recProbe.durationSec > prevBakedSec + 1.0) {
+      const tmpBodyPath = path.join(sDir, "recording.body.sync_tmp.mp4");
+      const ffSyncArgs = [
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        prevBakedSec.toFixed(3),
+        "-i",
+        recMp4Path,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        ...(recProbe.hasAudio ? ["-c:a", "aac", "-b:a", "192k"] : ["-an"]),
+        "-movflags",
+        "+faststart",
+        tmpBodyPath,
+      ];
+      const ffSyncStatus = await new Promise<number>((resolve) => {
+        const ch = spawn("ffmpeg", ffSyncArgs, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        ch.on("error", () => resolve(1));
+        ch.on("close", (code) => resolve(code ?? 1));
+      });
+      if (ffSyncStatus === 0 && fs.existsSync(tmpBodyPath)) {
+        try {
+          replaceFileSafeWithNewInode(tmpBodyPath, bodyMp4Path);
+        } catch {}
+      }
+      try {
+        const curMoments: MomentsFile = JSON.parse(fs.readFileSync(momentsPath, "utf-8"));
+        const newBodyDurMs = Math.max(1000, Math.round((recProbe.durationSec - prevBakedSec) * 1000));
+        const syncedBodyMoments: MomentsFile = {
+          ...curMoments,
+          metadata: {
+            ...curMoments.metadata,
+            totalDurationMs: newBodyDurMs,
+            calibratedToVideoDurationMs: newBodyDurMs,
+          } as any,
+          moments: (curMoments.moments || [])
+            .filter((m) => Number(m.timestamp || 0) >= prevBakedMs - 100)
+            .map((m, idx) => ({
+              ...m,
+              id: idx + 1,
+              timestamp: Math.max(0, Math.round(Number(m.timestamp || 0) - prevBakedMs)),
+            })),
+          ...(Array.isArray((curMoments as any).sensitiveElements)
+            ? { sensitiveElements: shiftSpanItemsByOffset((curMoments as any).sensitiveElements, -prevBakedMs, newBodyDurMs) }
+            : {}),
+          ...(Array.isArray((curMoments as any).loadingSpans)
+            ? { loadingSpans: shiftSpanItemsByOffset((curMoments as any).loadingSpans, -prevBakedMs, newBodyDurMs) }
+            : {}),
+          ...(Array.isArray((curMoments as any).selfHealSpans)
+            ? { selfHealSpans: shiftSpanItemsByOffset((curMoments as any).selfHealSpans, -prevBakedMs, newBodyDurMs) }
+            : {}),
+        };
+        fs.writeFileSync(bodyMomentsPath, JSON.stringify(syncedBodyMoments, null, 2), "utf-8");
+      } catch {}
+    }
+  } else if (hasSyncMarker || Math.abs(recProbe.durationSec - bodyProbe.durationSec) > 0.35) {
+    try {
+      const tmpBodyPath = path.join(sDir, "recording.body.sync_tmp.mp4");
+      fs.copyFileSync(recMp4Path, tmpBodyPath);
+      replaceFileSafeWithNewInode(tmpBodyPath, bodyMp4Path);
+      fs.copyFileSync(momentsPath, bodyMomentsPath);
+    } catch {}
+  }
+
+  if (hasSyncMarker) {
+    try {
+      fs.unlinkSync(bodySyncFlagPath);
+    } catch {}
+  }
+}
+
 export async function bakeOpeningSlideIntoRecording(
   slug: string,
   options?: { force?: boolean; isNewRecording?: boolean }
@@ -1091,6 +1294,17 @@ export async function bakeOpeningSlideIntoRecording(
         cwd: ROOT_DIR,
         stdio: "ignore",
       });
+      if (prevBakedMs > 0 && fs.existsSync(editPlanPath)) {
+        try {
+          const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+          if (Array.isArray(ep?.blurRegions) && ep.blurRegions.length > 0) {
+            const maxBodyMs = Number(bodyMoments?.metadata?.totalDurationMs || 0) || undefined;
+            ep.blurRegions = shiftBlurRegionsByMs(ep.blurRegions, -prevBakedMs, maxBodyMs);
+            fs.writeFileSync(editPlanPath, JSON.stringify(ep, null, 2), "utf-8");
+          }
+        } catch {}
+      }
+      saveNarrationFile(slug, narration);
     }
     return { baked: false, introDurationMs: 0 };
   }
@@ -1246,6 +1460,9 @@ export async function bakeOpeningSlideIntoRecording(
       ...m,
       timestamp: Math.round(Number(m.timestamp || 0) + introDurationMs),
     })),
+    sensitiveElements: shiftSpanItemsByOffset((bodyMoments as any).sensitiveElements, introDurationMs, newTotalMs),
+    loadingSpans: shiftSpanItemsByOffset((bodyMoments as any).loadingSpans, introDurationMs, newTotalMs),
+    selfHealSpans: shiftSpanItemsByOffset((bodyMoments as any).selfHealSpans, introDurationMs, newTotalMs),
   };
   fs.writeFileSync(momentsPath, JSON.stringify(shiftedMoments, null, 2), "utf-8");
 
@@ -1286,11 +1503,18 @@ export async function bakeOpeningSlideIntoRecording(
     const baseEnd = Math.max(baseStart + 400, Number(c.videoEndMs ?? c.endMs ?? baseStart + 2500) - prevBakedMs);
     const shiftedStart = baseStart + introDurationMs;
     const shiftedEnd = baseEnd + introDurationMs;
-    return {
+    const nextCue: any = {
       ...c,
       videoStartMs: shiftedStart,
       videoEndMs: shiftedEnd,
     };
+    if (typeof c.holdStartVideoMs === "number") {
+      nextCue.holdStartVideoMs = Math.max(0, c.holdStartVideoMs - prevBakedMs) + introDurationMs;
+    }
+    if (typeof c.holdEndVideoMs === "number") {
+      nextCue.holdEndVideoMs = Math.max(0, c.holdEndVideoMs - prevBakedMs) + introDurationMs;
+    }
+    return nextCue;
   });
 
   narration.introBakedIntoVideo = true;
@@ -1333,6 +1557,9 @@ export async function bakeOpeningSlideIntoRecording(
   fs.writeFileSync(narrationPath, JSON.stringify(narration, null, 2), "utf-8");
 
   if (editPlan) {
+    if (Array.isArray(editPlan.blurRegions) && editPlan.blurRegions.length > 0 && introDurationMs !== prevBakedMs) {
+      editPlan.blurRegions = shiftBlurRegionsByMs(editPlan.blurRegions, introDurationMs - prevBakedMs, newTotalMs);
+    }
     editPlan.narration = narration;
     editPlan.timeRegions = timeRegions;
     editPlan.totalDurationFrames = totalCompFrames;
@@ -2634,11 +2861,11 @@ export async function fastApplyNarrationToRenderedMp4(
 
     const oldHasHolds = oldBodyRegions.some(
       (ro) =>
-        (ro.compEndFrame - ro.compStartFrame - (ro.videoEndFrame - ro.videoStartFrame)) / oldPlanFps > 0.04
+        Math.abs((ro.compEndFrame - ro.compStartFrame - (ro.videoEndFrame - ro.videoStartFrame)) / oldPlanFps) > 0.04
     );
     const newHasHolds = newBodyRegions.some(
       (rn: any) =>
-        (rn.compEndFrame - rn.compStartFrame - (rn.videoEndFrame - rn.videoStartFrame)) / newPlanFps > 0.04
+        Math.abs((rn.compEndFrame - rn.compStartFrame - (rn.videoEndFrame - rn.videoStartFrame)) / newPlanFps) > 0.04
     );
 
     let currentVideoLabel = "[v_tl]";
@@ -2653,16 +2880,24 @@ export async function fastApplyNarrationToRenderedMp4(
       oldBodyRegions.forEach((ro, idx) => {
         const rn = newBodyRegions[idx];
         const startInBaseSec = Math.max(oldIntroSec, ro.compStartFrame / oldPlanFps);
+        const oldCompSpanSec = Math.max(0.05, (ro.compEndFrame - ro.compStartFrame) / oldPlanFps);
         const vSpanSec = Math.max(0.05, (ro.videoEndFrame - ro.videoStartFrame) / oldPlanFps);
-        const newHoldSec = Math.max(
-          0,
-          (rn.compEndFrame - rn.compStartFrame) / newPlanFps -
-            (rn.videoEndFrame - rn.videoStartFrame) / newPlanFps
-        );
+        const newCompSpanSec = Math.max(0.05, (rn.compEndFrame - rn.compStartFrame) / newPlanFps);
+        const newDeltaSec = newCompSpanSec - (rn.videoEndFrame - rn.videoStartFrame) / newPlanFps;
+        const isOldSpedUp = oldCompSpanSec < vSpanSec - 0.04;
+        const trimDurSec = isOldSpedUp ? oldCompSpanSec : vSpanSec;
+        const unwarpSpeed = isOldSpedUp ? vSpanSec / oldCompSpanSec : 1.0;
+        let warpFilter = "";
+        if (newDeltaSec < -0.04) {
+          const targetSpeed = (vSpanSec / Math.max(0.05, newCompSpanSec)) / unwarpSpeed;
+          warpFilter = targetSpeed > 1.02 ? `/(${targetSpeed.toFixed(5)})` : `*${(1 / targetSpeed).toFixed(5)}`;
+        } else if (isOldSpedUp) {
+          warpFilter = `*${unwarpSpeed.toFixed(5)}`;
+        }
         const tpadFilter =
-          newHoldSec > 0.04 ? `,tpad=stop_mode=clone:stop_duration=${newHoldSec.toFixed(3)}` : "";
+          newDeltaSec > 0.04 ? `,tpad=stop_mode=clone:stop_duration=${newDeltaSec.toFixed(3)}` : "";
         filterParts.push(
-          `[0:v]trim=start=${startInBaseSec.toFixed(3)}:duration=${vSpanSec.toFixed(3)},setpts=PTS-STARTPTS${tpadFilter},fps=${fps},scale=${W}:${H},format=yuv420p[vb_${idx}]`
+          `[0:v]trim=start=${startInBaseSec.toFixed(3)}:duration=${trimDurSec.toFixed(3)},setpts=(PTS-STARTPTS)${warpFilter}${tpadFilter},fps=${fps},scale=${W}:${H},format=yuv420p[vb_${idx}]`
         );
         concatLabels.push(`[vb_${idx}]`);
       });
@@ -2671,14 +2906,20 @@ export async function fastApplyNarrationToRenderedMp4(
       );
       currentVideoLabel = "[v_tl]";
     } else if (!sameRegionStructure && (oldHasHolds || newHasHolds) && newBodyRegions.length > 0) {
-      // 대본 문장이 추가/삭제되어 구간 개수가 달라진 경우: 기존 홀드를 제거한 순수 1.0x 본문 스트림에서 새 홀드 구간을 재조립
+      // 대본 문장이 추가/삭제되어 구간 개수가 달라진 경우: 기존 홀드를 제거한 순수 1.0x 본문 스트림에서 새 홀드/단축 구간을 재조립
       if (oldHasHolds && oldBodyRegions.length > 0) {
         const uwLabels: string[] = [];
         oldBodyRegions.forEach((ro, idx) => {
           const startInBaseSec = Math.max(oldIntroSec, ro.compStartFrame / oldPlanFps);
+          const oldCompSpanSec = Math.max(0.04, (ro.compEndFrame - ro.compStartFrame) / oldPlanFps);
           const vSpanSec = Math.max(0.04, (ro.videoEndFrame - ro.videoStartFrame) / oldPlanFps);
+          const isOldSpedUp = oldCompSpanSec < vSpanSec - 0.04;
+          const trimDurSec = isOldSpedUp ? oldCompSpanSec : vSpanSec;
+          const ptsExpr = isOldSpedUp
+            ? `(PTS-STARTPTS)*${(vSpanSec / oldCompSpanSec).toFixed(5)}`
+            : `PTS-STARTPTS`;
           filterParts.push(
-            `[0:v]trim=start=${startInBaseSec.toFixed(3)}:duration=${vSpanSec.toFixed(3)},setpts=PTS-STARTPTS[vuw_${idx}]`
+            `[0:v]trim=start=${startInBaseSec.toFixed(3)}:duration=${trimDurSec.toFixed(3)},setpts=${ptsExpr}[vuw_${idx}]`
           );
           uwLabels.push(`[vuw_${idx}]`);
         });
@@ -2705,14 +2946,16 @@ export async function fastApplyNarrationToRenderedMp4(
         const srcLabel = newBodyRegions.length > 1 ? `[vuws_${idx}]` : `[v_unwarped]`;
         const relStartSec = Math.max(0, rn.videoStartFrame / newPlanFps - newIntroSec);
         const vSpanSec = Math.max(0.04, (rn.videoEndFrame - rn.videoStartFrame) / newPlanFps);
-        const newHoldSec = Math.max(
-          0,
-          (rn.compEndFrame - rn.compStartFrame) / newPlanFps - vSpanSec
-        );
+        const newCompSpanSec = Math.max(0.04, (rn.compEndFrame - rn.compStartFrame) / newPlanFps);
+        const newDeltaSec = newCompSpanSec - vSpanSec;
+        const speedFilter =
+          newDeltaSec < -0.04
+            ? `/(${(vSpanSec / newCompSpanSec).toFixed(5)})`
+            : "";
         const tpadFilter =
-          newHoldSec > 0.04 ? `,tpad=stop_mode=clone:stop_duration=${newHoldSec.toFixed(3)}` : "";
+          newDeltaSec > 0.04 ? `,tpad=stop_mode=clone:stop_duration=${newDeltaSec.toFixed(3)}` : "";
         filterParts.push(
-          `${srcLabel}trim=start=${relStartSec.toFixed(3)}:duration=${vSpanSec.toFixed(3)},setpts=PTS-STARTPTS${tpadFilter},fps=${fps},scale=${W}:${H},format=yuv420p[vnb_${idx}]`
+          `${srcLabel}trim=start=${relStartSec.toFixed(3)}:duration=${vSpanSec.toFixed(3)},setpts=(PTS-STARTPTS)${speedFilter}${tpadFilter},fps=${fps},scale=${W}:${H},format=yuv420p[vnb_${idx}]`
         );
         concatLabels.push(`[vnb_${idx}]`);
       });
@@ -3096,6 +3339,440 @@ export async function fastApplyPartialBlurToOutputMp4(params: {
   } catch (err: any) {
     console.warn(`[FastPartialBlurOut] ${slug} GOP 패치 폴백:`, err?.message || err);
     return { updated: false };
+  } finally {
+    for (const tf of tempFiles) {
+      try {
+        if (fs.existsSync(tf)) fs.unlinkSync(tf);
+      } catch {}
+    }
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+/**
+ * 통합 병합 시나리오(mergedFromSlugs)의 1920x1080 최종 영상(merged.noblur.mp4)에
+ * edit-plan.json 의 blurRegions 를 FFmpeg 필터 + GOP-Copy 무손실 분할 병합으로 직접 굽습니다.
+ */
+export async function applyMergedBlurRegionsToMp4(
+  slug: string,
+  options?: {
+    onProgress?: (ratio: number, message?: string) => void;
+    force?: boolean;
+  }
+): Promise<{ updated: boolean; appliedCount: number; durationSec?: number; filePath?: string }> {
+  const sDir = path.join(DATA_DIR, slug);
+  const editPlanPath = path.join(sDir, "edit-plan.json");
+  const outMp4Path = path.join(ROOT_DIR, "output", `${slug}.mp4`);
+  const noblurPath = path.join(sDir, "merged.noblur.mp4");
+  const baseJsonPath = path.join(sDir, "rendered.base.json");
+
+  if (!fs.existsSync(editPlanPath)) {
+    return { updated: false, appliedCount: 0 };
+  }
+
+  let editPlan: any = null;
+  try {
+    editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+  } catch {
+    return { updated: false, appliedCount: 0 };
+  }
+
+  const blurRegions: BlurRegion[] = Array.isArray(editPlan?.blurRegions) ? editPlan.blurRegions : [];
+
+  // 깨끗한 비블러 소스 확보
+  if (!fs.existsSync(noblurPath) && fs.existsSync(outMp4Path)) {
+    linkOrCopyFileSafe(outMp4Path, noblurPath);
+  }
+  if (!fs.existsSync(noblurPath)) {
+    return { updated: false, appliedCount: 0 };
+  }
+
+  // 기존 스냅샷과 동일하면 재처리 생략
+  let existingSnapshot: BlurRegion[] | undefined;
+  if (fs.existsSync(baseJsonPath)) {
+    try {
+      const bj = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+      if (Array.isArray(bj?.blurRegionsSnapshot)) {
+        existingSnapshot = bj.blurRegionsSnapshot;
+      }
+    } catch {}
+  }
+
+  if (!options?.force && existingSnapshot && areBlurRegionsVisuallyEqual(existingSnapshot, blurRegions) && fs.existsSync(outMp4Path)) {
+    const m = probeVideoMetaQuick(outMp4Path);
+    return { updated: true, appliedCount: blurRegions.length, durationSec: m.durationSec, filePath: outMp4Path };
+  }
+
+  const saveBlurSnapshot = () => {
+    try {
+      let existing: any = {};
+      if (fs.existsSync(baseJsonPath)) {
+        existing = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+      }
+      const nextMeta = {
+        ...existing,
+        slug,
+        mergedBlurBaked: true,
+        blurRegionsSnapshot: cloneBlurRegionsSnapshot(blurRegions),
+        updatedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(baseJsonPath, JSON.stringify(nextMeta, null, 2), "utf-8");
+    } catch {}
+  };
+
+  if (blurRegions.length === 0) {
+    replaceFileSafeWithNewInode(noblurPath, outMp4Path);
+    // linkOrCopy back to noblurPath because replaceFileSafeWithNewInode may rename src away
+    if (!fs.existsSync(noblurPath) && fs.existsSync(outMp4Path)) {
+      linkOrCopyFileSafe(outMp4Path, noblurPath);
+    }
+    saveBlurSnapshot();
+    const m = probeVideoMetaQuick(outMp4Path);
+    return { updated: true, appliedCount: 0, durationSec: m.durationSec, filePath: outMp4Path };
+  }
+
+  const meta = probeVideoMetaQuick(noblurPath);
+  const gopInfo = probeVideoGopInfo(noblurPath);
+  const durSec = Math.max(0.5, meta.durationSec);
+  const W = gopInfo?.width || meta.width || 1920;
+  const H = gopInfo?.height || meta.height || 1080;
+  const fps = meta.fps || 30;
+  const pixFmt = gopInfo?.pixFmt || "yuv420p";
+
+  // 각 블러 영역의 시간 범위 정규화
+  type NormBlur = BlurRegion & { sSec: number; eSec: number };
+  const normBlurs: NormBlur[] = blurRegions
+    .map((b) => {
+      const sSec = b.startMs != null && b.startMs > 0 ? Math.max(0, b.startMs / 1000) : 0;
+      const eSec = b.endMs != null && b.endMs > 0 ? Math.min(durSec, b.endMs / 1000) : durSec;
+      return { ...b, sSec, eSec };
+    })
+    .filter((b) => b.eSec > b.sSec + 0.02 && b.width >= 4 && b.height >= 4);
+
+  if (normBlurs.length === 0) {
+    linkOrCopyFileSafe(noblurPath, outMp4Path);
+    saveBlurSnapshot();
+    return { updated: true, appliedCount: 0, durationSec: durSec, filePath: outMp4Path };
+  }
+
+  // 블러가 있는 시간 창 병합 (gap <= 1.2s 병합)
+  const rawSpans = normBlurs
+    .map((b) => ({ start: Math.max(0, b.sSec - 0.1), end: Math.min(durSec, b.eSec + 0.1) }))
+    .sort((a, b) => a.start - b.start);
+
+  const mergedSpans: Array<{ start: number; end: number }> = [];
+  for (const sp of rawSpans) {
+    const prev = mergedSpans[mergedSpans.length - 1];
+    if (prev && sp.start <= prev.end + 1.2) {
+      prev.end = Math.max(prev.end, sp.end);
+    } else {
+      mergedSpans.push({ ...sp });
+    }
+  }
+
+  // 키프레임 인덱스(frameIndex, ptsTimeSec) 기반 엄격 분할 -> 비블러 구간 -c:v copy + 마지막 원본 오디오 1:1 통째 머지
+  if (!gopInfo || gopInfo.keyframes.length === 0 || gopInfo.frameCount <= 0) {
+    throw new Error(`GOP 키프레임 정보를 읽을 수 없습니다: ${noblurPath}`);
+  }
+  const totalFrames = gopInfo.frameCount;
+  const timescale = gopInfo.timescale || 90000;
+  const kfs = gopInfo.keyframes;
+
+  const findStartKf = (tSec: number) => {
+    let best = kfs[0];
+    for (const k of kfs) {
+      if (k.ptsTimeSec <= tSec + 0.02) best = k;
+      else break;
+    }
+    return best;
+  };
+  const findEndKf = (tSec: number) => {
+    for (const k of kfs) {
+      if (k.ptsTimeSec >= tSec - 0.02) return k;
+    }
+    return null;
+  };
+
+  interface FrameGopWindow {
+    kPrevFrame: number;
+    kPrevPtsSec: number;
+    kNextFrame: number;
+    kNextPtsSec: number;
+  }
+
+  const gopWindows: FrameGopWindow[] = [];
+  for (const sp of mergedSpans) {
+    const startKf = findStartKf(sp.start);
+    const endKf = findEndKf(sp.end);
+    const ksFrame = startKf.frameIndex;
+    const ksPts = startKf.ptsTimeSec;
+    const keFrame = endKf ? endKf.frameIndex : totalFrames;
+    const kePts = endKf ? endKf.ptsTimeSec : durSec;
+    if (keFrame <= ksFrame) continue;
+
+    const prev = gopWindows[gopWindows.length - 1];
+    if (prev && ksFrame <= prev.kNextFrame) {
+      prev.kNextFrame = Math.max(prev.kNextFrame, keFrame);
+      prev.kNextPtsSec = Math.max(prev.kNextPtsSec, kePts);
+    } else {
+      gopWindows.push({
+        kPrevFrame: ksFrame,
+        kPrevPtsSec: ksPts,
+        kNextFrame: keFrame,
+        kNextPtsSec: kePts,
+      });
+    }
+  }
+
+  const workDir = path.join(ROOT_DIR, "output", `_mblur_${slug}_${Date.now()}`);
+  fs.mkdirSync(workDir, { recursive: true });
+  const tempFiles: string[] = [];
+
+  try {
+    const videoPartPaths: string[] = [];
+    let cursorFrame = 0;
+    let cursorPtsSec = 0;
+
+    const extractCopyVideoPart = (startFrame: number, startPtsSec: number, endFrame: number) => {
+      const expectedFrames = endFrame - startFrame;
+      if (expectedFrames <= 0) return;
+      const partPath = path.join(workDir, `v_copy_${videoPartPaths.length}.mp4`);
+      tempFiles.push(partPath);
+      const args = [
+        "-y",
+        "-v",
+        "error",
+        ...(startFrame > 0 ? ["-noaccurate_seek", "-ss", (startPtsSec + 0.001).toFixed(6)] : []),
+        "-i",
+        noblurPath,
+        "-frames:v",
+        String(expectedFrames),
+        "-c:v",
+        "copy",
+        "-an",
+        partPath,
+      ];
+      const r = spawnSync("ffmpeg", args, { encoding: "utf-8" });
+      if (r.status !== 0 || !fs.existsSync(partPath)) {
+        throw new Error(`copy extract failed (${startFrame}~${endFrame}): ${r.stderr}`);
+      }
+      const probed = probeVideoStreamFrames(partPath);
+      if (!probed || probed.frameCount !== expectedFrames) {
+        throw new Error(
+          `비블러 복사 구간 프레임 수 불일치 (${startFrame}~${endFrame}, 기대: ${expectedFrames}, 실제: ${probed?.frameCount ?? 0})`
+        );
+      }
+      videoPartPaths.push(partPath);
+    };
+
+    const totalWin = gopWindows.length;
+    for (let wIdx = 0; wIdx < totalWin; wIdx++) {
+      const win = gopWindows[wIdx];
+      options?.onProgress?.(wIdx / Math.max(1, totalWin), `블러 구간 합성 중 (${wIdx + 1}/${totalWin})...`);
+
+      if (win.kPrevFrame > cursorFrame) {
+        extractCopyVideoPart(cursorFrame, cursorPtsSec, win.kPrevFrame);
+      }
+
+      const expectedMidFrames = win.kNextFrame - win.kPrevFrame;
+      const winStartSec = win.kPrevPtsSec;
+      const winEndSec = win.kNextPtsSec;
+      const winDur = Math.max(0.05, winEndSec - winStartSec);
+      const activeBlurs = normBlurs.filter((b) => b.eSec > winStartSec && b.sSec < winEndSec);
+      const partPath = path.join(workDir, `v_blur_${wIdx}.mp4`);
+      tempFiles.push(partPath);
+
+      if (activeBlurs.length === 0) {
+        extractCopyVideoPart(win.kPrevFrame, win.kPrevPtsSec, win.kNextFrame);
+        cursorFrame = win.kNextFrame;
+        cursorPtsSec = win.kNextPtsSec;
+        continue;
+      }
+
+      // FFmpeg filter_complex 조립 (로컬 타임스탬프 0 ~ winDur 기준, 오디오 제외 -an)
+      const filterParts: string[] = [];
+      let curLabel = "[0:v]";
+
+      activeBlurs.forEach((b, bIdx) => {
+        const relStart = Math.max(0, b.sSec - winStartSec);
+        const relEnd = Math.min(winDur, b.eSec - winStartSec);
+        if (relEnd <= relStart + 0.02) return;
+
+        const bx = Math.max(0, Math.min(W - 4, Math.round(b.x) & ~1));
+        const by = Math.max(0, Math.min(H - 4, Math.round(b.y) & ~1));
+        const bw = Math.max(4, Math.min(W - bx, Math.round(b.width) & ~1));
+        const bh = Math.max(4, Math.min(H - by, Math.round(b.height) & ~1));
+        const nextLabel = `[vb_${bIdx}]`;
+        const enableExpr = `between(t,${relStart.toFixed(3)},${relEnd.toFixed(3)})`;
+        const radius = Math.max(4, Math.min(40, Math.round(b.blurRadius || 16)));
+
+        if (b.style === "blackout") {
+          filterParts.push(
+            `${curLabel}drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=black@0.95:t=fill:enable='${enableExpr}'${nextLabel}`
+          );
+          curLabel = nextLabel;
+        } else {
+          const splitA = `[vsp_a_${bIdx}]`;
+          const splitB = `[vsp_b_${bIdx}]`;
+          const cropLbl = `[vcr_${bIdx}]`;
+          filterParts.push(`${curLabel}split=2${splitA}${splitB}`);
+          if (b.style === "pixelate") {
+            const pw = Math.max(2, Math.round(bw / 10));
+            const ph = Math.max(2, Math.round(bh / 10));
+            filterParts.push(
+              `${splitB}crop=${bw}:${bh}:${bx}:${by},scale=${pw}:${ph}:flags=neighbor,scale=${bw}:${bh}:flags=neighbor${cropLbl}`
+            );
+          } else if (b.style === "frosted") {
+            const maxLumaR = Math.max(1, Math.floor(Math.min(bw, bh) / 2) - 1);
+            const maxChromaR = Math.max(0, Math.floor(Math.min(bw, bh) / 4) - 1);
+            const lr = Math.min(maxLumaR, Math.max(1, Math.min(30, radius + 6)));
+            const cr = Math.min(maxChromaR, lr);
+            filterParts.push(
+              `${splitB}crop=${bw}:${bh}:${bx}:${by},boxblur=luma_radius=${lr}:luma_power=2:chroma_radius=${cr}:chroma_power=2,eq=brightness=0.14:saturation=1.25${cropLbl}`
+            );
+          } else {
+            const maxLumaR = Math.max(1, Math.floor(Math.min(bw, bh) / 2) - 1);
+            const maxChromaR = Math.max(0, Math.floor(Math.min(bw, bh) / 4) - 1);
+            const lr = Math.min(maxLumaR, Math.max(1, Math.min(30, radius + 2)));
+            const cr = Math.min(maxChromaR, lr);
+            filterParts.push(
+              `${splitB}crop=${bw}:${bh}:${bx}:${by},boxblur=luma_radius=${lr}:luma_power=2:chroma_radius=${cr}:chroma_power=2${cropLbl}`
+            );
+          }
+          filterParts.push(
+            `${splitA}${cropLbl}overlay=${bx}:${by}:enable='${enableExpr}'${nextLabel}`
+          );
+          curLabel = nextLabel;
+        }
+      });
+
+      const ffArgs = [
+        "-y",
+        "-v",
+        "error",
+        ...(win.kPrevFrame > 0 ? ["-noaccurate_seek", "-ss", (win.kPrevPtsSec + 0.001).toFixed(6)] : []),
+        "-i",
+        noblurPath,
+        "-frames:v",
+        String(expectedMidFrames),
+        "-filter_complex",
+        `${filterParts.join(";")};${curLabel}format=${pixFmt}[vout]`,
+        "-map",
+        "[vout]",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        pixFmt,
+        "-video_track_timescale",
+        String(timescale),
+        partPath,
+      ];
+
+      await runFfmpegAsync(ffArgs);
+      const probedMid = probeVideoStreamFrames(partPath);
+      if (!probedMid || probedMid.frameCount !== expectedMidFrames) {
+        throw new Error(
+          `블러 구간 프레임 수 불일치 (창 #${wIdx}: 기대 ${expectedMidFrames}, 실제 ${probedMid?.frameCount ?? 0})`
+        );
+      }
+      videoPartPaths.push(partPath);
+      cursorFrame = win.kNextFrame;
+      cursorPtsSec = win.kNextPtsSec;
+    }
+
+    if (cursorFrame < totalFrames) {
+      extractCopyVideoPart(cursorFrame, cursorPtsSec, totalFrames);
+    }
+
+    const listTxtPath = path.join(workDir, "concat_list.txt");
+    tempFiles.push(listTxtPath);
+    fs.writeFileSync(
+      listTxtPath,
+      videoPartPaths.map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
+      "utf-8"
+    );
+
+    const concatVideoPath = path.join(workDir, "concat_video_only.mp4");
+    tempFiles.push(concatVideoPath);
+    const cRes = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        listTxtPath,
+        "-c",
+        "copy",
+        concatVideoPath,
+      ],
+      { encoding: "utf-8" }
+    );
+    if (cRes.status !== 0 || !fs.existsSync(concatVideoPath)) {
+      throw new Error(`merged blur video concat failed: ${cRes.stderr}`);
+    }
+
+    const probedConcat = probeVideoStreamFrames(concatVideoPath);
+    if (!probedConcat || probedConcat.frameCount !== totalFrames) {
+      throw new Error(
+        `최종 결합 비디오 프레임 수 불일치 (기대: ${totalFrames}, 실제: ${probedConcat?.frameCount ?? 0})`
+      );
+    }
+
+    // 원본 오디오를 조각내지 않고 통째로 1:1 무손실 머지 (-map 0:v:0 -map 1:a? -c copy)
+    const tmpOutPath = path.join(ROOT_DIR, "output", `${slug}_mblur_tmp.mp4`);
+    tempFiles.push(tmpOutPath);
+    const muxRes = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        concatVideoPath,
+        "-i",
+        noblurPath,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a?",
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        tmpOutPath,
+      ],
+      { encoding: "utf-8" }
+    );
+    if (muxRes.status !== 0 || !fs.existsSync(tmpOutPath)) {
+      throw new Error(`merged blur audio-video mux failed: ${muxRes.stderr}`);
+    }
+
+    replaceFileSafeWithNewInode(tmpOutPath, outMp4Path);
+    saveBlurSnapshot();
+    options?.onProgress?.(1, "통합 영상 블러 합성 완료");
+
+    const finalMeta = probeVideoMetaQuick(outMp4Path);
+    return {
+      updated: true,
+      appliedCount: normBlurs.length,
+      durationSec: finalMeta.durationSec,
+      filePath: outMp4Path,
+    };
+  } catch (err: any) {
+    console.error(`[MergedBlurApply] '${slug}' 블러 합성 오류:`, err?.message || err);
+    return { updated: false, appliedCount: 0 };
   } finally {
     for (const tf of tempFiles) {
       try {

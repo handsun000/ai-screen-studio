@@ -1086,7 +1086,7 @@ export async function ensureSiteBrandForScenario(
       temperature: 0.1,
       jsonMode: true,
       slug,
-      timeoutMs: 45_000,
+      timeoutMs: 180_000,
     });
 
     const parsed = JSON.parse(aiRes.text);

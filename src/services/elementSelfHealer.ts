@@ -8,6 +8,7 @@ import { getGroupwarePromptContext } from "./groupwareCatalog";
 import { recordAiUsage } from "./aiUsageTracker";
 import { getConfig } from "./configManager";
 import { generateAiContent, getGeminiApiKeys } from "./aiClient";
+import { getDefaultModelForApiProvider, getGeminiFallbackModels } from "./modelCatalogService";
 
 dotenv.config({ override: true });
 
@@ -18,6 +19,27 @@ export type SelfHealResolutionType =
   | "SKIP_AND_PRUNE"
   | "WAIT_AND_RETRY"
   | "ABORT";
+
+export type FailureReason =
+  | "NOT_FOUND"
+  | "NOT_VISIBLE"
+  | "OVERLAY_INTERCEPTED"
+  | "DISABLED"
+  | "INTERACTION_FAILED";
+
+export interface FailureContext {
+  reason: FailureReason;
+  errorMessage?: string;
+  blockingElement?: string;
+}
+
+export interface ActiveDialogSummary {
+  frame?: string;
+  title?: string;
+  bodyPreview?: string;
+  hasBackdrop?: boolean;
+  buttons: string[];
+}
 
 export interface SelfHealResult {
   success: boolean;
@@ -54,6 +76,29 @@ export interface LiveDOMCandidate {
   suggestedSelector: string;
 }
 
+function compactCandidatesForPrompt(candidates: LiveDOMCandidate[]): Record<string, any>[] {
+  return candidates.map((c) => {
+    const out: Record<string, any> = { tag: c.tag, text: c.text };
+    if (c.id) out.id = c.id;
+    if (c.className) out.className = c.className;
+    if (c.type) out.type = c.type;
+    if (c.name) out.name = c.name;
+    if (c.value) out.value = c.value;
+    if (c.placeholder) out.placeholder = c.placeholder;
+    if (c.title) out.title = c.title;
+    if (c.onclick) out.onclick = c.onclick;
+    if (c.ariaLabel) out.ariaLabel = c.ariaLabel;
+    if (c.disabled) out.disabled = true;
+    if (c.rect) out.rect = c.rect;
+    if (c.inModal) out.inModal = c.inModal;
+    if (c.inSidebar) out.inSidebar = true;
+    if (c.inHeader) out.inHeader = true;
+    if (c.frame) out.frame = c.frame;
+    if (c.suggestedSelector) out.suggestedSelector = c.suggestedSelector;
+    return out;
+  });
+}
+
 /**
  * Scores and prioritizes live DOM candidates so critical modal elements, main form buttons,
  * and elements matching the current/next action descriptions are never truncated.
@@ -62,7 +107,8 @@ function prioritizeSelfHealCandidates(
   candidates: LiveDOMCandidate[],
   currentAction: BrowsePlanAction,
   nextAction?: BrowsePlanAction,
-  maxCount: number = 95
+  maxCount: number = 95,
+  failureContext?: FailureContext
 ): LiveDOMCandidate[] {
   if (candidates.length <= maxCount) return candidates;
 
@@ -94,9 +140,12 @@ function prioritizeSelfHealCandidates(
     let score = 0;
     const hay = `${c.text || ""} ${c.id || ""} ${c.name || ""} ${c.placeholder || ""} ${c.title || ""} ${c.onclick || ""} ${c.className || ""} ${c.suggestedSelector || ""}`.toLowerCase();
 
-    // 1. Active modal elements get highest priority
+    // 1. Active modal elements get highest priority (extra boost when overlay intercepted)
     if (c.inModal) {
-      score += 120;
+      score += failureContext?.reason === "OVERLAY_INTERCEPTED" ? 240 : 120;
+      if (failureContext?.reason === "OVERLAY_INTERCEPTED" && /확인|닫기|ok|예/i.test(c.text || "")) {
+        score += 120;
+      }
     }
 
     // 2. Direct keyword match with current failed action
@@ -160,9 +209,11 @@ function prioritizeSelfHealCandidates(
 export async function extractLiveCandidates(
   page: Page,
   currentAction?: BrowsePlanAction,
-  nextAction?: BrowsePlanAction
+  nextAction?: BrowsePlanAction,
+  failureContext?: FailureContext
 ): Promise<{
   activeDialogTitle?: string;
+  activeDialogs: ActiveDialogSummary[];
   candidates: LiveDOMCandidate[];
 }> {
   try {
@@ -189,26 +240,41 @@ export async function extractLiveCandidates(
         suggestedSelector: string;
       }> = [];
 
-      // Detect active top dialog / modal
+      // Detect active dialogs / modals in top document
       let activeDialogTitle = "";
+      const activeDialogs: ActiveDialogSummary[] = [];
+      const hasBackdrop = Array.from(document.querySelectorAll(".ui-widget-overlay, .modal-backdrop")).some((ov) => {
+        const s = window.getComputedStyle(ov);
+        const r = ov.getBoundingClientRect();
+        return s.display !== "none" && s.visibility !== "hidden" && r.width > 0 && r.height > 0;
+      });
       const rawDialogs = Array.from(
         document.querySelectorAll(
-          ".ui-dialog, .modal, [role='dialog'], .layer_wrap, .equ_select_lyr, #alert_lyr, div[id*='Dialog'], div[class*='dialog']"
+          ".ui-dialog, .modal, [role='dialog'], .layer_wrap, .layer_pop, .equ_select_lyr, #alert_lyr, #confirm_lyr, div[id*='Dialog'], div[class*='dialog']"
         )
       );
       const visibleDialogs = rawDialogs.filter((d) => {
         const r = d.getBoundingClientRect();
         const s = window.getComputedStyle(d);
         return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-      });
+      }).filter((d, _, arr) => !arr.some((other) => other !== d && other.contains(d)));
+      for (const dlg of visibleDialogs) {
+        const titleEl = dlg.querySelector(".ui-dialog-title, .modal-title, .tit, h3, h4, .title");
+        const title = (titleEl?.textContent || "").replace(/\s+/g, " ").trim();
+        const bodyPreview = ((dlg as HTMLElement).innerText || dlg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+        const buttons = Array.from(dlg.querySelectorAll("button, a.btn, input[type='button'], input[type='submit']"))
+          .filter((b) => {
+            const br = b.getBoundingClientRect();
+            const bs = window.getComputedStyle(b);
+            return br.width > 0 && br.height > 0 && bs.display !== "none" && bs.visibility !== "hidden";
+          })
+          .map((b) => ((b as HTMLElement).innerText || (b as HTMLInputElement).value || b.textContent || "").replace(/\s+/g, " ").trim())
+          .filter(Boolean)
+          .slice(0, 8);
+        activeDialogs.push({ title: title || undefined, bodyPreview, hasBackdrop, buttons });
+      }
       if (visibleDialogs.length > 0) {
-        const topDialog = visibleDialogs[visibleDialogs.length - 1];
-        const titleEl = topDialog.querySelector(
-          ".ui-dialog-title, .modal-title, .tit, h3, h4, .title"
-        );
-        if (titleEl) {
-          activeDialogTitle = (titleEl.textContent || "").trim();
-        }
+        activeDialogTitle = activeDialogs[activeDialogs.length - 1]?.title || "";
       }
 
       // Query visible interactive elements (including approval flow slots, refresh controls, & template cards)
@@ -335,11 +401,13 @@ export async function extractLiveCandidates(
 
       return {
         activeDialogTitle: activeDialogTitle || undefined,
+        activeDialogs,
         candidates,
       };
     });
 
-    const activeDialogTitle = topData.activeDialogTitle;
+    let activeDialogTitle = topData.activeDialogTitle;
+    const allActiveDialogs: ActiveDialogSummary[] = [...(topData.activeDialogs || [])];
     const allCandidates: LiveDOMCandidate[] = [...(topData.candidates || [])];
 
     // 2. Scan visible iframes (e.g. #subBody, #contentFrame, iframe:visible)
@@ -365,9 +433,44 @@ export async function extractLiveCandidates(
           const isBodyVisible = await bodyLoc.isVisible({ timeout: 800 }).catch(() => false);
           if (!isBodyVisible) continue;
 
-          const frameCandidates = await bodyLoc
+          const frameRes = await bodyLoc
             .evaluate((body, frameSel) => {
               const list: any[] = [];
+              const frameDialogs: ActiveDialogSummary[] = [];
+              const hasBackdrop = Array.from(body.querySelectorAll(".ui-widget-overlay, .modal-backdrop")).some((ov) => {
+                const s = window.getComputedStyle(ov);
+                const r = ov.getBoundingClientRect();
+                return s.display !== "none" && s.visibility !== "hidden" && r.width > 0 && r.height > 0;
+              });
+              const visibleFrameDialogs = Array.from(
+                body.querySelectorAll(
+                  ".ui-dialog, .modal, [role='dialog'], .layer_wrap, .layer_pop, #alert_lyr, #confirm_lyr, div[id*='Dialog'], div[class*='dialog']"
+                )
+              ).filter((d) => {
+                const r = d.getBoundingClientRect();
+                const s = window.getComputedStyle(d);
+                return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
+              }).filter((d, _, arr) => !arr.some((other) => other !== d && other.contains(d)));
+              let frameTopDialogTitle = "";
+              for (const dlg of visibleFrameDialogs) {
+                const titleEl = dlg.querySelector(".ui-dialog-title, .modal-title, .tit, h3, h4, .title");
+                const title = (titleEl?.textContent || "").replace(/\s+/g, " ").trim();
+                const bodyPreview = ((dlg as HTMLElement).innerText || dlg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+                const buttons = Array.from(dlg.querySelectorAll("button, a.btn, input[type='button'], input[type='submit']"))
+                  .filter((b) => {
+                    const br = b.getBoundingClientRect();
+                    const bs = window.getComputedStyle(b);
+                    return br.width > 0 && br.height > 0 && bs.display !== "none" && bs.visibility !== "hidden";
+                  })
+                  .map((b) => ((b as HTMLElement).innerText || (b as HTMLInputElement).value || b.textContent || "").replace(/\s+/g, " ").trim())
+                  .filter(Boolean)
+                  .slice(0, 8);
+                frameDialogs.push({ frame: frameSel, title: title || undefined, bodyPreview, hasBackdrop, buttons });
+              }
+              if (frameDialogs.length > 0) {
+                frameTopDialogTitle = frameDialogs[frameDialogs.length - 1]?.title || frameDialogs[frameDialogs.length - 1]?.bodyPreview?.slice(0, 30) || "알림";
+              }
+
               const query =
                 "button, a, input, select, textarea, [contenteditable='true'], [contenteditable=''], .note-editable, .ce-paragraph, body, [role='button'], .dynatree-node, .dynatree-checkbox, .dynatree-title, .dynatree-expander, .fancytree-node, .fancytree-expander, .fancytree-title, [class*='expander'], [class*='tree-title'], [class*='node-title'], label, li[class*='item'], li[class*='depth']";
               const elements = Array.from(body.querySelectorAll(query));
@@ -403,6 +506,9 @@ export async function extractLiveCandidates(
                 const title = (el as HTMLElement).title || undefined;
                 const rawOnclick = el.getAttribute("onclick") ? el.getAttribute("onclick")!.trim() : "";
                 const onclick = rawOnclick ? rawOnclick.slice(0, 60) : undefined;
+                const modalContainer = el.closest(".ui-dialog, .modal, [role='dialog'], .layer_wrap, .layer_pop, #alert_lyr, #confirm_lyr");
+                const inModal = modalContainer ? frameTopDialogTitle || true : false;
+                const scopePrefix = inModal ? ".ui-dialog:visible " : "";
                 const firstMeaningfulClass = className
                   ? className
                       .split(/\s+/)
@@ -411,26 +517,26 @@ export async function extractLiveCandidates(
 
                 let suggestedSelector = "";
                 if (id && !id.startsWith("ui-id-") && !id.startsWith("_")) {
-                  suggestedSelector = `${tag}#${id}`;
+                  suggestedSelector = `${scopePrefix}${tag}#${id}`;
                 } else if (firstMeaningfulClass && title && !title.includes("'")) {
-                  suggestedSelector = `${tag}.${firstMeaningfulClass}[title='${title}']`;
+                  suggestedSelector = `${scopePrefix}${tag}.${firstMeaningfulClass}[title='${title}']`;
                 } else if (onclick && !onclick.includes("'") && !/^(javascript:|return\s)/i.test(onclick)) {
                   const fnToken = onclick.split(";")[0].trim().slice(0, 30);
-                  suggestedSelector = `${tag}[onclick*='${fnToken}']`;
+                  suggestedSelector = `${scopePrefix}${tag}[onclick*='${fnToken}']`;
                 } else if (name && value) {
-                  suggestedSelector = `${tag}[name='${name}'][value='${value}']`;
+                  suggestedSelector = `${scopePrefix}${tag}[name='${name}'][value='${value}']`;
                 } else if (name) {
-                  suggestedSelector = `${tag}[name='${name}']`;
+                  suggestedSelector = `${scopePrefix}${tag}[name='${name}']`;
                 } else if (placeholder) {
-                  suggestedSelector = `${tag}[placeholder*='${placeholder}']`;
+                  suggestedSelector = `${scopePrefix}${tag}[placeholder*='${placeholder}']`;
                 } else if (title && !title.includes("'")) {
-                  suggestedSelector = `${tag}[title='${title}']`;
+                  suggestedSelector = `${scopePrefix}${tag}[title='${title}']`;
                 } else if (visibleInnerText && visibleInnerText.length >= 2 && visibleInnerText.length <= 25 && !visibleInnerText.includes("'")) {
-                  suggestedSelector = `${tag}:has-text('${visibleInnerText}')`;
+                  suggestedSelector = `${scopePrefix}${tag}:has-text('${visibleInnerText}')`;
                 } else if (firstMeaningfulClass) {
-                  suggestedSelector = `${tag}.${firstMeaningfulClass}`;
+                  suggestedSelector = `${scopePrefix}${tag}.${firstMeaningfulClass}`;
                 }
-                if (!suggestedSelector) suggestedSelector = tag;
+                if (!suggestedSelector) suggestedSelector = `${scopePrefix}${tag}`;
 
                 list.push({
                   tag,
@@ -449,32 +555,40 @@ export async function extractLiveCandidates(
                     w: Math.round(rect.width),
                     h: Math.round(rect.height),
                   },
+                  inModal,
                   frame: frameSel,
                   suggestedSelector,
                 });
 
                 if (list.length >= 200) break;
               }
-              return list;
+              return { list, frameDialogs, frameTopDialogTitle };
             }, iframeSel);
 
-          if (frameCandidates && frameCandidates.length > 0) {
-            allCandidates.push(...frameCandidates);
+          if (frameRes?.frameDialogs && frameRes.frameDialogs.length > 0) {
+            allActiveDialogs.push(...frameRes.frameDialogs);
+            if (!activeDialogTitle && frameRes.frameTopDialogTitle) {
+              activeDialogTitle = frameRes.frameTopDialogTitle;
+            }
+          }
+          if (frameRes?.list && frameRes.list.length > 0) {
+            allCandidates.push(...frameRes.list);
           }
         } catch {}
       }
     } catch {}
 
     const prioritized = currentAction
-      ? prioritizeSelfHealCandidates(allCandidates, currentAction, nextAction, 95)
+      ? prioritizeSelfHealCandidates(allCandidates, currentAction, nextAction, 95, failureContext)
       : allCandidates.slice(0, 95);
 
     return {
       activeDialogTitle,
+      activeDialogs: allActiveDialogs,
       candidates: prioritized,
     };
   } catch (err) {
-    return { candidates: [] };
+    return { activeDialogs: [], candidates: [] };
   }
 }
 
@@ -490,12 +604,13 @@ export async function selfHealElement(
   stepIndex: number,
   totalSteps: number,
   dataDir?: string,
-  plan?: BrowsePlan
+  plan?: BrowsePlan,
+  failureContext?: FailureContext
 ): Promise<SelfHealResult | null> {
   const config = getConfig();
   const apiKeys = getGeminiApiKeys();
 
-  if (config.aiMode !== "cli" && apiKeys.length === 0) {
+  if (config.aiMode !== "cli" && config.aiApiProvider === "gemini" && apiKeys.length === 0) {
     console.warn("  [⚠️ AI 자가 치유] GEMINI_API_KEY가 없고 CLI 모드가 아니어서 자가 치유를 생략합니다.");
     return null;
   }
@@ -530,7 +645,7 @@ export async function selfHealElement(
     .join("\n");
 
   // 3. Extract prioritized live interactive DOM candidates (top-level + visible iframes)
-  const { activeDialogTitle, candidates } = await extractLiveCandidates(page, action, nextAction);
+  const { activeDialogTitle, activeDialogs, candidates } = await extractLiveCandidates(page, action, nextAction, failureContext);
 
   // 4. Match Groupware Module Catalog context
   const currentUrl = page.url();
@@ -561,7 +676,8 @@ Analyze WHY Step #${stepIndex} failed by comparing the Live Screenshot + DOM aga
      • Trying to click a GNB module link (e.g., \`일정관리\`, \`전자결재\`, \`자원예약\`) while the Portal All-Menu Drawer (\`button.btn_svc_open:visible\`) is still closed -> Insert \`[{"type": "click", "selector": "button.btn_svc_open:visible", "description": "포탈 전체메뉴 열기"}, {"type": "wait", "ms": 1200, "description": "전체메뉴 서랍 열림 대기"}]\`!
      • Trying to type the title (\`#eapDocReg_docSubject\`, \`#subject\`) in Electronic Approval (\`eap\`) while still on the Template Selection screen (\`#eapWorkSelect_workList\`) -> Insert clicking the inner **[작성]** button (\`{"type": "click", "selector": "ul.aw_ul li.aw_li button.btn_write:visible, .app_work_box button.btn_write:visible", "description": "양식 카드 내 작성 버튼 클릭"}, {"type": "wait", "ms": 3000, "description": "기안 작성 폼 로드 대기"}\` — NEVER click \`a._his\` as it only toggles history)!
      • Trying to select a child folder/node in a Dynatree modal while the parent folder is collapsed -> Insert clicking the tree expander (\`.ui-dialog:visible #docSelect_expandTree:visible, .ui-dialog:visible .btn_fopn:visible, .ui-dialog:visible .dynatree-expander:visible\`) + \`wait: 800\`!
-     • Blocked by an unclosed modal/alert dialog from the previous step -> Insert clicking its confirm/close button (\`.ui-dialog:visible button._confirmBtn:visible, .ui-dialog:visible button:has-text('확인'):visible\`) + \`wait: 1000\`!
+     • Blocked by an unclosed modal/alert dialog from the previous step (especially when Failure Reason is \`OVERLAY_INTERCEPTED\`) -> NEVER return \`PATCH_SELECTOR\` on the covered background element! Return \`INSERT_BEFORE\` with clicking the active dialog's confirm/close button (\`.ui-dialog:visible button:has-text('확인'):visible\`, include \`"iframe"\` if the dialog is inside an iframe!) + \`wait: 800\`!
+   - For picking the last item in a dynamic list (e.g. chat bubbles), prefer Playwright \`>> nth=-1\` (e.g. \`.msg_question:visible >> nth=-1\`) instead of CSS \`:last-of-type\` which breaks when sibling elements differ.
    - Return \`"success": true, "resolutionType": "INSERT_BEFORE", "prerequisiteActions": [...], "selector": "patched_selector_for_current_step_if_known"\`.
 
 3. **\`"REPLACE_STEPS"\` (Coarse Step Must Be Split into 2~3 Atomic Steps)**:
@@ -626,7 +742,9 @@ ${
 }
 ${action.targetHtml ? `- **Recorded Target HTML**: \`${action.targetHtml}\`` : ""}
 - **Configured Iframe**: "${action.iframe || "none (top-level page)"}"
+- **Failure Reason**: ${failureContext?.reason || "NOT_FOUND"}${failureContext?.blockingElement ? ` (Blocked by: ${failureContext.blockingElement})` : ""}${failureContext?.errorMessage ? `\n- **Playwright Error**: ${failureContext.errorMessage.slice(0, 240)}` : ""}
 - **Active Topmost Modal Title**: ${activeDialogTitle ? `"${activeDialogTitle}"` : "None (no modal open)"}
+- **Active Open Dialogs (Top + Iframes)**: ${activeDialogs.length > 0 ? JSON.stringify(activeDialogs) : "None"}
 
 ### [Scenario Timeline Context (Surrounding Steps)]
 - **Previous Completed Steps**:
@@ -638,7 +756,7 @@ ${nextStepsSummary || "  (None - this is the final step)"}
 
 ${catalogContext ? `### [Enterprise Module Standard DOM Reference]\n${catalogContext}\n` : ""}
 ### [Live Interactive DOM Candidates on Screen (Top ${candidates.length} Prioritized Elements)]
-${JSON.stringify(candidates, null, 2)}
+${JSON.stringify(compactCandidatesForPrompt(candidates))}
 
 ### [Task]
 Cross-examine the attached **Live Screenshot**, the **Scenario Timeline**, and the **Live Interactive DOM Candidates**.
@@ -651,44 +769,41 @@ Determine whether to:
 6) \`ABORT\` (\`"success": false\` if a specifically named target genuinely does not exist).
 `;
 
-  const configuredModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  const configuredModel = process.env.GEMINI_MODEL || getDefaultModelForApiProvider("gemini");
+  const useNonGeminiApi = config.aiMode !== "cli" && config.aiApiProvider !== "gemini";
   const candidateModels =
     config.aiMode === "cli"
       ? [`${config.aiCliProvider}/${config.aiCliModel}`]
-      : Array.from(
-          new Set([
-            configuredModel,
-            "gemini-3.8-flash",
-            "gemini-3.5-flash",
-            "gemini-flash-latest",
-          ])
-        );
+      : useNonGeminiApi
+      ? [`${config.aiApiProvider}/${getDefaultModelForApiProvider(config.aiApiProvider)}`]
+      : getGeminiFallbackModels(configuredModel);
 
   console.log(
     `  [🤖 AI 실시간 자가 치유 & 시나리오 조정] 화면 DOM 후보군 (${candidates.length}개) 및 전후 시나리오 맥락 추출 완료, AI 분석 요청 중 (${config.aiMode.toUpperCase()} 모드)...`
   );
 
   for (const model of candidateModels) {
-    const keysToTry = config.aiMode === "cli" ? ["cli"] : apiKeys;
+    const keysToTry = config.aiMode === "cli" || useNonGeminiApi ? ["provider"] : apiKeys;
     for (const key of keysToTry) {
       try {
         const aiStart = Date.now();
         let rawText = "";
 
-        if (config.aiMode === "cli") {
-          console.log(`  [💻 AI 실시간 자가 치유] CLI (${model}) 시나리오 진단 요청 중...`);
-          const cliRes = await generateAiContent({
+        if (config.aiMode === "cli" || useNonGeminiApi) {
+          console.log(`  [💻 AI 실시간 자가 치유] ${config.aiMode.toUpperCase()} (${model}) 시나리오 진단 요청 중...`);
+          const aiRes = await generateAiContent({
             feature: "실시간 자가 치유",
             systemInstruction,
             prompt: userPrompt,
             temperature: 0.1,
             jsonMode: true,
-            forceMode: "cli",
-            timeoutMs: 60_000,
+            forceMode: config.aiMode === "cli" ? "cli" : "api",
+            disableCliFallback: true,
+            timeoutMs: 240_000,
           });
-          rawText = cliRes.text || "";
+          rawText = aiRes.text || "";
           console.log(
-            `  [💻 AI 실시간 자가 치유] CLI (${cliRes.modelUsed}) 응답 수신 완료 (${Date.now() - aiStart}ms)`
+            `  [💻 AI 실시간 자가 치유] (${aiRes.modelUsed}) 응답 수신 완료 (${Date.now() - aiStart}ms)`
           );
         } else {
           const ai = new GoogleGenAI({ apiKey: key });
@@ -934,6 +1049,20 @@ export function saveHealedPlan(dataDir: string, plan: BrowsePlan): void {
     const planPath = path.join(dataDir, "browse-plan.json");
     if (!fs.existsSync(planPath)) return;
 
+    const stripTransientFlags = (obj: BrowsePlanAction): BrowsePlanAction => {
+      const cleaned = { ...obj };
+      const anyCleaned = cleaned as any;
+      delete anyCleaned._insertBefore;
+      delete anyCleaned._replaceWith;
+      delete anyCleaned._shouldPrune;
+      delete anyCleaned._wasSkipped;
+      delete anyCleaned._lastHealReason;
+      delete anyCleaned._hasReloadRetried;
+      delete anyCleaned._attemptedInsertBefore;
+      delete anyCleaned._healLoopDepth;
+      return cleaned;
+    };
+
     const cleanActions: BrowsePlanAction[] = [];
     for (const act of plan.actions) {
       const anyAct = act as any;
@@ -942,38 +1071,17 @@ export function saveHealedPlan(dataDir: string, plan: BrowsePlan): void {
       }
       if (Array.isArray(anyAct._insertBefore) && anyAct._insertBefore.length > 0) {
         for (const pre of anyAct._insertBefore) {
-          const cleanPre = { ...pre };
-          delete (cleanPre as any)._insertBefore;
-          delete (cleanPre as any)._replaceWith;
-          delete (cleanPre as any)._shouldPrune;
-          delete (cleanPre as any)._wasSkipped;
-          delete (cleanPre as any)._lastHealReason;
-          delete (cleanPre as any)._hasReloadRetried;
-          cleanActions.push(cleanPre);
+          cleanActions.push(stripTransientFlags(pre));
         }
       }
       if (Array.isArray(anyAct._replaceWith) && anyAct._replaceWith.length > 0) {
         for (const rep of anyAct._replaceWith) {
-          const cleanRep = { ...rep };
-          delete (cleanRep as any)._insertBefore;
-          delete (cleanRep as any)._replaceWith;
-          delete (cleanRep as any)._shouldPrune;
-          delete (cleanRep as any)._wasSkipped;
-          delete (cleanRep as any)._lastHealReason;
-          delete (cleanRep as any)._hasReloadRetried;
-          cleanActions.push(cleanRep);
+          cleanActions.push(stripTransientFlags(rep));
         }
         continue;
       }
 
-      const cleanAct = { ...act };
-      delete (cleanAct as any)._insertBefore;
-      delete (cleanAct as any)._replaceWith;
-      delete (cleanAct as any)._shouldPrune;
-      delete (cleanAct as any)._wasSkipped;
-      delete (cleanAct as any)._lastHealReason;
-      delete (cleanAct as any)._hasReloadRetried;
-      cleanActions.push(cleanAct);
+      cleanActions.push(stripTransientFlags(act));
     }
 
     const cleanPlan: BrowsePlan = {

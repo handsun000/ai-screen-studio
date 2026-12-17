@@ -23,6 +23,7 @@ import {
 import { DEFAULT_GROUPWARE_PROJECTS } from "../src/services/configManager";
 import { listScenarios } from "../src/services/scenarioManager";
 import { computeSmartPostClickWaitMs, ActionRecorderService } from "../src/services/actionRecorderService";
+import { buildAutoLoadingCutRanges } from "../src/services/recorder/loadingUtils";
 import { resolveCoverSlideCopy } from "../src/services/slideVideoComposer";
 import type { SelfHealResolutionType } from "../src/services/elementSelfHealer";
 import {
@@ -354,8 +355,107 @@ async function runTests() {
     "Custom manualBadge on non-groupware siteBrand is preserved on cover slide"
   );
 
+  console.log("\n[12/12] Checking universal loading-spinner wait & auto-cut range builder...");
+  const autoCutRanges = buildAutoLoadingCutRanges(
+    [
+      // Short 400ms flash should be ignored
+      { startMs: 1200, endMs: 1600, actionIdx: 0, reason: ".spinner" },
+      // Real 3.2s spinner inside a 30s recording (with 500ms initial offset), containing a moment at 6.5s
+      { startMs: 4500, endMs: 7700, actionIdx: 1, reason: ".loading_lyr" },
+      // Clean 2.2s spinner between moments
+      { startMs: 12500, endMs: 14700, actionIdx: 3, reason: "css-spinner" },
+    ],
+    25.0,
+    [{ timestamp: 3500 }, { timestamp: 6500 }, { timestamp: 11500 }, { timestamp: 15000 }],
+    { startOffsetMs: 500, minSpanSec: 0.85, keepLeadSec: 0.16, momentGuardSec: 0.14 }
+  );
+  assert(
+    autoCutRanges.length === 2 &&
+      autoCutRanges[0].startSec === 4.16 &&
+      autoCutRanges[0].endSec === 6.36 &&
+      autoCutRanges[1].startSec === 12.16 &&
+      autoCutRanges[1].endSec === 14.2,
+    `buildAutoLoadingCutRanges preserves moments, filters <0.85s flashes, and shifts by startOffsetMs (got ${JSON.stringify(autoCutRanges)})`
+  );
+  const recordLoadingSrc = fs.readFileSync(path.join(process.cwd(), "scripts", "record.ts"), "utf-8");
+  const editorLoadingSrc = fs.readFileSync(path.join(process.cwd(), "src", "services", "videoEditorService.ts"), "utf-8");
+  assert(
+    recordLoadingSrc.includes("recordLoadingClearWait") &&
+      recordLoadingSrc.includes("normalizedLoadingSpans") &&
+      recordLoadingSrc.includes("normalizedSelfHealSpans"),
+    "record.ts awaits loading spinners across click/navigate/wait and records loadingSpans/selfHealSpans without auto-cutting"
+  );
+  assert(
+    editorLoadingSrc.includes("isFreshBodyRecording?: boolean") &&
+      editorLoadingSrc.includes("momentsData.sensitiveElements"),
+    "videoEditorService.ts supports isFreshBodyRecording cuts and shifts sensitiveElements keyframes"
+  );
+
+  console.log("\n[13/13] Checking .env-backed auto-login renewal & smw-requester-view comment attachment flow...");
+  const authMgrSrc = fs.readFileSync(path.resolve("src/services/authManager.ts"), "utf-8");
+  const recordAuthSrc = fs.readFileSync(path.resolve("scripts/record.ts"), "utf-8");
+  const dashAuthSrc = fs.readFileSync(path.resolve("scripts/dashboard-server.ts"), "utf-8");
+  const reqPlanSrc = fs.readFileSync(path.resolve("data/smw-requester-view/browse-plan.json"), "utf-8");
+  const authMod = await import("../src/services/authManager.js");
+
+  assert(
+    typeof authMod.tryAutoLoginWithEnv === "function",
+    "authManager.ts exports tryAutoLoginWithEnv function"
+  );
+  assert(
+    authMgrSrc.includes("process.env.AUTO_LOGIN_HOST") &&
+      authMgrSrc.includes("process.env.AUTO_LOGIN_USER") &&
+      authMgrSrc.includes("process.env.AUTO_LOGIN_PASSWORD") &&
+      !authMgrSrc.includes("test_prof_two"),
+    "authManager.ts reads AUTO_LOGIN_* from process.env without hardcoding user credentials"
+  );
+  assert(
+    recordAuthSrc.includes("tryAutoLoginWithEnv") && dashAuthSrc.includes("tryAutoLoginWithEnv"),
+    "scripts/record.ts and scripts/dashboard-server.ts wire tryAutoLoginWithEnv on session expiry"
+  );
+  assert(
+    !reqPlanSrc.includes("#smwWorkReg_fileUpload") &&
+      reqPlanSrc.includes("[id^='smwTimeLine_writeBox'] button._fileUploadBtn") &&
+      reqPlanSrc.includes("[id^='naonUploadLayer_']:visible") &&
+      reqPlanSrc.includes("[id^='smwTimeLine_writeBox'] div.bn-editor[contenteditable='true']:visible") &&
+      reqPlanSrc.includes("[id^='smwTimeLine_writeBox'] button._writeBtn:visible"),
+    "smw-requester-view browse-plan.json uses detail comment box attachment flow instead of hidden #smwWorkReg_fileUpload"
+  );
+
+  console.log("\n[14/14] Checking dashboard JS for undefined identifiers (TS2304/2552/2305/2614)...");
+  const tsMod = await import("typescript");
+  const ts = (tsMod as any).default || tsMod;
+  const modDir = path.resolve("dashboard/modules");
+  const dashFiles = [
+    path.resolve("dashboard/app.js"),
+    ...fs.readdirSync(modDir).filter((f) => f.endsWith(".js")).map((f) => path.join(modDir, f)),
+  ];
+  const dashProg = ts.createProgram(dashFiles, {
+    allowJs: true,
+    checkJs: true,
+    noEmit: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
+  });
+  const dashUndefs: string[] = [];
+  for (const d of ts.getPreEmitDiagnostics(dashProg)) {
+    if (!d.file) continue;
+    const rel = path.relative(process.cwd(), d.file.fileName).replace(/\\/g, "/");
+    if (!rel.startsWith("dashboard/")) continue;
+    if ([2304, 2552, 2305, 2614].includes(d.code)) {
+      const pos = d.file.getLineAndCharacterOfPosition(d.start || 0);
+      dashUndefs.push(`${rel}:${pos.line + 1} [TS${d.code}] ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+    }
+  }
+  assert(
+    dashUndefs.length === 0,
+    `Dashboard JS contains undefined identifiers:\n  ${dashUndefs.join("\n  ")}`
+  );
+
   console.log("\n=======================================================");
-  console.log("🎉 All 11 Core Safety, Undo, Nested Popup, Heal Badge & Cover Brand checks passed! (0 errors)");
+  console.log("🎉 All 14 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut & Auto-Login checks passed! (0 errors)");
   console.log("=======================================================\n");
 }
 

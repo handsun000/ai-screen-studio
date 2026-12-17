@@ -1,6 +1,6 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
-## v0.3.1 (2026-12-07 · v0.3.0 이후 후속 개선)
+## v0.3.1 (2026-12-07~2026-12-14 · v0.3.0 이후 후속 개선)
 
 1. **중첩 팝업(2단 이상) 닫기 및 모달 스코핑 안정화 (`actionRecorderService.ts`, `scripts/record.ts`)**:
    * 스포이드 녹화 중 팝업1 → 팝업2 구조에서 팝업2 닫기 시 `mainPage`가 아닌 직전 부모 창(`popup1`)으로 포커스를 복귀하도록 `recordedPageStack` 및 `removePageAndFocusParent` 도입
@@ -16,6 +16,24 @@
    * 기존 그룹웨어 사이트(`gw.bc.ac.kr` 등)의 표지·음성 문구는 동일하게 보존하면서 비-그룹웨어 사이트(`TodoMVC`, `GitHub` 등)는 사이트별 배지와 범용 부제로 표시되도록 개선 (`scripts/test-core-safety.ts` `[11/11]` 회귀 테스트 추가)
 5. **AI CLI 기본 모델 및 로컬 시나리오 정리 (`aiClient.ts`, `dashboard/app.js`, `.gitignore`)**:
    * NAON CODE 기본 모델 ID를 `qwen38-fn-NAON`으로 정렬하고 로컬 작업용 시나리오 폴더(`data/ai_gw_ak*/`, `data/merge2/`, `data/unified-search-ai-summary/`) `.gitignore` 추가
+6. **대시보드 대본 편집 레이아웃 안정화 (`dashboard/index.html`, `dashboard/style.css`, `dashboard/app.js`, `scripts/dashboard-server.ts`)**:
+   * 대본 편집 영역 스크롤/너비/레이아웃 겹침 및 반응형 안정화
+7. **범용 로딩 스피너 완료 대기 및 장시간 로딩 자동 컷 (`src/services/recorder/loadingUtils.ts`, `scripts/record.ts`, `src/services/videoEditorService.ts`)**:
+   * `click`/`navigate`/`wait` 단계 범용 로딩 감지·완료 대기 및 나레이션 생성 전 장시간 로딩 구간(`isFreshBodyRecording`) 자동 컷·민감요소 키프레임 보정(`scripts/test-core-safety.ts` `[12/13]` 회귀 테스트 추가)
+8. **`.env` 기반 헤드리스 세션 자동 갱신 (`src/services/authManager.ts`, `scripts/record.ts`, `scripts/dashboard-server.ts`)**:
+   * 세션 만료 시 `.env`의 `AUTO_LOGIN_HOST`/`AUTO_LOGIN_USER`/`AUTO_LOGIN_PASSWORD`로 헤드리스 자동 로그인(`tryAutoLoginWithEnv`) 우선 수행(`scripts/test-core-safety.ts` `[13/13]` 회귀 테스트 추가)
+9. **블러 자동 저장 및 오프닝 인트로 구간 보정 (`dashboard/modules/blur-editor.js`, `src/services/slideVideoComposer.ts`, `src/services/videoEditorService.ts`)**:
+   * 블러 영역 편집 시 400ms 디바운스 자동 저장 및 렌더링 모드/원본 모드 시간 동기화(`rawMsToPlayerSec`) 보강, 오프닝 인트로 합성 시 기존 블러 키프레임 시프트(`shiftBlurRegionsByMs`) 및 `extendVideoSegment` 인트로 중복 시프트 방지
+10. **드래그 앤 드롭 팔레트 가드 및 붙여넣기 이벤트 동기화 (`scripts/record.ts`)**:
+    * `dragAndDrop` Sortable 보정 시 `.ui-draggable` 클론 팔레트 아이템(스마트워크 폼 디자이너 툴바 등)을 캔버스로 이동시키지 않도록 가드 추가
+    * `performIsolatedPaste` 실행 후 `keyup`/`input`/`change` 이벤트를 발행해 `mentiony-content` 등 `contenteditable` 위젯의 전송 버튼 활성 상태가 즉시 동기화되도록 보완
+11. **`planSanitizer.ts` 기능성 hover 및 타임라인/옵션 클릭 보존 (`src/services/planSanitizer.ts`)**:
+    * hover 후 숨겨진 버튼이 노출되는 **hover-to-reveal** 패턴(`button._setup` 등)과 `smwTimeLine`/기능성 컨트롤 클릭이 무의미한 동작으로 제거되지 않도록 보존
+12. **실제 이동량 기반 중첩 스크롤 감지 및 `iframe` 좌표 보정 재생 (`src/services/actionRecorderService.ts`, `scripts/record.ts`, `scripts/test-scroll-capture.ts`)**:
+    * 휠 제스처 시작~종료 시 조상별 `scrollTop` 실제 변화량을 측정해 실제 움직인 스크롤 컨테이너(또는 프레임 루트)를 정확히 기록하고 일회성 속성(`data-message-id` 등)을 셀렉터에서 제외
+    * `case "scroll"` 재생 시 `action.iframe`의 화면 `boundingBox()`를 반영해 마우스 좌표를 `iframe` 내부로 정확히 변환하고 대상 프레임 내부의 방향별 스크롤 가능 조상만 조작하도록 보완
+13. **로컬 CLI 타임아웃 상향 및 실시간 자가 치유 선택 CLI 고정 (`src/services/aiClient.ts`, `src/services/elementSelfHealer.ts`, `src/services/narrationService.ts`, `src/services/geminiPlanner.ts`, `src/services/siteBrandService.ts`)**:
+    * `naoncode` 최소 240s·`ollama` 최소 180s·대본/플래너 300s로 CLI 응답 대기 시간을 상향하고, 실시간 자가 치유에 `disableCliFallback: true`를 적용해 선택한 CLI만 일관되게 호출하도록 개선
 
 ## v0.3.0 주요 업데이트
 

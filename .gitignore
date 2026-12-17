@@ -75,6 +75,8 @@ data/**/verification_frames/
 data/**/frames/
 data/_uploads/
 data/ai-usage.json
+data/ai-models-cache.json
+data/scenario-labels.json
 data/test-*/
 data/test/
 data/ai_gw_wk*/
@@ -91,6 +93,8 @@ data/tutorial-board/
 data/tutorial-filebox/
 data/tutorial-note/
 data/tutorial-resource/
+data/**/snapshots/
+data/**/merged.orig.json
 *.bak
 *.lnk
 

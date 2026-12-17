@@ -8,12 +8,18 @@ import { chromium, type Browser, type Page, type BrowserContext, type Locator } 
 import * as fs from "fs";
 import { spawnSync } from "child_process";
 import { getVideoMetadata } from "@remotion/renderer";
-import type { BrowsePlan, BrowsePlanAction, Moment, MomentsFile, BoundingBox, SensitiveElementCandidate } from "../src/types";
+import type { BrowsePlan, BrowsePlanAction, Moment, MomentsFile, BoundingBox, SensitiveElementCandidate, TimelineSpanItem } from "../src/types";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
-import { selfHealElement, saveHealedPlan } from "../src/services/elementSelfHealer";
-import { findExistingAuthSession, isSessionValid as checkAuthSessionValid, syncAuthSession } from "../src/services/authManager";
+import { selfHealElement, saveHealedPlan, type FailureContext } from "../src/services/elementSelfHealer";
+import { findExistingAuthSession, isSessionValid as checkAuthSessionValid, syncAuthSession, tryAutoLoginWithEnv } from "../src/services/authManager";
 import { captureSiteBrandFromLivePage } from "../src/services/siteBrandService";
-import { generateNarrationScript } from "../src/services/narrationService";
+import { generateNarrationScript, bakeStandaloneOpeningSlide } from "../src/services/narrationService";
+import { cutVideoSegments } from "../src/services/videoEditorService";
+import {
+  waitForPageLoadingClear,
+  buildAutoLoadingCutRanges,
+  type LoadingSpan,
+} from "../src/services/recorder/loadingUtils";
 import {
   sortSelectorsBySpecificity,
   type TargetHtmlFingerprint,
@@ -35,11 +41,15 @@ import {
   markActionAndFollowupWaitForPruning,
 } from "../src/services/recorder/actionSafety";
 import { waitForEnter, bringWindowToForeground } from "../src/services/recorder/windowUtils";
+import { recoverBlockingModal } from "../src/services/recorder/modalRecovery";
+import { createScenarioSnapshot } from "../src/services/snapshotManager";
 
 export { isOptionalAction, isCriticalAction, isNonCriticalSubOption, canSafelySkipFailedAction };
 
 // Universal runtime tracking for created entities across scenarios
 const currentRuntimeVariables = new Map<string, string>();
+// Tracks AI self-healing durations during recording so users can inspect them separately on timeline
+const detectedSelfHealSpans: TimelineSpanItem[] = [];
 // Maps demonstration-time entity IDs (that may have been deleted and recreated with a new ID during recording)
 // to their newly created live runtime IDs in the DOM: oldDemoId -> newRuntimeId
 const runtimeEntityIdMap = new Map<string, string>();
@@ -780,6 +790,7 @@ async function getLocator(
                       let cur: HTMLElement | null = el.parentElement;
                       let depth = 0;
                       let hoverEl: HTMLElement | null = null;
+                      let ancestorDepth = 1;
                       while (cur && cur !== document.body && depth < 6) {
                         const st = window.getComputedStyle(cur);
                         const r = cur.getBoundingClientRect();
@@ -814,6 +825,7 @@ async function getLocator(
                             (r.width >= 40 && r.width <= 680 && r.height >= 20 && r.height <= 480);
                           if (isItemContainer && r.width <= 1900 && r.height <= 550) {
                             hoverEl = cur;
+                            ancestorDepth = depth + 1;
                             break;
                           }
                         }
@@ -824,18 +836,45 @@ async function getLocator(
                       hoverEl.scrollIntoView({ block: "nearest", inline: "nearest" });
                       const hr = hoverEl.getBoundingClientRect();
                       if (hr.width <= 0 || hr.height <= 0) return null;
+
+                      let offsetX = 0;
+                      let offsetY = 0;
+                      try {
+                        let win: Window | null = hoverEl.ownerDocument?.defaultView || window;
+                        while (win && win !== window.top && win.frameElement) {
+                          const fr = win.frameElement.getBoundingClientRect();
+                          offsetX += fr.left;
+                          offsetY += fr.top;
+                          win = win.parent;
+                        }
+                      } catch {
+                        // Cross-origin frame fallback handled by Playwright boundingBox()
+                      }
+
                       return {
-                        x: Math.round(hr.left + hr.width / 2),
-                        y: Math.round(hr.top + hr.height / 2),
-                        key: `${hoverEl.tagName}#${hoverEl.id}.${Array.from(hoverEl.classList).join(".")}@${Math.round(hr.left)},${Math.round(hr.top)}`,
+                        ancestorDepth,
+                        x: Math.round(offsetX + hr.left + hr.width / 2),
+                        y: Math.round(offsetY + hr.top + hr.height / 2),
+                        key: `${hoverEl.tagName}#${hoverEl.id}.${Array.from(hoverEl.classList).join(".")}@${Math.round(offsetX + hr.left)},${Math.round(offsetY + hr.top)}`,
                       };
                     })
                     .catch(() => null);
 
                   if (hoverTargetBox && !testedHoverKeys.has(hoverTargetBox.key)) {
                     testedHoverKeys.add(hoverTargetBox.key);
-                    await page.mouse.move(hoverTargetBox.x, hoverTargetBox.y).catch(() => {});
+                    const hoverContainer = candidate
+                      .locator(`xpath=ancestor::*[${hoverTargetBox.ancestorDepth}]`)
+                      .first();
+                    const vpBox = await hoverContainer.boundingBox().catch(() => null);
+                    const targetX = vpBox ? Math.round(vpBox.x + vpBox.width / 2) : hoverTargetBox.x;
+                    const targetY = vpBox ? Math.round(vpBox.y + vpBox.height / 2) : hoverTargetBox.y;
+
+                    await page.mouse.move(targetX, targetY).catch(() => {});
                     await page.waitForTimeout(350);
+                    if (!(await candidate.isVisible().catch(() => false))) {
+                      await hoverContainer.hover({ timeout: 1200, force: true }).catch(() => {});
+                      await page.waitForTimeout(250);
+                    }
                     if (await candidate.isVisible().catch(() => false)) {
                       console.log(
                         `  [✨ 호버 노출 자동 실행] 부모 항목 마우스 호버로 숨김 상태였던 '${cleanPart}' 요소를 노출시켰습니다!`
@@ -980,19 +1019,85 @@ let totalHealedCount = 0;
  * Executes dynamically injected prerequisite actions (from INSERT_BEFORE / REPLACE_STEPS)
  * directly on the live page during Pass 1 and records their visual moments.
  */
+function extractBlockingElementSnippet(errorMessage?: string): string | undefined {
+  if (!errorMessage) return undefined;
+  const m = errorMessage.match(/<[^>]+>\s*(?:from\s+<[^>]+>)?\s*intercepts pointer events/i);
+  if (m) return m[0].slice(0, 140);
+  const tagM = errorMessage.match(/<div[^>]*class="[^"]*(?:overlay|dialog|modal|backdrop)[^"]*"[^>]*>/i);
+  return tagM ? tagM[0].slice(0, 140) : undefined;
+}
+
+async function verifyLocatorActionable(
+  loc: Locator,
+  action: BrowsePlanAction
+): Promise<{ ok: boolean; intercepted: boolean; blockingElement?: string; errorMessage?: string }> {
+  if (action.type === "wait" || action.type === "navigate" || action.type === "scroll" || action.type === "upload" || action.type === "press") {
+    const vis = await loc.isVisible().catch(() => false);
+    return { ok: vis, intercepted: false };
+  }
+  try {
+    if (action.type === "hover") {
+      await loc.hover({ trial: true, timeout: 1500 });
+    } else {
+      await loc.click({ trial: true, timeout: 1500 });
+    }
+    return { ok: true, intercepted: false };
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    const intercepted = msg.includes("intercepts pointer events") || msg.includes("intercepted") || msg.includes("overlay");
+    return {
+      ok: false,
+      intercepted,
+      blockingElement: extractBlockingElementSnippet(msg),
+      errorMessage: msg,
+    };
+  }
+}
+
 async function executeInjectedActionsOnPage(
   page: Page,
   injectedActions: BrowsePlanAction[],
   moments: any[],
   startTime: number,
-  plan: BrowsePlan
-): Promise<void> {
-  for (const subAct of injectedActions) {
+  plan: BrowsePlan,
+  parentIframe?: string
+): Promise<{ executedCount: number; failedCount: number; executedActions: BrowsePlanAction[] }> {
+  let executedCount = 0;
+  let failedCount = 0;
+  const executedActions: BrowsePlanAction[] = [];
+
+  for (const rawSubAct of injectedActions) {
+    const subAct: BrowsePlanAction = {
+      ...rawSubAct,
+      autoInsertedByHealer: true,
+    };
     try {
       if (subAct.type === "wait") {
-        const ms = subAct.ms ?? 1000;
+        const ms = subAct.ms ?? 800;
         console.log(`     ⏳ [삽입 단계 실행 - 대기] ${subAct.description || `${ms}ms 대기`}`);
         await page.waitForTimeout(ms);
+        executedCount++;
+        executedActions.push(subAct);
+        continue;
+      }
+
+      if (subAct.type === "press") {
+        const key = subAct.key || subAct.text || "Escape";
+        console.log(`     ⌨️ [삽입 단계 실행 - press] ${key}`);
+        await page.keyboard.press(key);
+        await page.waitForTimeout(subAct.ms ?? 500);
+        executedCount++;
+        executedActions.push(subAct);
+        continue;
+      }
+
+      if (subAct.type === "scroll") {
+        const dy = subAct.deltaY ?? 300;
+        console.log(`     🖱️ [삽입 단계 실행 - scroll] deltaY=${dy}`);
+        await page.mouse.wheel(0, dy);
+        await page.waitForTimeout(subAct.ms ?? 500);
+        executedCount++;
+        executedActions.push(subAct);
         continue;
       }
 
@@ -1000,8 +1105,16 @@ async function executeInjectedActionsOnPage(
         console.log(
           `     ⚡ [삽입 단계 실행 - ${subAct.type}] "${subAct.description || subAct.selector}" (${subAct.selector})`
         );
-        const loc = await getLocator(page, subAct);
-        if (!loc) continue;
+        let loc = await getLocator(page, subAct);
+        if (!loc && !subAct.iframe && parentIframe) {
+          const inheritedAct = { ...subAct, iframe: parentIframe };
+          loc = await getLocator(page, inheritedAct);
+          if (loc) subAct.iframe = parentIframe;
+        }
+        if (!loc) {
+          failedCount++;
+          continue;
+        }
         await loc.waitFor({ state: "visible", timeout: 4500 }).catch(() => {});
         const { locator: targetEl, box } =
           subAct.type === "hover"
@@ -1035,21 +1148,26 @@ async function executeInjectedActionsOnPage(
           if (box) {
             await page.mouse.move(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)).catch(() => {});
           }
-          await targetEl.hover({ timeout: 2000, force: true }).catch(() => {});
+          await targetEl.hover({ timeout: 2000 });
         } else if (subAct.type === "type") {
-          await targetEl.click({ timeout: 2500, force: true }).catch(() => {});
-          await targetEl.fill(subAct.text || "").catch(() => {});
+          await targetEl.click({ timeout: 2500 });
+          await targetEl.fill(subAct.text || "");
         } else if (subAct.type === "dblclick") {
-          await targetEl.dblclick({ timeout: 2500, force: true }).catch(() => {});
+          await targetEl.dblclick({ timeout: 2500 });
         } else {
-          await targetEl.click({ timeout: 2500, force: true }).catch(() => {});
+          await targetEl.click({ timeout: 2500 });
         }
-        await page.waitForTimeout(subAct.ms ?? (subAct.type === "hover" ? 600 : 1000));
+        executedCount++;
+        executedActions.push(subAct);
+        await page.waitForTimeout(subAct.ms ?? (subAct.type === "hover" ? 600 : 900));
       }
     } catch (subErr: any) {
+      failedCount++;
       console.warn(`     ⚠️ [삽입 단계 실행 경고] ${subAct.description}: ${subErr.message}`);
     }
   }
+
+  return { executedCount, failedCount, executedActions };
 }
 
 /**
@@ -1061,74 +1179,12 @@ async function waitForAsyncActivityIfBusy(
   page: Page,
   maxWaitMs: number = 22000
 ): Promise<{ busyWaited: boolean; waitedMs: number; reason?: string }> {
-  const isBusyNow = async (): Promise<{ busy: boolean; reason: string }> => {
-    for (const f of page.frames()) {
-      try {
-        const res = await f.evaluate(() => {
-          const isShown = (el: Element): boolean => {
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return false;
-            const s = window.getComputedStyle(el);
-            return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.05;
-          };
-
-          const spinnerSel =
-            ".loading:not(.hidden), .spinner, .loading_wrap, .ajax_loading, [aria-busy='true'], button.btn_stop, a.btn_stop, button[title*='중지'], button[title*='정지'], button:has(i.ico_stop)";
-          for (const el of Array.from(document.querySelectorAll(spinnerSel))) {
-            if (isShown(el)) {
-              return { busy: true, reason: el.className || el.tagName };
-            }
-          }
-
-          // AI Chat stop square button (often inside .btn_send.stop or button with .ico_stop) or active progress text
-          const chatBtns = Array.from(document.querySelectorAll("button, span, div, p, li"));
-          for (const el of chatBtns) {
-            if (!isShown(el)) continue;
-            const cls = String((el as HTMLElement).className || "");
-            if (/stop|loading|progress|spinner|ing\b/i.test(cls) && el.tagName === "BUTTON") {
-              const r = el.getBoundingClientRect();
-              if (r.width >= 16 && r.width <= 80 && r.height >= 16 && r.height <= 80) {
-                return { busy: true, reason: `active button.${cls}` };
-              }
-            }
-            const rect = el.getBoundingClientRect();
-            if (rect.height <= 90 && el.children.length <= 2) {
-              const txt = ((el as HTMLElement).innerText || "").trim();
-              if (
-                txt.length > 0 &&
-                txt.length <= 60 &&
-                /계획\s*실행\s*중|계획\s*수립\s*중|답변\s*생성\s*중|생성\s*중\.\.\.|처리\s*중\.\.\.|불러오는\s*중/.test(txt)
-              ) {
-                return { busy: true, reason: txt };
-              }
-            }
-          }
-          return { busy: false, reason: "" };
-        });
-        if (res?.busy) return res;
-      } catch {}
-    }
-    return { busy: false, reason: "" };
-  };
-
-  const first = await isBusyNow();
-  if (!first.busy) return { busyWaited: false, waitedMs: 0 };
-
-  console.log(`  ⏳ [비동기 작업 진행 감지] 완료 대기 시작 (${first.reason})...`);
-  const waitStart = Date.now();
-  while (Date.now() - waitStart < maxWaitMs) {
-    await page.waitForTimeout(900);
-    const cur = await isBusyNow();
-    if (!cur.busy) {
-      await page.waitForTimeout(800);
-      const waitedMs = Date.now() - waitStart;
-      console.log(`  ✅ [비동기 작업 완료 감지] ${(waitedMs / 1000).toFixed(1)}초 대기 후 재탐색합니다.`);
-      return { busyWaited: true, waitedMs, reason: first.reason };
-    }
-  }
-  const waitedMs = Date.now() - waitStart;
-  console.log(`  ⏱️ [비동기 작업 대기 상한] ${Math.round(maxWaitMs / 1000)}초 도달 — 다음 복구 단계로 진행합니다.`);
-  return { busyWaited: true, waitedMs, reason: first.reason };
+  const res = await waitForPageLoadingClear(page, {
+    maxWaitMs,
+    pollIntervalMs: 140,
+    postClearSettleMs: 500,
+  });
+  return { busyWaited: res.busyWaited, waitedMs: res.waitedMs, reason: res.reason };
 }
 
 /**
@@ -1225,28 +1281,46 @@ async function trySelfHealAction(
   action: BrowsePlanAction,
   momentId: number,
   plan: BrowsePlan,
-  dataDir: string
+  dataDir: string,
+  failureContext?: FailureContext
 ): Promise<Locator | null> {
+  const healSpanStartMs = Math.max(0, Date.now() - startTime);
+  const recordHealSpan = (reason: string, resolutionType?: string) => {
+    const healSpanEndMs = Math.max(healSpanStartMs + 200, Date.now() - startTime);
+    detectedSelfHealSpans.push({
+      startMs: healSpanStartMs,
+      endMs: healSpanEndMs,
+      actionIdx: momentId - 1,
+      reason,
+      ...(resolutionType ? { resolutionType } : {}),
+    });
+  };
+
   console.log(
-    `\n  [⚠️ 요소 탐색 실패] 액션 #${momentId}: "${action.description}" (기존 셀렉터: ${action.selector || action.sourceSelector || "없음"})`
+    `\n  [⚠️ 요소 탐색 실패] 액션 #${momentId}: "${action.description}" (기존 셀렉터: ${action.selector || action.sourceSelector || "없음"}, 사유: ${failureContext?.reason || "NOT_FOUND"})`
   );
 
-  if (isOptionalAction(action, momentId, plan.actions.length)) {
+  // Step 4 fix: only skip closing/outro actions at the true tail of the scenario
+  if (momentId >= plan.actions.length - 4 && isOptionalAction(action, momentId, plan.actions.length)) {
     const descLower = (action.description || "").toLowerCase();
     if (descLower.includes("닫기") || descLower.includes("종료") || descLower.includes("아웃트로")) {
-      console.log(`  [✨ 아웃트로 예외 허용] 불필요한 닫기 액션에 대한 자가 치유를 생략하고 즉시 종료를 유도합니다.`);
+      console.log(`  [✨ 아웃트로 예외 허용] 마지막 구간 닫기 액션에 대한 자가 치유를 생략하고 종료를 유도합니다.`);
       return null;
     }
   }
 
-  // Check if a blocking modal or alert is obstructing the target element before asking AI
-  const recoveredModal = await autoRecoverActiveModals(page, action, moments, startTime);
+  // Layer 1 deterministic recovery: Check if a blocking modal or alert is obstructing the target element
+  const recoveredModal = await autoRecoverActiveModals(page, action, moments, startTime, { plan, dataDir });
   if (recoveredModal) {
     const unblockedLoc = await getLocator(page, action);
     if (unblockedLoc && (await unblockedLoc.isVisible().catch(() => false))) {
-      totalHealedCount++;
-      console.log(`  [✨ 팝업 자가 복구 성공] 차단 팝업을 성공적으로 해제하여 요소 '${action.selector}' 탐색을 완료했습니다!`);
-      return unblockedLoc;
+      const check = await verifyLocatorActionable(unblockedLoc, action);
+      if (check.ok) {
+        totalHealedCount++;
+        recordHealSpan("차단 팝업 자동 해제", "MODAL_RECOVERY");
+        console.log(`  [✨ 팝업 자가 복구 성공] 차단 팝업을 성공적으로 해제하여 요소 '${action.selector}' 실행 가능 상태를 확인했습니다!`);
+        return unblockedLoc;
+      }
     }
   }
 
@@ -1255,30 +1329,36 @@ async function trySelfHealAction(
   if (busyRes.busyWaited) {
     const afterBusyLoc = await getLocator(page, action);
     if (afterBusyLoc && (await afterBusyLoc.isVisible().catch(() => false))) {
-      action.healedInfo = {
-        type: "ASYNC_WAIT",
-        addedWaitMs: busyRes.waitedMs,
-        reason: `비동기 작업 완료 자동 대기 (${busyRes.reason || "로딩/AI"})`,
-        healedAt: new Date().toISOString(),
-      };
-      saveHealedPlan(dataDir, plan);
-      console.log(`  [✨ 비동기 완료 후 복구 성공] 작업 완료 대기 후 요소 '${action.selector}'를 찾았습니다!`);
-      return afterBusyLoc;
+      const check = await verifyLocatorActionable(afterBusyLoc, action);
+      if (check.ok) {
+        action.healedInfo = {
+          type: "ASYNC_WAIT",
+          addedWaitMs: busyRes.waitedMs,
+          reason: `비동기 작업 완료 자동 대기 (${busyRes.reason || "로딩/AI"})`,
+          healedAt: new Date().toISOString(),
+        };
+        saveHealedPlan(dataDir, plan);
+        console.log(`  [✨ 비동기 완료 후 복구 성공] 작업 완료 대기 후 요소 '${action.selector}'를 찾았습니다!`);
+        return afterBusyLoc;
+      }
     }
   }
 
   // For Eyedropper recordings, give slow AJAX lists/modals an extra settle retry before self-healing
-  if (action.recordedByEyedropper || plan.recordedByEyedropper) {
+  if ((action.recordedByEyedropper || plan.recordedByEyedropper) && failureContext?.reason !== "OVERLAY_INTERCEPTED") {
     await page.waitForTimeout(900);
     const delayedLoc = await getLocator(page, action);
     if (delayedLoc && (await delayedLoc.isVisible().catch(() => false))) {
-      console.log(`  [✨ 지연 렌더링 요소 확인] 비동기 로딩 대기 후 원본 요소 '${action.selector}' 탐색을 완료했습니다.`);
-      return delayedLoc;
+      const check = await verifyLocatorActionable(delayedLoc, action);
+      if (check.ok) {
+        console.log(`  [✨ 지연 렌더링 요소 확인] 비동기 로딩 대기 후 원본 요소 '${action.selector}' 탐색을 완료했습니다.`);
+        return delayedLoc;
+      }
     }
   }
 
   console.log(`  [🤖 AI 실시간 자가 치유 가동] 실시간 화면 스크린샷, DOM 후보군, 전후 시나리오 맥락을 정밀 분석 중...`);
-  let healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
+  let healResult = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan, failureContext);
   if (healResult?.reason) {
     (action as any)._lastHealReason = healResult.reason;
   }
@@ -1367,46 +1447,76 @@ async function trySelfHealAction(
       action.iframe = healResult.iframe || undefined;
     }
 
-    await executeInjectedActionsOnPage(page, healResult.prerequisiteActions, moments, startTime, plan);
+    const execRes = await executeInjectedActionsOnPage(
+      page,
+      healResult.prerequisiteActions,
+      moments,
+      startTime,
+      plan,
+      healResult.iframe || prevIframe
+    );
 
     const afterInsertLoc = await getLocator(page, action, true);
     let insertSucceeded = false;
+    let afterCheck: { ok: boolean; intercepted: boolean; blockingElement?: string; errorMessage?: string } = {
+      ok: false,
+      intercepted: false,
+    };
     if (afterInsertLoc) {
       if (await afterInsertLoc.isVisible().catch(() => false)) {
-        insertSucceeded = true;
+        afterCheck = await verifyLocatorActionable(afterInsertLoc, action);
+        insertSucceeded = afterCheck.ok;
       } else {
         try {
           await afterInsertLoc.waitFor({ state: "visible", timeout: 3500 });
-          insertSucceeded = true;
+          afterCheck = await verifyLocatorActionable(afterInsertLoc, action);
+          insertSucceeded = afterCheck.ok;
         } catch {}
       }
     }
 
     if (insertSucceeded && afterInsertLoc) {
+      totalHealedCount++;
+      recordHealSpan(healResult.reason || "선행 단계 동적 삽입", "INSERT_BEFORE");
       action.healedInfo = {
         type: "INSERT_BEFORE",
         reason: healResult.reason,
         healedAt: new Date().toISOString(),
       };
-      // Only permanently inject prerequisite steps into browse-plan.json for AI-generated plans (never corrupt user Eyedropper action lists!)
-      if (!isEyedropperPlan) {
-        totalHealedCount++;
+      if (execRes.executedActions.length > 0) {
         (action as any)._insertBefore = [
           ...((action as any)._insertBefore || []),
-          ...healResult.prerequisiteActions,
+          ...execRes.executedActions,
         ];
-        saveHealedPlan(dataDir, plan);
-      } else {
-        saveHealedPlan(dataDir, plan);
       }
+      saveHealedPlan(dataDir, plan);
       return afterInsertLoc;
     }
 
-    // Re-run self-heal once on the newly opened screen if selector still needs refinement (PATCH_SELECTOR only — never a recursive INSERT_BEFORE!)
-    console.log(`  [🤖 선행 단계 실행 완료 후 본 단계 타겟 재탐색] 새로 열린 화면에서 '${action.description}' 요소를 확정합니다...`);
-    const retryHeal = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan);
-    if (retryHeal && retryHeal.resolutionType !== "INSERT_BEFORE") {
-      healResult = retryHeal;
+    // Round 2 multi-step recovery (max 2 rounds): prerequisite succeeded/ran, now refine selector or clear next popup
+    const loopDepth = Number((action as any)._healLoopDepth || 0);
+    if (loopDepth < 1 && execRes.executedCount > 0) {
+      (action as any)._healLoopDepth = loopDepth + 1;
+      if (execRes.executedActions.length > 0) {
+        (action as any)._insertBefore = [
+          ...((action as any)._insertBefore || []),
+          ...execRes.executedActions,
+        ];
+      }
+      console.log(`  [🤖 선행 단계 실행 완료 후 2차 자가 치유] 새로 열린 화면에서 '${action.description}' 요소를 확정합니다...`);
+      const nextFailureCtx: FailureContext = afterCheck.intercepted
+        ? { reason: "OVERLAY_INTERCEPTED", blockingElement: afterCheck.blockingElement, errorMessage: afterCheck.errorMessage }
+        : { reason: "NOT_FOUND" };
+      const retryHeal = await selfHealElement(page, action, momentId, plan.actions.length, dataDir, plan, nextFailureCtx);
+      if (retryHeal && retryHeal.resolutionType !== "INSERT_BEFORE") {
+        healResult = retryHeal;
+      } else {
+        action.selector = prevSelector;
+        action.sourceSelector = prevSourceSelector;
+        action.targetSelector = prevTargetSelector;
+        action.iframe = prevIframe;
+        healResult = null;
+      }
     } else {
       // Roll back speculative selector mutations if INSERT_BEFORE failed to reveal the target element
       action.selector = prevSelector;
@@ -1526,7 +1636,23 @@ async function trySelfHealAction(
     }
 
     if (isHealedVisible && healedLoc) {
+      const actionCheck = await verifyLocatorActionable(healedLoc, candidateAction);
+      if (!actionCheck.ok && actionCheck.intercepted) {
+        const recovered = await autoRecoverActiveModals(page, candidateAction, moments, startTime, { plan, dataDir });
+        if (recovered) {
+          const recheck = await verifyLocatorActionable(healedLoc, candidateAction);
+          if (!recheck.ok) {
+            isHealedVisible = false;
+          }
+        } else {
+          isHealedVisible = false;
+        }
+      }
+    }
+
+    if (isHealedVisible && healedLoc) {
       totalHealedCount++;
+      recordHealSpan(healResult.reason || "AI 셀렉터 자가 치유", healResult.resolutionType || "PATCH_SELECTOR");
       console.log(`  [✨ AI 자가 치유 성공 (${healResult.resolutionType || "PATCH_SELECTOR"})] 자동 교정 완료! (누적 치유: ${totalHealedCount}건)`);
       if (healResult.selector) {
         console.log(`     ➡️ 복구된 셀렉터: ${healResult.selector}`);
@@ -1576,8 +1702,19 @@ async function trySelfHealAction(
   return null;
 }
 
-async function autoRecoverActiveModals(_page: Page, _action: BrowsePlanAction, _moments: any[], _startTime: number): Promise<boolean> {
-  return false;
+async function autoRecoverActiveModals(
+  page: Page,
+  action: BrowsePlanAction,
+  moments: any[],
+  startTime: number,
+  options?: { plan?: BrowsePlan; dataDir?: string }
+): Promise<boolean> {
+  const res = await recoverBlockingModal(page, action, moments, startTime, {
+    plan: options?.plan,
+    dataDir: options?.dataDir,
+    saveHealedPlanFn: saveHealedPlan,
+  });
+  return res.recovered;
 }
 
 async function scrapeLiveText(_page: Page, _action: BrowsePlanAction): Promise<string | null> {
@@ -1603,6 +1740,18 @@ async function main() {
   }
 
   const rawPlan: BrowsePlan = JSON.parse(fs.readFileSync(planPath, "utf-8"));
+  if (rawPlan.locked) {
+    console.error(`🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 대시보드에서 잠금을 해제한 뒤 실행해주세요.`);
+    process.exit(1);
+  }
+  let beforeRecordSnapshotCreated = false;
+  try {
+    const snap = createScenarioSnapshot(slug, "before_record");
+    if (snap) {
+      beforeRecordSnapshotCreated = true;
+      console.log(`📸 [자동 스냅샷 백업] 정제·녹화 시작 전 기존 자산(${snap.id})을 안전하게 보존했습니다.`);
+    }
+  } catch {}
   const { plan, report } = sanitizeBrowsePlan(rawPlan);
   if (report.fixedActionsCount > 0 || report.removedActionsCount > 0) {
     console.log(`🛡️ [지능형 플랜 자동 보정] ${report.fixedActionsCount}개 액션 보정, ${report.removedActionsCount}개 위험 액션 제거`);
@@ -1641,8 +1790,13 @@ async function main() {
 
   // 1. Automatic Pre-flight Session Check
   let isSessionActive = false;
-  if (!startsWithExplicitLogin && !forceLogin && fs.existsSync(authPath)) {
-    isSessionActive = await checkAuthSessionValid(plan.url, authPath, plan.viewport);
+  if (!startsWithExplicitLogin && !forceLogin) {
+    if (fs.existsSync(authPath)) {
+      isSessionActive = await checkAuthSessionValid(plan.url, authPath, plan.viewport);
+    }
+    if (!isSessionActive && requiresLogin) {
+      isSessionActive = await tryAutoLoginWithEnv(plan.url, authPath, plan.viewport);
+    }
   } else if (startsWithExplicitLogin) {
     console.log("\n=======================================================");
     console.log("🔐 [로그인 시연 포함 감지] 시나리오 시작 부분에 로그인 동작이 포함되어 있습니다.");
@@ -1774,9 +1928,17 @@ async function main() {
       }
     };
 
-    await Promise.race([waitForEnter(), waitForLoginSuccess()]);
+    const loginAbort = new AbortController();
+    let confirmedByEnter = false;
+    await Promise.race([
+      waitForEnter(loginAbort.signal).then(() => {
+        confirmedByEnter = true;
+      }),
+      waitForLoginSuccess(),
+    ]);
+    loginAbort.abort();
 
-    const loggedIn = await isActuallyLoggedIn();
+    const loggedIn = (await isActuallyLoggedIn()) || confirmedByEnter;
     if (loggedIn) {
       await loginContext.storageState({ path: authPath });
       console.log(`\n🎉 로그인 세션 저장 완료: ${authPath}`);
@@ -2196,6 +2358,35 @@ async function main() {
     active: boolean;
   }
   const detectedSensitiveElements: InternalSensitiveItem[] = [];
+  const detectedLoadingSpans: LoadingSpan[] = [];
+  const recordLoadingClearWait = async (
+    targetPage: Page,
+    actIdx: number,
+    opts?: { maxWaitMs?: number; preProbeMs?: number; postClearSettleMs?: number }
+  ) => {
+    if (!targetPage || targetPage.isClosed()) return { busyWaited: false, waitedMs: 0 };
+    const waitRes = await waitForPageLoadingClear(targetPage, {
+      maxWaitMs: opts?.maxWaitMs ?? 22000,
+      preProbeMs: opts?.preProbeMs ?? 0,
+      pollIntervalMs: 140,
+      postClearSettleMs: opts?.postClearSettleMs ?? 280,
+      recordingStartMs: recordingStart,
+    });
+    if (
+      waitRes.busyWaited &&
+      typeof waitRes.loadingStartMs === "number" &&
+      typeof waitRes.loadingEndMs === "number" &&
+      waitRes.loadingEndMs > waitRes.loadingStartMs
+    ) {
+      detectedLoadingSpans.push({
+        startMs: waitRes.loadingStartMs,
+        endMs: waitRes.loadingEndMs,
+        actionIdx: actIdx,
+        reason: waitRes.reason,
+      });
+    }
+    return waitRes;
+  };
   const customBlurKeywords = String(process.env.SD_BLUR_KEYWORDS || "")
     .split(",")
     .map((s) => s.trim())
@@ -2577,6 +2768,7 @@ async function main() {
           lastTypedBox = null;
           lastTypedTime = 0;
           await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
+          await recordLoadingClearWait(page, actionIdx, { maxWaitMs: 18000, preProbeMs: 180, postClearSettleMs: 280 });
           break;
         }
 
@@ -2595,20 +2787,24 @@ async function main() {
             }
             page = pageStack[pageStack.length - 1] || context.pages().find((p) => !p.isClosed()) || page;
           }
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           if (ms > 500) {
             await page.waitForTimeout(ms - 500).catch(() => new Promise((r) => setTimeout(r, ms - 500)));
           }
-          if (actionIdx > 0) {
-            const prevAction = plan.actions[actionIdx - 1];
-            const prevDesc = String(prevAction?.description || "");
-            const isAsyncSubmitStep =
-              (prevAction?.type === "click" &&
-                /보내기|전송|실행|생성|요청|등록|저장|상신|발송|결재/.test(prevDesc)) ||
-              (prevAction?.type === "type" && Boolean(prevAction?.pressEnter));
-            if (isAsyncSubmitStep) {
-              const busyWait = await waitForAsyncActivityIfBusy(page, 25000);
-              if (busyWait.busyWaited && busyWait.waitedMs >= 1500) {
+          if (!page.isClosed()) {
+            const busyWait = await recordLoadingClearWait(page, actionIdx, {
+              maxWaitMs: 25000,
+              preProbeMs: 0,
+              postClearSettleMs: 300,
+            });
+            if (busyWait.busyWaited && busyWait.waitedMs >= 1500 && actionIdx > 0) {
+              const prevAction = plan.actions[actionIdx - 1];
+              const prevDesc = String(prevAction?.description || "");
+              const isAsyncSubmitStep =
+                (prevAction?.type === "click" &&
+                  /보내기|전송|실행|생성|요청|등록|저장|상신|발송|결재/.test(prevDesc)) ||
+                (prevAction?.type === "type" && Boolean(prevAction?.pressEnter));
+              if (isAsyncSubmitStep) {
                 action.healedInfo = {
                   type: "ASYNC_WAIT",
                   addedWaitMs: busyWait.waitedMs,
@@ -2690,7 +2886,7 @@ async function main() {
         }
 
         case "dragAndDrop": {
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const srcSelector = action.sourceSelector || action.selector;
           const tgtSelector = action.targetSelector;
 
@@ -2924,14 +3120,17 @@ async function main() {
                 .evaluate(
                   ([sNode, tNode]) => {
                     const srcEl = (sNode as HTMLElement)?.closest?.("li._task, li") as HTMLElement | null;
+                    // Palette items (.ui-draggable) clone-drop via jQuery UI mouse events; do not rip them out of toolbars.
+                    if (!srcEl || srcEl.classList.contains("ui-draggable") || srcEl.classList.contains("ui-draggable-handle")) return;
+                    const senderUl = srcEl.parentElement as HTMLElement | null;
+                    if (!senderUl || !senderUl.matches("ul.mg_ul, ul.ui-sortable, .ui-sortable")) return;
                     const tgtUl = (
                       (tNode as HTMLElement)?.matches?.("ul.mg_ul, ul.ui-sortable, .ui-sortable")
                         ? tNode
                         : (tNode as HTMLElement)?.querySelector?.("ul.mg_ul, ul.ui-sortable, .ui-sortable") ||
                           (tNode as HTMLElement)?.closest?.("ul.mg_ul, ul.ui-sortable, .ui-sortable")
                     ) as HTMLElement | null;
-                    if (!srcEl || !tgtUl || tgtUl.contains(srcEl)) return;
-                    const senderUl = srcEl.parentElement as HTMLElement | null;
+                    if (!tgtUl || tgtUl.contains(srcEl)) return;
                     tgtUl.appendChild(srcEl);
                     const w = window as any;
                     const $ = w.jQuery || w.$;
@@ -2967,7 +3166,7 @@ async function main() {
         }
 
         case "hover": {
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const isOptionalOrSub = isOptionalAction(action, momentId, plan.actions.length) || isNonCriticalSubOption(action);
           let el = await getLocatorWithWait(page, action, isOptionalOrSub);
           if (!(el && (await el.isVisible().catch(() => false)))) {
@@ -3040,7 +3239,7 @@ async function main() {
         }
 
         case "dblclick": {
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const isOptionalOrSub = isOptionalAction(action, momentId, plan.actions.length) || isNonCriticalSubOption(action);
           let el = await getLocatorWithWait(page, action, isOptionalOrSub);
           if (!(el && (await el.isVisible().catch(() => false)))) {
@@ -3117,7 +3316,7 @@ async function main() {
         }
 
         case "rightclick": {
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const isOptionalOrSub = isOptionalAction(action, momentId, plan.actions.length) || isNonCriticalSubOption(action);
           let el = await getLocatorWithWait(page, action, isOptionalOrSub);
           if (!(el && (await el.isVisible().catch(() => false)))) {
@@ -3208,7 +3407,7 @@ async function main() {
         case "click": {
           const stackDepthBeforeClick = pageStack.length;
           const pageBeforeClick = page;
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const descLower = (action.description || "").toLowerCase();
           const selLower = (action.selector || "").toLowerCase();
           const isOptionalOrSub = isOptionalAction(action, momentId, plan.actions.length) || isNonCriticalSubOption(action);
@@ -3473,22 +3672,28 @@ async function main() {
               const isInterceptedByOverlay = clickErr.message?.includes("intercepted") || clickErr.message?.includes("overlay");
               if (isInterceptedByOverlay) {
                 console.log(`  [🛡️ 오버레이 차단 감지] 화면 팝업/모달 오버레이가 클릭을 가로막고 있습니다. 배경 강제 클릭을 중단하고 팝업 복구/자가 치유로 전환합니다.`);
-                const unblocked = await autoRecoverActiveModals(page, action, moments, recordingStart);
+                const unblocked = await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
                 if (unblocked) {
                   const newEl = await getLocator(page, action);
                   if (newEl && await newEl.isVisible().catch(() => false)) {
                     el = newEl;
-                    await el.click({ timeout: 3000 }).catch(() => {});
+                    await el.click({ timeout: 3000 });
                   }
                 } else {
-                  const healed = await trySelfHealAction(moments, recordingStart, page, action, momentId, plan, dataDir);
+                  const healed = await trySelfHealAction(moments, recordingStart, page, action, momentId, plan, dataDir, {
+                    reason: "OVERLAY_INTERCEPTED",
+                    blockingElement: extractBlockingElementSnippet(clickErr.message),
+                    errorMessage: clickErr.message,
+                  });
                   if (healed) {
                     el = healed;
-                    await healed.click({ timeout: 3000, force: true }).catch(() => {});
+                    await healed.click({ timeout: 3000 });
                   } else if (canSafelySkipFailedAction(action, momentId, plan.actions.length, (action as any)._lastHealReason) || (action as any)._wasSkipped) {
                     markActionAndFollowupWaitForPruning(plan, actionIdx, action);
                     console.log(`  [⚠️ 비필수 부가 단계 자동 스킵] 오버레이 차단으로 클릭할 수 없으나 부가 단계이므로 안전하게 스킵합니다: ${action.description}`);
                     break;
+                  } else {
+                    throw clickErr;
                   }
                 }
               } else {
@@ -3779,6 +3984,13 @@ async function main() {
             }
           }
 
+          if (!page.isClosed()) {
+            await recordLoadingClearWait(page, actionIdx, {
+              maxWaitMs: 22000,
+              preProbeMs: 180,
+              postClearSettleMs: 260,
+            });
+          }
           await page.waitForTimeout(1000).catch(() => {});
           if (stackDepthBeforeClick > 1 && pageBeforeClick && (pageBeforeClick.isClosed() || !pageStack.includes(pageBeforeClick))) {
             lastClickClosedPopup = true;
@@ -3787,7 +3999,7 @@ async function main() {
         }
 
         case "type": {
-          await autoRecoverActiveModals(page, action, moments, recordingStart);
+          await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
           const isOptionalOrSub = isOptionalAction(action, momentId, plan.actions.length) || isNonCriticalSubOption(action);
           let el = await getLocatorWithWait(page, action, isOptionalOrSub);
           if (!(el && (await el.isVisible().catch(() => false)))) {
@@ -4193,7 +4405,20 @@ async function main() {
                     timeout: 3000,
                   }).catch(() => {});
                 } else {
-                  await el.click({ timeout: 3000, force: action.force ?? true }).catch(() => { });
+                  const typeCheck = await verifyLocatorActionable(el, action);
+                  if (!typeCheck.ok && typeCheck.intercepted) {
+                    console.log(`  [🛡️ 입력창 오버레이 차단 감지] '${action.description}' 입력 전 차단 팝업을 자동 해제합니다.`);
+                    const unblocked = await autoRecoverActiveModals(page, action, moments, recordingStart, { plan, dataDir });
+                    if (!unblocked) {
+                      const healed = await trySelfHealAction(moments, recordingStart, page, action, momentId, plan, dataDir, {
+                        reason: "OVERLAY_INTERCEPTED",
+                        blockingElement: typeCheck.blockingElement,
+                        errorMessage: typeCheck.errorMessage,
+                      });
+                      if (healed) el = healed;
+                    }
+                  }
+                  await el.click({ timeout: 3000, force: action.force ?? false }).catch(() => { });
                 }
               } catch { }
             }
@@ -4268,11 +4493,28 @@ async function main() {
               })
               .catch(() => dispatchResult.before);
 
+            const dispatchCommitEvents = async () => {
+              await el
+                .evaluate((node) => {
+                  node.dispatchEvent(new KeyboardEvent("keyup", { key: "Process", bubbles: true }));
+                  node.dispatchEvent(new Event("input", { bubbles: true }));
+                  node.dispatchEvent(new Event("change", { bubbles: true }));
+                  try {
+                    const w = node.ownerDocument?.defaultView as any;
+                    if (w?.jQuery) {
+                      w.jQuery(node).trigger("keyup");
+                    }
+                  } catch {}
+                })
+                .catch(() => {});
+            };
+
             const domUpdatedByPaste =
               dispatchResult.handledByPasteListener ||
               (afterDispatch !== dispatchResult.before && afterDispatch.trim().length > 0);
 
             if (domUpdatedByPaste) {
+              await dispatchCommitEvents();
               return;
             }
 
@@ -4283,10 +4525,7 @@ async function main() {
               await el.fill(pastePayload).catch(async () => {
                 await page.keyboard.insertText(pastePayload).catch(() => {});
               });
-              await el.evaluate((node) => {
-                node.dispatchEvent(new Event("input", { bubbles: true }));
-                node.dispatchEvent(new Event("change", { bubbles: true }));
-              }).catch(() => {});
+              await dispatchCommitEvents();
               return;
             }
 
@@ -4305,9 +4544,35 @@ async function main() {
                 await page.waitForTimeout(40);
               }
             }
+            await dispatchCommitEvents();
           };
 
-          if (isPasteMode && text.length > 0) {
+          const isReadOnlyInput = await el
+            .evaluate((node) => Boolean((node as HTMLInputElement).readOnly))
+            .catch(() => false);
+
+          if (isReadOnlyInput) {
+            console.log(`  [📅 읽기전용/Datepicker 입력 보정] readonly 속성이 설정된 입력 필드에 값('${text}')을 직접 반영합니다.`);
+            await el
+              .evaluate((node, val) => {
+                const inp = node as HTMLInputElement;
+                inp.value = val;
+                inp.dispatchEvent(new Event("input", { bubbles: true }));
+                inp.dispatchEvent(new Event("change", { bubbles: true }));
+                try {
+                  const w = node.ownerDocument?.defaultView as any;
+                  if (w?.jQuery) {
+                    const $el = w.jQuery(node);
+                    if (typeof $el.datepicker === "function" && node.classList.contains("hasDatepicker")) {
+                      $el.datepicker("setDate", val);
+                      $el.datepicker("hide");
+                    }
+                    $el.trigger("change");
+                  }
+                } catch {}
+              }, text)
+              .catch(() => {});
+          } else if (isPasteMode && text.length > 0) {
             await performIsolatedPaste(text);
           } else if (isSynapEditor || (isRichTextEditor && editorPlacement?.hasExistingText)) {
             if (!text) {
@@ -4502,6 +4767,7 @@ async function main() {
             await el.press("Enter").catch(async () => {
               await page.keyboard.press("Enter").catch(() => {});
             });
+            await recordLoadingClearWait(page, actionIdx, { maxWaitMs: 18000, preProbeMs: 180, postClearSettleMs: 250 });
             await page.waitForTimeout(700);
           }
 
@@ -4515,32 +4781,67 @@ async function main() {
 
         case "scroll": {
           const deltaY = action.deltaY ?? 300;
+          let iframeBox: { x: number; y: number; width: number; height: number } | null = null;
+          let targetFrame = page.mainFrame();
+          if (action.iframe) {
+            for (const fSel of splitSelectorCandidates(action.iframe)) {
+              if (!fSel) continue;
+              const fEl = await page.locator(fSel).first().elementHandle({ timeout: 1500 }).catch(() => null);
+              if (fEl) {
+                iframeBox = await fEl.boundingBox().catch(() => null);
+                const cf = await fEl.contentFrame().catch(() => null);
+                if (cf) targetFrame = cf;
+                if (iframeBox) break;
+              }
+            }
+          }
+
           let cursorX = action.clickCoords?.x ?? 960;
           let cursorY = action.clickCoords?.y ?? 540;
+          if (iframeBox) {
+            const hasLocalCoordInIframe =
+              action.clickCoords &&
+              action.clickCoords.x >= 0 &&
+              action.clickCoords.x <= iframeBox.width &&
+              action.clickCoords.y >= 0 &&
+              action.clickCoords.y <= iframeBox.height;
+            cursorX = Math.round(hasLocalCoordInIframe ? iframeBox.x + action.clickCoords!.x : iframeBox.x + iframeBox.width / 2);
+            cursorY = Math.round(hasLocalCoordInIframe ? iframeBox.y + action.clickCoords!.y : iframeBox.y + iframeBox.height / 2);
+          }
+
           let scrollTargetEl: Locator | null = null;
           let scrollBox: { x: number; y: number; width: number; height: number } | null = null;
 
           if (action.selector) {
-            scrollTargetEl = await getLocatorWithWait(page, action);
+            // Optional wait so stale dynamic child selectors inside iframes fall back cleanly to iframe/point scroll without triggering wrong-frame healing
+            scrollTargetEl = await getLocatorWithWait(page, action, Boolean(action.iframe));
             if (scrollTargetEl) {
               scrollBox = await scrollTargetEl.boundingBox().catch(() => null);
               if (scrollBox) {
+                const translatedCoords = action.clickCoords
+                  ? iframeBox
+                    ? { x: iframeBox.x + action.clickCoords.x, y: iframeBox.y + action.clickCoords.y }
+                    : { x: action.clickCoords.x, y: action.clickCoords.y }
+                  : null;
                 const useLocalCoords =
-                  !action.iframe &&
-                  action.clickCoords &&
-                  action.clickCoords.x >= scrollBox.x &&
-                  action.clickCoords.x <= scrollBox.x + scrollBox.width &&
-                  action.clickCoords.y >= scrollBox.y &&
-                  action.clickCoords.y <= scrollBox.y + scrollBox.height;
+                  translatedCoords &&
+                  translatedCoords.x >= scrollBox.x &&
+                  translatedCoords.x <= scrollBox.x + scrollBox.width &&
+                  translatedCoords.y >= scrollBox.y &&
+                  translatedCoords.y <= scrollBox.y + scrollBox.height;
                 // If target is a thin vertical scrollbar strip (<= 30px wide), position cursor just inside the adjacent document area
-                const targetX = useLocalCoords
-                  ? action.clickCoords!.x
+                let targetX = useLocalCoords
+                  ? translatedCoords!.x
                   : scrollBox.width <= 30 && scrollBox.x > 160
                   ? scrollBox.x - 120
                   : scrollBox.x + scrollBox.width / 2;
-                const targetY = useLocalCoords
-                  ? action.clickCoords!.y
+                let targetY = useLocalCoords
+                  ? translatedCoords!.y
                   : scrollBox.y + scrollBox.height / 2;
+                if (iframeBox) {
+                  targetX = Math.max(iframeBox.x + 8, Math.min(iframeBox.x + iframeBox.width - 8, targetX));
+                  targetY = Math.max(iframeBox.y + 8, Math.min(iframeBox.y + iframeBox.height - 8, targetY));
+                }
                 const clamped = clampToViewport(
                   targetX,
                   targetY,
@@ -4553,6 +4854,17 @@ async function main() {
             }
           }
 
+          if (iframeBox) {
+            cursorX = Math.round(Math.max(iframeBox.x + 8, Math.min(iframeBox.x + iframeBox.width - 8, cursorX)));
+            cursorY = Math.round(Math.max(iframeBox.y + 8, Math.min(iframeBox.y + iframeBox.height - 8, cursorY)));
+          }
+          const clampedCursor = clampToViewport(cursorX, cursorY, plan.viewport.width, plan.viewport.height);
+          cursorX = Math.round(clampedCursor.x);
+          cursorY = Math.round(clampedCursor.y);
+
+          const localX = iframeBox ? Math.max(4, Math.round(cursorX - iframeBox.x)) : cursorX;
+          const localY = iframeBox ? Math.max(4, Math.round(cursorY - iframeBox.y)) : cursorY;
+
           await page.mouse.move(cursorX, cursorY).catch(() => { });
           moment.cursor = {
             x: cursorX,
@@ -4561,13 +4873,30 @@ async function main() {
           moment.timestamp = Date.now() - recordingStart;
           await trackSensitiveElementsAt(moment.timestamp);
 
-          const beforeState = await (async () => {
+          const captureScrollPositions = async () => {
             const elTop = scrollTargetEl
               ? await scrollTargetEl.evaluate((n) => (n as HTMLElement).scrollTop ?? 0).catch(() => null)
               : null;
-            const winY = await page.evaluate(() => window.scrollY || document.documentElement.scrollTop || 0).catch(() => 0);
-            return { elTop, winY };
-          })();
+            const frameTops = await targetFrame
+              .evaluate(([lx, ly]) => {
+                const tops: number[] = [];
+                const se = document.scrollingElement || document.documentElement;
+                if (se) tops.push(se.scrollTop || 0);
+                if (document.body) tops.push(document.body.scrollTop || 0);
+                let cur = document.elementFromPoint(lx, ly) as HTMLElement | null;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                  if (cur.scrollHeight > cur.clientHeight + 2) {
+                    tops.push(cur.scrollTop || 0);
+                  }
+                  cur = cur.parentElement;
+                }
+                return tops;
+              }, [localX, localY] as [number, number])
+              .catch(() => [] as number[]);
+            return { elTop, frameTops };
+          };
+
+          const beforeState = await captureScrollPositions();
 
           const scrollSteps = Math.max(2, Math.min(6, Math.ceil(Math.abs(deltaY) / 140)));
           const stepDy = deltaY / scrollSteps;
@@ -4577,23 +4906,71 @@ async function main() {
             await trackSensitiveElementsAt(Date.now() - recordingStart);
           }
 
-          // Verify real scroll movement; custom/iframe scroll tracks (e.g. WebHWP #hcwoViewScroll) listen to scrollTop/scroll events
-          if (scrollTargetEl && beforeState.elTop !== null) {
-            const afterElTop = await scrollTargetEl.evaluate((n) => (n as HTMLElement).scrollTop ?? 0).catch(() => beforeState.elTop!);
-            const afterWinY = await page.evaluate(() => window.scrollY || document.documentElement.scrollTop || 0).catch(() => beforeState.winY);
-            const movedEl = Math.abs(afterElTop - beforeState.elTop);
-            const movedWin = Math.abs(afterWinY - beforeState.winY);
-            if (movedEl < Math.max(5, Math.abs(deltaY) * 0.15) && movedWin < Math.max(5, Math.abs(deltaY) * 0.15)) {
-              for (let sIdx = 0; sIdx < scrollSteps; sIdx++) {
-                await scrollTargetEl
+          // Verify real scroll movement inside the target frame/element; custom/iframe tracks listen to scrollTop/scroll events
+          const afterState = await captureScrollPositions();
+          const minRequiredMove = Math.max(5, Math.abs(deltaY) * 0.15);
+          const movedEl =
+            beforeState.elTop !== null && afterState.elTop !== null
+              ? Math.abs(afterState.elTop - beforeState.elTop)
+              : 0;
+          let maxMovedFrame = 0;
+          const pairCount = Math.min(beforeState.frameTops.length, afterState.frameTops.length);
+          for (let pi = 0; pi < pairCount; pi++) {
+            maxMovedFrame = Math.max(maxMovedFrame, Math.abs(afterState.frameTops[pi] - beforeState.frameTops[pi]));
+          }
+
+          if (movedEl < minRequiredMove && maxMovedFrame < minRequiredMove) {
+            for (let sIdx = 0; sIdx < scrollSteps; sIdx++) {
+              let scrolledDirectly = false;
+              if (scrollTargetEl) {
+                scrolledDirectly = await scrollTargetEl
                   .evaluate((n, dy) => {
-                    const el = n as HTMLElement;
-                    el.scrollTop = (el.scrollTop || 0) + dy;
-                    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+                    const isScrollableInDir = (cand: HTMLElement) => {
+                      if (cand.scrollHeight <= cand.clientHeight + 4) return false;
+                      return dy > 0 ? cand.scrollTop + cand.clientHeight < cand.scrollHeight - 2 : cand.scrollTop > 2;
+                    };
+                    let cur: HTMLElement | null = n as HTMLElement;
+                    while (cur) {
+                      const oy = (window.getComputedStyle(cur).overflowY || "").toLowerCase();
+                      const root = cur === document.body || cur === document.documentElement || cur === document.scrollingElement;
+                      if ((oy === "auto" || oy === "scroll" || oy === "overlay" || root) && isScrollableInDir(cur)) {
+                        cur.scrollTop = (cur.scrollTop || 0) + dy;
+                        cur.dispatchEvent(new Event("scroll", { bubbles: true }));
+                        return true;
+                      }
+                      cur = cur.parentElement;
+                    }
+                    return false;
                   }, stepDy)
-                  .catch(() => {});
-                await page.waitForTimeout(70);
+                  .catch(() => false);
               }
+              if (!scrolledDirectly) {
+                await targetFrame
+                  .evaluate(([lx, ly, dy]) => {
+                    const isScrollableInDir = (cand: HTMLElement) => {
+                      if (cand.scrollHeight <= cand.clientHeight + 4) return false;
+                      return dy > 0 ? cand.scrollTop + cand.clientHeight < cand.scrollHeight - 2 : cand.scrollTop > 2;
+                    };
+                    let cur = document.elementFromPoint(lx, ly) as HTMLElement | null;
+                    while (cur) {
+                      const oy = (window.getComputedStyle(cur).overflowY || "").toLowerCase();
+                      const root = cur === document.body || cur === document.documentElement || cur === document.scrollingElement;
+                      if ((oy === "auto" || oy === "scroll" || oy === "overlay" || root) && isScrollableInDir(cur)) {
+                        cur.scrollTop = (cur.scrollTop || 0) + dy;
+                        cur.dispatchEvent(new Event("scroll", { bubbles: true }));
+                        return;
+                      }
+                      cur = cur.parentElement;
+                    }
+                    const fallbackRoot = (document.scrollingElement || document.documentElement || document.body) as HTMLElement | null;
+                    if (fallbackRoot) {
+                      fallbackRoot.scrollTop = (fallbackRoot.scrollTop || 0) + dy;
+                      fallbackRoot.dispatchEvent(new Event("scroll", { bubbles: true }));
+                    }
+                  }, [localX, localY, stepDy] as [number, number, number])
+                  .catch(() => {});
+              }
+              await page.waitForTimeout(70);
             }
           }
 
@@ -5116,6 +5493,15 @@ async function main() {
   }
 
   if (srcFile && fs.existsSync(srcFile)) {
+    if (!beforeRecordSnapshotCreated) {
+      try {
+        const snap = createScenarioSnapshot(slug, "before_record");
+        if (snap) {
+          beforeRecordSnapshotCreated = true;
+          console.log(`📸 [자동 스냅샷 백업] 덮어쓰기 전 기존 자산(${snap.id})을 안전하게 보존했습니다.`);
+        }
+      } catch {}
+    }
     for (let attempt = 1; attempt <= 5; attempt++) {
       try {
         try {
@@ -5164,7 +5550,18 @@ async function main() {
     }
   }
 
+  if (!videoSaved) {
+    console.error("❌ [녹화 실패] 녹화 영상 파일(recording.mp4)이 생성되지 않았습니다. 후가공을 중단합니다.");
+    process.exit(1);
+  }
   if (videoSaved) {
+    // Fresh recording invalidates prior cut/extend edit history
+    for (const staleEditFile of ["video-edits.json", "video-edits.undo.json"]) {
+      const sp = path.join(dataDir, staleEditFile);
+      if (fs.existsSync(sp)) {
+        try { fs.unlinkSync(sp); } catch {}
+      }
+    }
     console.log(`\nRecording saved: ${destPath}`);
 
     // Calibrate timeline offset with exact video metadata
@@ -5336,13 +5733,17 @@ async function main() {
       console.log(`🎬 [2-Pass 클린 마스터 재녹화 가동] --auto-clean-pass 옵션에 따라 클린 패스를 재녹화합니다!`);
       console.log(`========================================================================\n`);
       const isHeaded = process.argv.includes("--headed");
-      const cleanArgs = ["tsx", "scripts/record.ts", slug, isHeaded ? "--headed" : "--headless"];
+      const tsxCli = path.resolve(__dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
+      const cleanArgs = [tsxCli, __filename, slug, isHeaded ? "--headed" : "--headless"];
       if (process.argv.includes("--login")) cleanArgs.push("--login");
+      cleanArgs.push(process.argv.includes("--skip-narration") ? "--skip-narration" : "--generate-narration");
+      cleanArgs.push(process.argv.includes("--skip-slide") ? "--skip-slide" : "--generate-slide");
       cleanArgs.push("--clean-pass");
       try {
-        const cleanRes = spawnSync(process.platform === "win32" ? "npx.cmd" : "npx", cleanArgs, {
+        const cleanRes = spawnSync(process.execPath, cleanArgs, {
           stdio: "inherit",
-          shell: process.platform === "win32",
+          shell: false,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         });
         if (cleanRes.status !== 0) {
           throw new Error(`exit code ${cleanRes.status}`);
@@ -5375,6 +5776,28 @@ async function main() {
     console.log(`  [🔒 민감 정보 감지] 총 ${detectedSensitiveElements.length}개 민감 입력 필드(비밀번호 등) 구간 메타데이터 기록 완료`);
   }
 
+  const normalizedLoadingSpans: TimelineSpanItem[] = detectedLoadingSpans
+    .map((s) => {
+      const st = Math.max(0, Math.round(s.startMs - startOffsetMs));
+      const en = Math.max(st, Math.round(s.endMs - startOffsetMs));
+      return { startMs: st, endMs: en, actionIdx: s.actionIdx, reason: s.reason };
+    })
+    .filter((s) => s.endMs - s.startMs >= 300);
+
+  const normalizedSelfHealSpans: TimelineSpanItem[] = detectedSelfHealSpans
+    .map((s) => {
+      const st = Math.max(0, Math.round(s.startMs - startOffsetMs));
+      const en = Math.max(st, Math.round(s.endMs - startOffsetMs));
+      return {
+        startMs: st,
+        endMs: en,
+        actionIdx: s.actionIdx,
+        reason: s.reason,
+        ...(s.resolutionType ? { resolutionType: s.resolutionType } : {}),
+      };
+    })
+    .filter((s) => s.endMs > s.startMs);
+
   // Write moments.json using exact video duration
   const totalDurationMs = finalVideoDurationMs;
   const momentsFile: MomentsFile = {
@@ -5387,6 +5810,8 @@ async function main() {
     },
     moments,
     sensitiveElements: detectedSensitiveElements.map(({ active, uniqueKey, ...rest }) => rest),
+    ...(normalizedLoadingSpans.length > 0 ? { loadingSpans: normalizedLoadingSpans } : {}),
+    ...(normalizedSelfHealSpans.length > 0 ? { selfHealSpans: normalizedSelfHealSpans } : {}),
   };
 
   const momentsPath = path.join(dataDir, "moments.json");
@@ -5425,28 +5850,77 @@ async function main() {
   } catch {}
   console.log(`Moments saved: ${momentsPath} (${moments.length} actions)`);
 
-// Auto-calibrate moments against video frames and generate edit plan
+// Auto-calibrate moments against video frames, trim detected loading spinner dead-time, and generate edit plan
 try {
   console.log("\nCalibrating moments & building edit plan...");
   const calRes = spawnSync("python", ["scripts/calibrate-moments.py", slug, "--force"], { stdio: "inherit" });
   if (calRes.status !== 0) {
     throw new Error(`calibrate-moments.py exited with ${calRes.status}`);
   }
+
+  if (normalizedLoadingSpans.length > 0 || normalizedSelfHealSpans.length > 0) {
+    console.log(
+      `⏱️ [타임라인 구간 기록] 대기 구간 ${normalizedLoadingSpans.length}건 · AI 자가 복구 ${normalizedSelfHealSpans.length}건을 moments.json에 기록했습니다. (자동 컷 없이 원본 보존 — 대시보드 타임라인에서 확인 후 수동 컷 가능)`
+    );
+  }
+
   try {
     fs.copyFileSync(momentsPath, path.join(dataDir, "moments.body.json"));
   } catch {}
-  if (!process.argv.includes("--skip-narration")) {
+  try {
+    const pubVideosDir = path.resolve(__dirname, "..", "public", "videos");
+    fs.mkdirSync(pubVideosDir, { recursive: true });
+    const pubDest = path.join(pubVideosDir, `${slug}.mp4`);
+    if (fs.existsSync(pubDest)) fs.unlinkSync(pubDest);
+    fs.copyFileSync(destPath, pubDest);
+  } catch {}
+
+  const skipNarration = process.argv.includes("--skip-narration")
+    ? true
+    : process.argv.includes("--generate-narration")
+      ? false
+      : plan.recordOptions?.generateNarration === false;
+  const skipSlide = process.argv.includes("--skip-slide")
+    ? true
+    : process.argv.includes("--generate-slide")
+      ? false
+      : plan.recordOptions?.generateSlide === false;
+
+  if (!skipNarration && !skipSlide) {
     console.log(
       "\n🎙️ [AI 자동 후가공] 사이트 맞춤형 마스터 슬라이드·목차(Contents)·내레이션 대본 생성 및 음성·영상 합성을 진행합니다..."
     );
-    await generateNarrationScript(slug, { synthesizeAudio: true });
-    console.log("✨ [AI 자동 후가공 완료] 오프닝 슬라이드 및 음성 합성이 녹화본(recording.mp4)에 반영되었습니다!");
+    await generateNarrationScript(slug, { synthesizeAudio: true, showIntroToc: true });
+    console.log("✨ [AI 자동 후가공 완료] 오프닝 슬라이드 및 대본·음성 합성이 녹화본(recording.mp4)에 반영되었습니다!");
+  } else if (!skipNarration && skipSlide) {
+    console.log(
+      "\n🎙️ [AI 자동 후가공 (슬라이드 제외)] 오프닝 슬라이드 없이 본문 AI 대본·음성만 생성합니다..."
+    );
+    await generateNarrationScript(slug, { synthesizeAudio: true, showIntroToc: false });
+    console.log("✨ [AI 대본·음성 생성 완료] 순수 본문 녹화본(recording.mp4)에 대본·음성이 연결되었습니다!");
+  } else if (skipNarration && !skipSlide) {
+    console.log(
+      "\n🖼️ [오프닝 슬라이드 단독 합성 (대본 제외)] AI 대본·음성 없이 사이트 맞춤형 오프닝 목차 슬라이드만 합성합니다..."
+    );
+    await bakeStandaloneOpeningSlide(slug);
+    console.log("✨ [오프닝 슬라이드 합성 완료] 무음 오프닝 슬라이드가 녹화본(recording.mp4)에 반영되었습니다!");
+  } else {
+    // Both narration & slide skipped: clear stale narration.json & audio from prior runs if any
+    const staleNarPath = path.join(dataDir, "narration.json");
+    if (fs.existsSync(staleNarPath)) {
+      try { fs.unlinkSync(staleNarPath); } catch {}
+    }
+    const staleAudioDir = path.join(dataDir, "audio");
+    if (fs.existsSync(staleAudioDir)) {
+      try { fs.rmSync(staleAudioDir, { recursive: true, force: true }); } catch {}
+    }
+    console.log("\n⏭️ [순수 녹화 완료] 옵션 설정에 따라 대본 및 오프닝 슬라이드 생성을 건너뛰었습니다.");
   }
   console.log(`Scenario ready in data/${slug}/`);
   process.exit(0);
 } catch (e) {
-  console.warn("Could not complete post-recording pipeline:", e);
-  process.exit(0);
+  console.error("Could not complete post-recording pipeline:", e);
+  process.exit(1);
 }
 }
 

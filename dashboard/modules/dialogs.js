@@ -1,5 +1,7 @@
 // Shared UI utilities: Theme, Fluent In-App Dialogs, Escaping, Formatting
 
+let activeDialogCleanup = null;
+
 export function escapeHtmlAttr(str) {
   if (str === null || str === undefined) return "";
   return String(str)
@@ -24,7 +26,10 @@ export function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   const labelEl = document.getElementById("theme-toggle-label");
   if (labelEl) {
-    labelEl.textContent = theme === "dark" ? "🌙 다크" : "☀️ 라이트";
+    labelEl.innerHTML =
+      theme === "dark"
+        ? '<svg class="ui-icon-sm"><use href="#ico-moon"></use></svg><span>다크</span>'
+        : '<svg class="ui-icon-sm"><use href="#ico-sun"></use></svg><span>라이트</span>';
   }
   if (window.electronAPI && typeof window.electronAPI.setTheme === "function") {
     window.electronAPI.setTheme(theme);
@@ -75,6 +80,11 @@ export function showFluentDialog(message, options = {}) {
   const cleanBody = rawText.replace(/^(?:⚠️|🎉|✅|❌)\s*/, "");
 
   return new Promise((resolve) => {
+    if (typeof activeDialogCleanup === "function") {
+      try {
+        activeDialogCleanup(false);
+      } catch {}
+    }
     const existing = document.querySelector(".fluent-dialog-overlay");
     if (existing) existing.remove();
 
@@ -135,11 +145,18 @@ export function showFluentDialog(message, options = {}) {
     overlay.appendChild(card);
     document.body.appendChild(overlay);
 
+    let settled = false;
     const cleanup = (result) => {
+      if (settled) return;
+      settled = true;
+      if (activeDialogCleanup === cleanup) {
+        activeDialogCleanup = null;
+      }
       document.removeEventListener("keydown", onKeyDown, true);
       overlay.remove();
       resolve(result);
     };
+    activeDialogCleanup = cleanup;
 
     const onKeyDown = (e) => {
       if (e.key === "Escape") {

@@ -15,10 +15,12 @@ import {
   stitchPartialRenderedBase,
 } from "./partialBlurRenderer";
 import {
+  applyMergedBlurRegionsToMp4,
   fastApplyNarrationToRenderedMp4,
   fastApplyPartialBlurToOutputMp4,
   type RenderedBaseMeta,
 } from "./slideVideoComposer";
+import { linkOrCopyFileSafe, replaceFileSafeWithNewInode } from "./storageOptimizerService";
 import type { EditPlan, MomentsFile, TimeRegion } from "../types";
 
 export interface RenderOptions {
@@ -65,7 +67,17 @@ function linkOrCopyFileSync(srcPath: string, destPath: string): void {
   if (fs.existsSync(destPath)) {
     try {
       fs.unlinkSync(destPath);
-    } catch {}
+    } catch {
+      // Windows에서 output/*.mp4가 재생기로 잠겨있으면 새 inode로 안전 교체
+      const tmpDest = `${destPath}.swap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        fs.linkSync(srcPath, tmpDest);
+      } catch {
+        fs.copyFileSync(srcPath, tmpDest);
+      }
+      replaceFileSafeWithNewInode(tmpDest, destPath);
+      return;
+    }
   }
   try {
     fs.linkSync(srcPath, destPath);
@@ -216,7 +228,9 @@ class RenderRunner extends EventEmitter {
         narMtimeMs = narStat.mtimeMs;
         const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
         if (nar && nar.enabled !== false && Array.isArray(nar.cues) && nar.cues.length > 0) {
-          hasUnsynthesizedCues = nar.cues.some((c: any) => !c.audioFile);
+          hasUnsynthesizedCues = nar.cues.some(
+            (c: any) => String(c?.text || "").trim().length > 0 && !c.audioFile
+          );
         }
       } catch {}
     }
@@ -559,14 +573,47 @@ class RenderRunner extends EventEmitter {
       } catch {}
 
       if (isMergedScenario) {
-        this.logForTask(task, `  * 통합 병합 시나리오 고속 자막·음성·홀드 반영 중...`);
-        task.progress = 50;
-        task.progressPercent = 50;
+        this.logForTask(task, `  * 통합 병합 시나리오 고속 자막·음성·홀드·블러 반영 중...`);
+        task.progress = 35;
+        task.progressPercent = 35;
         this.emit("progress", task);
+        const prevOutMtimeMs = fs.existsSync(outputFilePath) ? fs.statSync(outputFilePath).mtimeMs : 0;
         const fastMergedRes = await fastApplyNarrationToRenderedMp4(slug);
+        const noblurPath = path.join(dataDir, "merged.noblur.mp4");
+        const nextOutMtimeMs = fs.existsSync(outputFilePath) ? fs.statSync(outputFilePath).mtimeMs : 0;
+        if (fastMergedRes.updated && fs.existsSync(outputFilePath) && (nextOutMtimeMs > prevOutMtimeMs + 100 || !fs.existsSync(noblurPath))) {
+          linkOrCopyFileSafe(outputFilePath, noblurPath);
+        }
+
+        let blurAppliedCount = 0;
+        let finalOk = fastMergedRes.updated;
+        try {
+          const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+          const hasBlurs = Array.isArray(ep?.blurRegions) && ep.blurRegions.length > 0;
+          const hadPrevBlurSnapshot = fs.existsSync(path.join(dataDir, "rendered.base.json"));
+          if (hasBlurs || hadPrevBlurSnapshot) {
+            this.logForTask(task, `  * 통합 병합 시나리오 부분 블러(${ep?.blurRegions?.length || 0}개) FFmpeg 합성 중...`);
+            const blurRes = await applyMergedBlurRegionsToMp4(slug, {
+              onProgress: (ratio, msg) => {
+                const p = Math.min(98, Math.round(50 + ratio * 48));
+                task.progress = p;
+                task.progressPercent = p;
+                this.emit("progress", task);
+                if (msg) this.logForTask(task, `    · ${msg}`);
+              },
+            });
+            if (blurRes.updated) {
+              blurAppliedCount = blurRes.appliedCount;
+              finalOk = true;
+            }
+          }
+        } catch (blurErr: any) {
+          console.warn(`[RenderRunner] 통합 시나리오 블러 합성 경고:`, blurErr?.message || blurErr);
+        }
+
         task.endTime = Date.now();
         const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
-        if (fastMergedRes.updated && fs.existsSync(outputFilePath)) {
+        if (finalOk && fs.existsSync(outputFilePath)) {
           const stat = fs.statSync(outputFilePath);
           const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
           task.status = "completed";
@@ -575,7 +622,7 @@ class RenderRunner extends EventEmitter {
           task.outputSizeBytes = stat.size;
           this.logForTask(
             task,
-            `\n🎉 [렌더링 완료!] '${slug}' 통합 시나리오 MP4 고속 갱신 완료 (${sizeMb}MB, 소요 시간: ${elapsed}초)`
+            `\n🎉 [렌더링 완료!] '${slug}' 통합 시나리오 MP4 갱신 완료 (${sizeMb}MB${blurAppliedCount > 0 ? `, 블러 ${blurAppliedCount}개 적용` : ""}, 소요 시간: ${elapsed}초)`
           );
         } else {
           task.status = "failed";

@@ -8,6 +8,7 @@ import {
   resolveSiteBrandForScenario,
   syncBrandAssetsToPublicAndDashboard,
 } from "./siteBrandService";
+import { listScenarioSnapshots } from "./snapshotManager";
 
 const DATA_DIR = path.resolve(__dirname, "..", "..", "data");
 const BRANDS_ROOT = path.join(DATA_DIR, "_site_brands");
@@ -25,6 +26,8 @@ export interface ScenarioSummary {
   isOutdatedRender?: boolean;
   hasNarration?: boolean;
   recordedByEyedropper?: boolean;
+  locked?: boolean;
+  snapshotCount?: number;
   mergedFromSlugs?: string[];
   flowSummary?: string;
   actionsCount: number;
@@ -37,6 +40,7 @@ export interface ScenarioSummary {
   siteName?: string;
   primaryColor?: string;
   logoUrl?: string;
+  labels?: string[];
 }
 
 export function extractHostAndDomainKey(rawUrlOrHost?: string): { hostKey: string; domainKey: string } {
@@ -114,12 +118,84 @@ export function setActiveSlug(slug: string): boolean {
   return true;
 }
 
+const LABELS_FILE_PATH = path.join(DATA_DIR, "scenario-labels.json");
+
+function normalizeLabelsList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item || "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 24);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function loadScenarioLabelsMap(): Record<string, string[]> {
+  try {
+    if (!fs.existsSync(LABELS_FILE_PATH)) return {};
+    const raw = JSON.parse(fs.readFileSync(LABELS_FILE_PATH, "utf-8"));
+    const src = raw?.labelsBySlug && typeof raw.labelsBySlug === "object" ? raw.labelsBySlug : raw;
+    if (!src || typeof src !== "object") return {};
+    const result: Record<string, string[]> = {};
+    for (const [slug, val] of Object.entries(src)) {
+      const cleaned = normalizeLabelsList(val);
+      if (cleaned.length > 0) {
+        result[slug] = cleaned;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveScenarioLabels(slug: string, labels: unknown): string[] {
+  const cleanSlug = String(slug || "").trim();
+  const cleaned = normalizeLabelsList(labels);
+  const currentMap = loadScenarioLabelsMap();
+  if (cleaned.length > 0) {
+    currentMap[cleanSlug] = cleaned;
+  } else {
+    delete currentMap[cleanSlug];
+  }
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(
+      LABELS_FILE_PATH,
+      JSON.stringify({ version: 1, labelsBySlug: currentMap }, null, 2),
+      "utf-8"
+    );
+  } catch (err) {
+    console.warn("[ScenarioManager] 라벨 저장 실패:", err);
+  }
+  return cleaned;
+}
+
+export function listAllScenarioLabels(): string[] {
+  const map = loadScenarioLabelsMap();
+  const all = new Set<string>();
+  for (const arr of Object.values(map)) {
+    for (const lbl of arr) all.add(lbl);
+  }
+  return Array.from(all).sort((a, b) => a.localeCompare(b, "ko"));
+}
+
 export function listScenarios(): ScenarioSummary[] {
   if (!fs.existsSync(DATA_DIR)) return [];
 
   const activeSlug = getActiveSlug();
   const entries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
   const { byHost: brandsByHost, byDomain: brandsByDomain } = loadMasterBrandMaps();
+  const labelsMap = loadScenarioLabelsMap();
 
   const list: ScenarioSummary[] = [];
 
@@ -355,6 +431,9 @@ export function listScenarios(): ScenarioSummary[] {
       siteName: resolvedSiteName,
       primaryColor: resolvedPrimaryColor,
       logoUrl: resolvedLogoUrl,
+      labels: labelsMap[slug] || [],
+      locked: isScenarioLocked(slug),
+      snapshotCount: listScenarioSnapshots(slug).length,
     });
   }
 
@@ -434,13 +513,50 @@ export function getScenarioDetails(slug: string) {
   };
 }
 
+export function isScenarioLocked(slug: string): boolean {
+  const cleanSlug = (slug || "").trim();
+  if (!cleanSlug) return false;
+  const browsePlanPath = path.join(DATA_DIR, cleanSlug, "browse-plan.json");
+  if (!fs.existsSync(browsePlanPath)) return false;
+  try {
+    const bp = JSON.parse(fs.readFileSync(browsePlanPath, "utf-8"));
+    return Boolean(bp?.locked === true);
+  } catch {
+    return false;
+  }
+}
+
+export function setScenarioLocked(slug: string, locked: boolean): { success: boolean; slug: string; locked: boolean } {
+  const cleanSlug = (slug || "").trim();
+  if (!cleanSlug || !/^[a-zA-Z0-9_-]+$/.test(cleanSlug)) {
+    throw new Error("유효하지 않은 시나리오 ID(slug)입니다.");
+  }
+  const dirPath = path.join(DATA_DIR, cleanSlug);
+  const browsePlanPath = path.join(dirPath, "browse-plan.json");
+  if (!fs.existsSync(browsePlanPath)) {
+    throw new Error(`잠금 상태를 변경할 시나리오('${cleanSlug}')의 browse-plan.json이 없습니다.`);
+  }
+  const bp = JSON.parse(fs.readFileSync(browsePlanPath, "utf-8"));
+  if (locked) {
+    bp.locked = true;
+  } else {
+    delete bp.locked;
+  }
+  fs.writeFileSync(browsePlanPath, JSON.stringify(bp, null, 2), "utf-8");
+  return { success: true, slug: cleanSlug, locked: Boolean(locked) };
+}
+
 export function saveBrowsePlan(slug: string, plan: BrowsePlan) {
   const dirPath = path.join(DATA_DIR, slug);
   if (!fs.existsSync(dirPath)) {
     fs.mkdirSync(dirPath, { recursive: true });
   }
 
+  const wasLocked = isScenarioLocked(slug);
   const { plan: sanitized } = sanitizeBrowsePlan(plan);
+  if (wasLocked && plan.locked !== false) {
+    sanitized.locked = true;
+  }
   const browsePlanPath = path.join(dirPath, "browse-plan.json");
   fs.writeFileSync(browsePlanPath, JSON.stringify(sanitized, null, 2), "utf-8");
 

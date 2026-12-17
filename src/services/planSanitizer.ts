@@ -2018,20 +2018,26 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
         const typeSel = (matchedTypeAction.selector || "").toLowerCase();
         const curDesc = (cur.description || "").toLowerCase();
         const typeDesc = (matchedTypeAction.description || "").toLowerCase();
+        const isFunctionalClick =
+          Boolean(cur.text && cur.text.trim()) ||
+          /\bselect\b|\.drop_menu|\bbutton\b|data-chg-se|chgsebtn|workstatusbox|\boption\b|\blabel\b|\bli\b/i.test(curSel);
+        const isTimeInputSel = (s: string) =>
+          /(?:timepicker|input_time|starttime|endtime|_time\b|hourminute)/i.test(s) && !/timeline/i.test(s);
 
         const sameTarget =
-          (curSel && typeSel && (curSel === typeSel || curSel.includes(typeSel) || typeSel.includes(curSel))) ||
-          (curSel.includes("subject") && typeSel.includes("subject")) ||
-          (curSel.includes("title") && typeSel.includes("title")) ||
-          (curSel.includes("cn") && typeSel.includes("cn")) ||
-          (curSel.includes("textarea") && typeSel.includes("textarea")) ||
-          (curSel.includes("hourminute") && typeSel.includes("hourminute")) ||
-          (curSel.includes("time") && typeSel.includes("time")) ||
-          (curDesc.includes("제목") && typeDesc.includes("제목")) ||
-          (curDesc.includes("내용") && typeDesc.includes("내용")) ||
-          (curDesc.includes("시작 시간") && typeDesc.includes("시작 시간")) ||
-          (curDesc.includes("종료 시간") && typeDesc.includes("종료 시간")) ||
-          (curDesc.includes("포커스") || curDesc.includes("입력창") || curDesc.includes("입력 필드") || curDesc.includes("입력란"));
+          !isFunctionalClick &&
+          ((curSel && typeSel && (curSel === typeSel || curSel.includes(typeSel) || typeSel.includes(curSel))) ||
+            (curSel.includes("subject") && typeSel.includes("subject")) ||
+            (curSel.includes("title") && typeSel.includes("title")) ||
+            (curSel.includes("cn") && typeSel.includes("cn")) ||
+            (curSel.includes("textarea") && typeSel.includes("textarea")) ||
+            (curSel.includes("hourminute") && typeSel.includes("hourminute")) ||
+            (isTimeInputSel(curSel) && isTimeInputSel(typeSel)) ||
+            (curDesc.includes("제목") && typeDesc.includes("제목")) ||
+            (curDesc.includes("내용") && typeDesc.includes("내용")) ||
+            (curDesc.includes("시작 시간") && typeDesc.includes("시작 시간")) ||
+            (curDesc.includes("종료 시간") && typeDesc.includes("종료 시간")) ||
+            (curDesc.includes("포커스") || curDesc.includes("입력창") || curDesc.includes("입력 필드") || curDesc.includes("입력란")));
 
         if (sameTarget) {
           changes.push(`[최적화] 중복 마우스 클릭 제거: "${cur.description}" (이후 타이핑 단계에서 1회만 정밀 포커스 및 입력 수행)`);
@@ -2044,8 +2050,25 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
     // 13. Prune aimless exploratory hover actions (둘러보기, 영역 탐색, 라벨 확인 등)
     if (cur.type === "hover") {
       const desc = cur.description || "";
-      // Only keep functional hovers: dropdown triggers, menus, or interactive calendar blocks
+      let nextNonWaitIdx = i + 1;
+      while (nextNonWaitIdx < sanitizedActions.length && sanitizedActions[nextNonWaitIdx].type === "wait") {
+        nextNonWaitIdx++;
+      }
+      const nextNonWait = nextNonWaitIdx < sanitizedActions.length ? sanitizedActions[nextNonWaitIdx] : undefined;
+      const hoverBaseSel = (cur.selector || "").replace(/:visible\b/g, "").trim();
+      const nextClickSel = (nextNonWait?.selector || "").replace(/:visible\b/g, "").trim();
+      const revealsNextClick =
+        nextNonWait?.type === "click" &&
+        hoverBaseSel.length > 0 &&
+        (nextClickSel.startsWith(`${hoverBaseSel} `) ||
+          nextClickSel.startsWith(`${hoverBaseSel}>`) ||
+          (cur.recordedByEyedropper === true && nextClickSel === hoverBaseSel));
+
+      // Only keep functional hovers: dropdown triggers, menus, interactive blocks, or hover-to-reveal controls
       const isFunctionalHover =
+        revealsNextClick ||
+        desc.includes("표시") ||
+        desc.includes("노출") ||
         desc.includes("메뉴") ||
         desc.includes("서랍") ||
         desc.includes("드롭다운") ||
@@ -2120,6 +2143,8 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
       i < optimizedActions.length - 1 &&
       !desc.includes("최종 시연 결과")
     ) {
+      const prevWait = finalActions[finalActions.length - 1];
+      prevWait.ms = Math.min(30000, Math.max(Number(prevWait.ms || 1000), Number(prevWait.ms || 1000) + Number(act.ms || 1000)));
       removedActionsCount++;
       changes.push(`[정제] 연속된 중복 대기(wait) 액션 병합: "${desc}"`);
       continue;

@@ -21,7 +21,8 @@ import type {
 import { getConfig } from "./configManager";
 import { splitSelectorCandidates } from "./planSanitizer";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
-import { bakeOpeningSlideIntoRecording } from "./slideVideoComposer";
+import { bakeOpeningSlideIntoRecording, ensureSyncedPureBody } from "./slideVideoComposer";
+import { buildStyleGuidePromptBlock } from "./narrationStyleStore";
 
 dotenv.config({ override: true });
 
@@ -44,6 +45,9 @@ export interface NarrationWindow {
   endMs: number;
   maxChars: number;
   isIntro?: boolean;
+  isObservation?: boolean;
+  isClosing?: boolean;
+  contextNotes?: string[];
   stepsInWindow: RawActionContext[];
   fallbackLine: string;
 }
@@ -246,6 +250,22 @@ export function buildNarrationWindows(
     m.type === "click" &&
     (/['"](검색|조회|로그인|Login|등록|적용|추가)['"]\s*(버튼|메뉴\/링크|요소)?\s*클릭/i.test(desc) ||
       /양식\s*카드\s*\[작성\]\s*버튼\s*클릭/i.test(desc));
+  const isCloseOrCancelClick = (desc: string, dom?: string) =>
+    !/['"](저장|확인|적용|등록|보내기|전송)['"]/.test(desc) &&
+    (/['"](닫기|취소|목록|이전|홈)['"]\s*(버튼|아이콘|메뉴\/링크)?\s*클릭/i.test(desc) ||
+      /패널\s*닫기|창\s*닫기|레이어\s*\[?닫기\]?|사이드\s*메뉴\s*닫기/i.test(desc) ||
+      Boolean(dom && /\b(closeBtn|_close|listClose|btn_close)\b/i.test(dom)));
+  const isFilterOrViewToggleClick = (m: Moment, desc: string, dom?: string) =>
+    m.type === "click" &&
+    !isCloseOrCancelClick(desc, dom) &&
+    !isInputClick(m, desc, dom) &&
+    (/필터|정렬|보기|탭|전체|담당|요청|진행|완료/i.test(desc) ||
+      Boolean(dom && /\b(tab|filter|sort|select_value|combobox)\b/i.test(dom)));
+
+  const auxMoments = (momentsFile.moments || []).filter(
+    (m) => m.type === "scroll" || m.type === "hover" || m.type === "wait"
+  );
+  const loadingSpans = Array.isArray(momentsFile.loadingSpans) ? momentsFile.loadingSpans : [];
 
   const groups: Moment[][] = [];
   let currentGroup: Moment[] = [];
@@ -353,6 +373,15 @@ export function buildNarrationWindows(
       sincePrev < 5500 &&
       currentGroup.length <= 4;
 
+    // 8. 연속 필터·정렬·탭 전환 클릭 병합 (예: 전체 -> 담당 -> 요청 등)
+    const isFilterToggleChain =
+      isFilterOrViewToggleClick(prevM, prevDesc, prevDom) &&
+      isFilterOrViewToggleClick(m, currDesc, currDom) &&
+      currModal === prevModal &&
+      sinceGroupStart < 10000 &&
+      sincePrev < 4800 &&
+      currentGroup.length < 5;
+
     if (
       isNavChain ||
       prevOpensCurrModal ||
@@ -362,7 +391,8 @@ export function buildNarrationWindows(
       isSameEditorConsecutiveType ||
       isConsecutiveFormOrSettingFlow ||
       isInputThenTriggerOrSubmit ||
-      isConfirmContinuation
+      isConfirmContinuation ||
+      isFilterToggleChain
     ) {
       currentGroup.push(m);
     } else {
@@ -374,13 +404,20 @@ export function buildNarrationWindows(
     groups.push(currentGroup);
   }
 
-  // 단독으로 남은 '확인' 클릭은 직전 그룹에 병합
+  // 단독으로 남은 '확인' 클릭 또는 단순 닫기/취소/복귀 클릭은 직전 그룹에 흡수 (불필요한 "창을 닫고 돌아옵니다" 큐 생성 방지)
   for (let i = groups.length - 1; i >= 1; i--) {
     const grp = groups[i];
-    if (grp.length === 1 && isConfirmClick(grp[0].description || "")) {
+    if (grp.length === 1) {
+      const desc = (grp[0].description || "").trim();
+      const dom = rawContextMap.get(grp[0])?.domSummary;
       const prevGrp = groups[i - 1];
       const prevLast = prevGrp[prevGrp.length - 1];
-      if (grp[0].timestamp - prevLast.timestamp < 6000) {
+      const gapMs = grp[0].timestamp - prevLast.timestamp;
+      const isLastGroup = i === groups.length - 1;
+      if (isConfirmClick(desc) && gapMs < 6000) {
+        prevGrp.push(grp[0]);
+        groups.splice(i, 1);
+      } else if (isCloseOrCancelClick(desc, dom) && (gapMs < 6500 || isLastGroup)) {
         prevGrp.push(grp[0]);
         groups.splice(i, 1);
       }
@@ -443,8 +480,29 @@ export function buildNarrationWindows(
     isIntro: true,
     stepsInWindow: [],
     fallbackLine:
-      "이번 영상에서는 해당 서비스의 핵심 기능 개념을 살펴보고, 주요 메뉴 진입과 사용 절차를 단계별로 안내해 드립니다.",
+      "해당 서비스의 핵심 기능 개념을 살펴보고, 주요 메뉴 진입과 사용 절차를 단계별로 안내합니다.",
   });
+
+  const collectContextNotes = (startMs: number, endMs: number): string[] => {
+    const notes: string[] = [];
+    for (const am of auxMoments) {
+      if (am.timestamp >= startMs && am.timestamp <= endMs) {
+        const d = (am.description || "").trim();
+        if (d && !/^마우스|^스크롤\s*\(/i.test(d)) {
+          notes.push(`[${(am.timestamp / 1000).toFixed(1)}s ${am.type}] ${d}`);
+        }
+      }
+    }
+    for (const ls of loadingSpans) {
+      const lsDur = Math.max(0, (ls.endMs || 0) - (ls.startMs || 0));
+      if (ls.endMs >= startMs && ls.startMs <= endMs && lsDur >= 1500) {
+        notes.push(
+          `[로딩 ${(ls.startMs / 1000).toFixed(1)}s~${(ls.endMs / 1000).toFixed(1)}s (${(lsDur / 1000).toFixed(1)}초)]`
+        );
+      }
+    }
+    return notes.slice(0, 6);
+  };
 
   for (let i = 0; i < groups.length; i++) {
     const grp = groups[i];
@@ -454,22 +512,125 @@ export function buildNarrationWindows(
         ? Math.max(introEndMs + 100, grp[0].timestamp - 150)
         : Math.max(windows[windows.length - 1].endMs + 150, grp[0].timestamp - 200);
     const nextStart = nextGrp ? Math.max(rawStart + 2200, nextGrp[0].timestamp - 250) : totalMs - 200;
-    const windowDurationMs = Math.max(2400, Math.min(10500, nextStart - rawStart));
-    const endMs = Math.min(totalMs - 100, rawStart + windowDurationMs);
-    const maxChars = Math.max(36, Math.min(68, Math.floor((windowDurationMs / 1000) * 7.2)));
+    const rawSpanMs = Math.max(2400, nextStart - rawStart);
+
     const stepsInWindow = grp
       .map((m) => rawContextMap.get(m))
       .filter((s): s is RawActionContext => Boolean(s));
 
-    windows.push({
-      index: windows.length + 1,
-      startMs: rawStart,
-      endMs,
-      maxChars,
-      isIntro: false,
-      stepsInWindow,
-      fallbackLine: makeSimpleFallback(stepsInWindow),
-    });
+    // 14.5초 이상 긴 대기/관찰/비동기 응답 구간은 [실행 구간] + [결과/검증 관찰 구간]으로 자동 분할하여 장시간 무음 공백 방지
+    let obsSplitMs: number | null = null;
+    if (rawSpanMs >= 14500) {
+      const minObsStart = rawStart + 3200;
+      const maxObsStart = nextStart - 3800;
+      if (maxObsStart > minObsStart) {
+        const finishedLoading = loadingSpans.find(
+          (ls) => ls.endMs >= minObsStart && ls.endMs <= maxObsStart && (ls.endMs - ls.startMs) >= 1200
+        );
+        const obsAux = auxMoments.find(
+          (am) => am.timestamp >= minObsStart && am.timestamp <= maxObsStart
+        );
+        if (finishedLoading) {
+          obsSplitMs = Math.min(maxObsStart, finishedLoading.endMs + 250);
+        } else if (obsAux) {
+          obsSplitMs = obsAux.timestamp;
+        } else if (rawSpanMs >= 16500) {
+          obsSplitMs = Math.min(maxObsStart, rawStart + Math.min(9000, Math.round(rawSpanMs * 0.45)));
+        }
+      }
+    }
+
+    if (obsSplitMs !== null) {
+      const primarySpanMs = Math.max(2400, obsSplitMs - rawStart - 200);
+      const primaryDurMs = Math.min(12500, primarySpanMs);
+      const primaryEndMs = Math.min(obsSplitMs - 150, rawStart + primaryDurMs);
+      const primaryMaxChars = Math.max(36, Math.min(95, Math.floor((primaryDurMs / 1000) * 7.2)));
+
+      windows.push({
+        index: windows.length + 1,
+        startMs: rawStart,
+        endMs: primaryEndMs,
+        maxChars: primaryMaxChars,
+        isIntro: false,
+        contextNotes: collectContextNotes(rawStart, obsSplitMs - 1),
+        stepsInWindow,
+        fallbackLine: makeSimpleFallback(stepsInWindow),
+      });
+
+      const lastActionDesc = stepsInWindow[stepsInWindow.length - 1]?.description || "직전 실행";
+      const obsNotes = collectContextNotes(obsSplitMs, nextStart);
+      if (obsNotes.length === 0) {
+        obsNotes.push(`직전 동작("${lastActionDesc}") 실행 후 화면 출력 결과 및 세부 내용 확인/검증 구간`);
+      }
+
+      // 2차 남은 간격이 여전히 17초 이상이면(예: 35초 이상 장시간 응답·스크롤 검증), 중간에 보조 관찰 구간을 1회 추가
+      const obsRemainMs = nextStart - obsSplitMs;
+      let secondObsMs: number | null = null;
+      if (obsRemainMs >= 17000) {
+        const candidateSecond = obsSplitMs + Math.min(12500, Math.round(obsRemainMs * 0.5));
+        if (nextStart - candidateSecond >= 4000) {
+          secondObsMs = candidateSecond;
+        }
+      }
+
+      const firstObsSpanMs = Math.max(2400, (secondObsMs ?? nextStart) - obsSplitMs);
+      const firstObsDurMs = Math.min(14000, firstObsSpanMs);
+      const firstObsEndMs = Math.min((secondObsMs ? secondObsMs - 150 : totalMs - 100), obsSplitMs + firstObsDurMs);
+      const firstObsMaxChars = Math.max(40, Math.min(105, Math.floor((firstObsDurMs / 1000) * 7.2)));
+
+      windows.push({
+        index: windows.length + 1,
+        startMs: obsSplitMs,
+        endMs: firstObsEndMs,
+        maxChars: firstObsMaxChars,
+        isIntro: false,
+        isObservation: true,
+        contextNotes: obsNotes,
+        stepsInWindow: [],
+        fallbackLine: "화면에 표시된 결과와 세부 내용을 확인합니다.",
+      });
+
+      if (secondObsMs !== null) {
+        const secSpanMs = Math.max(2400, nextStart - secondObsMs);
+        const secDurMs = Math.min(14000, secSpanMs);
+        const secEndMs = Math.min(totalMs - 100, secondObsMs + secDurMs);
+        const secMaxChars = Math.max(40, Math.min(105, Math.floor((secDurMs / 1000) * 7.2)));
+        const secNotes = collectContextNotes(secondObsMs, nextStart);
+        if (secNotes.length === 0) {
+          secNotes.push(`직전 동작("${lastActionDesc}") 결과의 세부 항목·출처 추가 확인 구간`);
+        }
+        windows.push({
+          index: windows.length + 1,
+          startMs: secondObsMs,
+          endMs: secEndMs,
+          maxChars: secMaxChars,
+          isIntro: false,
+          isObservation: true,
+          contextNotes: secNotes,
+          stepsInWindow: [],
+          fallbackLine: "출력된 답변과 근거 내용을 이어서 점검합니다.",
+        });
+      }
+    } else {
+      const windowDurationMs = Math.max(2400, Math.min(14000, rawSpanMs));
+      const endMs = Math.min(totalMs - 100, rawStart + windowDurationMs);
+      const maxChars = Math.max(36, Math.min(105, Math.floor((windowDurationMs / 1000) * 7.2)));
+
+      windows.push({
+        index: windows.length + 1,
+        startMs: rawStart,
+        endMs,
+        maxChars,
+        isIntro: false,
+        contextNotes: collectContextNotes(rawStart, nextStart),
+        stepsInWindow,
+        fallbackLine: makeSimpleFallback(stepsInWindow),
+      });
+    }
+  }
+
+  if (windows.length >= 2) {
+    windows[windows.length - 1].isClosing = true;
   }
 
   return windows;
@@ -740,21 +901,21 @@ function getStylePromptInstruction(style: NarrationStyle): string {
   switch (style) {
     case "friendly":
       return `- 말투 스타일: [친절한 튜토리얼 강사형 (해요체)]
-- 첫 번째 구간(index: 1, 오프닝)은 단순히 "이번 영상에서는 ~를 알아볼게요" 한 줄로 끝내지 말고, **이 영상에서 다루는 기능·메뉴가 무엇인지(개념과 역할 설명) + 이번 영상에서 어떤 내용을 차례대로 살펴볼지** 2문장(75~110자)으로 친절하게 소개하며 시작하세요.
-- 이후 구간에서도 특정 메뉴나 모듈(예: 태스크보드, 스마트워크, 기록물철, 설치프로그램 등)을 클릭할 때 "태스크보드를 클릭해요"가 아니라 "부서와 개인의 할 일을 보드 형태로 한눈에 관리하는 태스크보드 메뉴로 이동해 볼게요"처럼 **그 메뉴/기능이 무엇인지 먼저 이해시켜 주며** 설명하세요.`;
+- 첫 번째 구간(index: 1, 오프닝)은 단순히 "~를 알아볼게요" 한 줄로 끝내지 말고, **다루는 기능·메뉴가 무엇인지(개념과 역할 설명) + 어떤 내용을 차례대로 살펴볼지** 2문장(75~115자)으로 친절하게 소개하며 시작하세요. (여러 편을 합칠 때도 자연스럽도록 "이번 영상에서는", "이번 단계에서는" 같은 도입어 없이 바로 주제와 절차를 설명하세요.)
+- 이후 구간에서도 특정 메뉴나 모듈을 클릭할 때 단순히 "~를 클릭해요"가 아니라 **그 메뉴/기능이 어떤 역할을 하는지 먼저 이해시켜 주며** 설명하고, 선택 옵션이나 필터·조회 기능은 "~할 수 있어요"로 안내하세요.`;
     case "presentation":
       return `- 말투 스타일: [전문 솔루션 시연 발표형 (하십시오체/발표체)]
-- 첫 번째 구간(index: 1, 오프닝)은 **이 영상에서 시연할 핵심 모듈·기능의 개념과 역할**을 먼저 정의하고, 이어서 전체 시연 구성을 2문장(75~110자)으로 브리핑하며 시작하세요.
+- 첫 번째 구간(index: 1, 오프닝)은 **시연할 핵심 모듈·기능의 개념과 역할**을 먼저 정의하고, 이어서 전체 시연 구성을 2문장(75~115자)으로 브리핑하며 시작하세요. ("이번 영상에서는", "이번 단계에서는" 같은 도입어 없이 바로 본론으로 시작)
 - 이후 구간은 각 메뉴나 기능의 개념·목적·기대 효과를 함께 짚어주며 전문적인 프레젠테이션 화법을 사용하세요.`;
     case "compact":
       return `- 말투 스타일: [핵심 기능 해설 브리핑형 (간결한 합니다체)]
-- 첫 번째 구간(index: 1, 오프닝)은 다루는 핵심 기능의 개념과 이번 매뉴얼의 전체 구성을 명쾌하게 2문장 이내로 요약 소개하세요.
+- 첫 번째 구간(index: 1, 오프닝)은 다루는 핵심 기능의 개념과 전체 구성을 명쾌하게 2문장 이내로 요약 소개하세요. ("이번 영상에서는", "이번 단계에서는" 표현 사용 금지)
 - 이후 구간은 클릭 동작 묘사를 덜어내고 각 메뉴/기능의 역할과 업무적 목적을 간결하게 전달하세요.`;
     case "manual":
     default:
       return `- 말투 스타일: [정석 매뉴얼 해설형 (표준 합니다체)]
-- 첫 번째 구간(index: 1, 오프닝)은 단순히 "이번 영상에서는 ~를 안내합니다" 한 줄로 끝내지 말고, **이 영상에서 다루는 화면·기능(예: 그룹웨어 기본 포털, 태스크보드, 스마트워크, 전자결재 등)이 어떤 기능인지 개념과 역할을 먼저 설명한 뒤, 이번 영상에서 다룰 핵심 내용을 2문장(75~110자)으로 안내**하세요.
-- 이후 구간에서도 특정 메뉴나 기능(예: 태스크보드, 설치프로그램, 기록물철, AI Chat 등)을 클릭할 때 시청자가 "저게 무슨 메뉴인데 클릭하지?"라는 의문이 들지 않도록, **"할 일과 업무 진행 단계를 보드 형태로 시각화해 관리하는 태스크보드 메뉴로 이동합니다"**처럼 **해당 메뉴·기능의 개념과 목적을 함께 설명**하세요.`;
+- 첫 번째 구간(index: 1, 오프닝)은 단순히 "~를 안내합니다" 한 줄로 끝내지 말고, **다루는 화면·기능이 어떤 도구인지 개념과 역할을 먼저 설명한 뒤, 다룰 핵심 내용을 2문장(75~115자)으로 안내**하세요. (단독·통합 영상 모두 자연스럽도록 **"이번 영상에서는", "이번 단계에서는" 같은 도입어 없이** 바로 핵심 내용으로 이어가세요.)
+- 이후 구간에서도 특정 메뉴나 기능을 진입할 때 시청자가 "저게 무슨 메뉴인데 클릭하지?"라는 의문이 들지 않도록 **해당 메뉴·기능의 개념과 목적을 함께 설명**하세요.`;
   }
 }
 
@@ -769,6 +930,7 @@ export async function generateNarrationScript(
     showSubtitles?: boolean;
     showIntroToc?: boolean;
     synthesizeAudio?: boolean;
+    briefHint?: string;
   }
 ): Promise<NarrationFile> {
   const scenarioDir = path.join(DATA_DIR, slug);
@@ -779,6 +941,8 @@ export async function generateNarrationScript(
   if (!fs.existsSync(momentsPath) && !fs.existsSync(bodyMomentsPath)) {
     throw new Error(`'${slug}' 시나리오의 moments.json 파일이 없습니다. 먼저 녹화를 진행해주세요.`);
   }
+
+  await ensureSyncedPureBody(slug);
 
   // 이미 오프닝 슬라이드가 합성된 시나리오에서 대본을 재생성할 때는 순수 본문 타임스탬프(moments.body.json)를 기준으로 구간을 산출합니다.
   const sourceMomentsPath = fs.existsSync(bodyMomentsPath) ? bodyMomentsPath : momentsPath;
@@ -808,14 +972,19 @@ export async function generateNarrationScript(
   const apiKeys = getGeminiApiKeys();
   if (config.aiMode === "cli" || apiKeys.length > 0) {
     const styleInstruction = getStylePromptInstruction(style);
+    const effectiveBrief = options?.briefHint?.trim() || existing?.briefHint?.trim() || "";
+    const briefBlock = effectiveBrief
+      ? `\n[사용자 시나리오 의도 및 강조 포인트 메모]\n${effectiveBrief}\n`
+      : "";
+    const styleGuideBlock = buildStyleGuidePromptBlock();
     const prompt = `당신은 웹 애플리케이션 및 업무 시스템("${siteBrand.siteName}", URL: ${siteBrand.originUrl || "웹 서비스"}) 온라인 교육(웨비나/매뉴얼)의 전문 기획자이자 해설 작가입니다.
 
 아래 [1. 전체 시나리오 원본 액션 흐름 (처음~끝)]은 사용자가 브라우저에서 실제로 시연한 액션과 DOM 요소 정보(\`domSummary\`)입니다.
-그리고 [2. 내레이션 타임라인 구간 목록]은 의미 단위로 묶인 구간(\`index\`)들입니다.
+그리고 [2. 내레이션 타임라인 구간 목록]은 의미 단위로 묶인 구간(\`index\`)들입니다.${briefBlock}${styleGuideBlock}
 
-전체 시나리오의 맥락과 \`domSummary\`를 깊이 있게 분석하여:
+전체 시나리오의 맥락과 \`domSummary\`, \`contextNotes\`를 깊이 있게 분석하여:
 1) 영상 시작 시 화면 전체에 표시할 **교육 개요 및 목차 슬라이드(\`introToc\`)**와
-2) 시청자가 **"지금 다루는 메뉴/기능이 대체 무엇인지(개념·역할)"**와 **"이 작업을 왜 하는지(Why)"**를 완벽히 이해할 수 있는 **내레이션 대본(\`cues\`)**을 작성하세요.
+2) 시청자가 **"지금 다루는 메뉴/기능이 무엇인지(개념·역할)"**와 **"이 작업을 왜 하는지(Why) 및 결과 확인 포인트"**를 자연스럽게 이해할 수 있는 **내레이션 대본(\`cues\`)**을 작성하세요.
 
 [말투 및 오프닝 작성 규칙]
 ${styleInstruction}
@@ -824,42 +993,41 @@ ${styleInstruction}
 - \`introToc\`는 내레이션 대본을 적어 놓는 공간이 아니라, 프레젠테이션 첫 장에 보여주는 **깔끔한 문서형 목차(Contents) 슬라이드**입니다.
 - **절대 금지**: 슬라이드 텍스트(\`badge\`, \`title\`, \`summary\`, \`items\`)에 \`"이번 시간에는 ~"\`, \`"이번 영상에서는 ~"\`, \`"지금부터 ~"\` 같은 구어체 발표 대본을 넣지 마세요. 또한 \`Ver 7.5\` 같은 버전 정보도 절대 넣지 마세요.
 - \`badge\`: 좌측 표지/상단 배지 타이틀 (사이트 기본 매뉴얼명: \`"${siteBrand.manualBadge}"\` — 동일 사이트 일관성을 위해 가급적 이 기본 배지를 유지하거나 시나리오 주제에 맞게 간결히 표기. 버전 정보 금지)
-- \`title\`: 이 영상 전체를 대표하는 교육 제목 (예: \`"그룹웨어 접속 및 기본 화면 안내"\`, \`"태스크보드 업무 관리 및 협업 가이드"\`)
+- \`title\`: 이 영상 전체를 대표하는 교육 제목 (예: \`"서비스 접속 및 기본 화면 안내"\`, \`"업무 관리 및 협업 기능 활용 가이드"\`)
 - \`summary\`: 제목 아래에 들어갈 **1줄짜리 간결한 매뉴얼 부제/정의 (35자 이내, 구어체 금지)**
-  * (예 1): \`"그룹웨어 접속 및 기본 화면을 안내합니다."\`
-  * (예 2): \`"할 일과 업무 진행 단계를 보드 형태로 관리하는 협업 도구를 안내합니다."\`
-- \`items\`: 이 영상의 실제 시연 내용과 분량에 맞춰 **핵심 교육 목차(Contents) 항목들을 AI가 자율적으로 도출(개수 고정 금지 — 짧은 시나리오는 2~3개, 일반/긴 시나리오는 3~6개 등 시연 흐름에 맞게 자연스럽게 구성)**하여 아래 예시처럼 \`title\`(핵심 소제목 8~16자)과 \`description\`(\`"~방법을 소개합니다."\`, \`"~기능을 안내합니다."\` 형태의 간결한 1줄 개요)으로 작성하세요:
-  * (예시 — 항목 개수는 시나리오의 실제 단계와 내용에 따라 자율 결정):
-    - \`title\`: \`"웹·전용 앱 접속 및 로그인"\`, \`description\`: \`"계정 로그인 방법과 PC·모바일 전용 앱의 설치 경로를 소개합니다."\`
-    - \`title\`: \`"상단 기본 업무 메뉴 둘러보기"\`, \`description\`: \`"결재, 전자우편, 공지사항, 일정관리 등 주요 포털 메뉴 구성을 안내합니다."\`
-    - \`title\`: \`"전체메뉴 및 협업 모듈 이동"\`, \`description\`: \`"포탈 전체메뉴를 통한 스마트워크, 태스크보드, 문서관리 이동 방법을 소개합니다."\`
+- \`items\`: 이 영상의 실제 시연 내용과 분량에 맞춰 **핵심 교육 목차(Contents) 항목들을 AI가 자율적으로 도출(개수 고정 금지 — 짧은 시나리오는 2~3개, 일반/긴 시나리오는 3~6개)**하여 \`title\`(핵심 소제목 8~16자)과 \`description\`(\`"~방법을 소개합니다."\`, \`"~기능을 안내합니다."\` 형태의 간결한 1줄 개요)으로 작성하세요.
 
-[2. 매뉴얼 해설 대본 (\`cues\`) 작성 핵심 원칙]
-1. **어떤 메뉴나 기능을 클릭할 때 "그 메뉴/기능이 무엇인지(개념과 역할)"를 반드시 함께 설명하세요**:
-   - 예를 들어 사용자가 '태스크보드'를 클릭할 때 "태스크보드를 클릭합니다"라고만 하면, 시청자는 **"태스크보드가 뭔데 클릭하지?"**라고 의문을 갖게 됩니다.
-   - 따라서 메뉴·모듈·기능(예: 태스크보드, 스마트워크, 기록물철, 설치프로그램, AI Chat, 공지사항, 전자결재 등)을 진입하거나 실행할 때는 반드시 **그 기능이 어떤 역할을 하는지 개념 설명**을 자연스럽게 포함하세요:
-     * (나쁜 예): "태스크보드 메뉴를 클릭합니다."
-     * (좋은 예): "부서나 개인의 할 일과 진행 상태를 보드 형태로 한눈에 관리할 수 있는 태스크보드 메뉴로 이동합니다."
-     * (좋은 예): "부서 보존 문서와 업무 기록을 체계적으로 분류해 보관하는 기록물철 메뉴에 접속하여 문서 현황을 조회합니다."
-     * (좋은 예): "PC 전용 메신저와 부가 연동 도구를 내려받을 수 있는 상단 설치프로그램 메뉴에서 설치 파일을 다운로드합니다."
-2. **단순 UI 조작법(How: 입력창 클릭, 드롭다운 열기, 버튼 클릭) 나열을 피하고 업무적 목적(Why)을 해설하세요**:
-   - 화면 속 마우스 커서가 어디를 누르는지는 이미 보이므로, 각 설정과 입력이 어떤 업무적 의미와 효과를 갖는지를 설명하세요.
-3. **연속된 잔여 구간 병합(\`windowIndices\`) 허용**:
-   - 인접한 두 구간(예: \`index: 3\`과 \`index: 4\`)이 동일한 소목적을 수행하는 연속 과정이면 \`{"windowIndices": [3, 4], "text": "..."}\`처럼 병합할 수 있습니다. (단, 오프닝인 \`index: 1\`은 단독 유지하세요.)
-4. **시연용 예시 입력값 일반화 및 JSON 출력 형식 준수**:
-   - 구체적인 시연용 입력값이나 특정 개인/부서명은 범용 매뉴얼 어휘로 일반화하세요.
-   - 오프닝(\`index: 1\`)은 75~115자 내외(2문장), 일반 구간은 각 구간의 \`maxChars\`(병합 시 최대 74자) 이내로 작성하세요.
+[2. 매뉴얼 해설 대본 (\`cues\`) 작성 핵심 원칙 — 실제 편집 품질 기준 반영]
+1. **필수 절차 vs 선택 기능 어미 이원화 (매우 중요)**:
+   - 실제 업무 수행을 위해 반드시 거쳐야 하는 실행 단계 → **\`~합니다\`** (예: "저장 버튼을 눌러 변경 내용을 반영합니다.")
+   - 필터 선택, 정렬 기준 변경, 화면 너비 확장, 부가 조회/아이콘 클릭 등 **사용자가 필요에 따라 선택할 수 있는 기능** → 시연에서 누른 특정 옵션 하나만 단정적으로 말하지 말고 **가능성 안내형(\`~할 수 있습니다\`, \`~볼 수 있습니다\`)**으로 작성하세요.
+     * (나쁜 예): "역할 필터에서 담당을 선택해 직접 처리할 업무만 조회합니다."
+     * (좋은 예): "원하는 기준의 필터를 선택하여 목록을 조회할 수 있습니다."
+     * (나쁜 예): "최근 수정순 필터를 적용해 가장 최근 문서를 확인합니다."
+     * (좋은 예): "상단 정렬 필터를 사용해 원하는 기준대로 문서 목록을 빠르게 찾아볼 수 있습니다."
+2. **단순 닫기·복귀·공허한 수식어 금지 (Anti-Patterns)**:
+   - **"창/패널을 닫고 본문으로 돌아옵니다"**, **"확인을 마쳤으므로 창을 닫고 마칩니다"** 같은 기계적인 닫기·복귀 중계를 절대 작성하지 마세요. 닫기 동작이 그룹에 포함되어 있더라도 직전 핵심 작업의 목적이나 완료 의미만 간결히 설명하세요.
+   - **"본격적으로"**, **"체계적으로"** 등 불필요한 미사여구 남발을 피하고 담백하고 명확한 문장을 쓰세요.
+3. **실제 UI 라벨 그대로 사용**:
+   - \`domSummary\`나 \`description\`에 실제 화면의 한국어 탭·버튼명(예: \`진행내역\`, \`연동지식\`, \`검토한 정보\`)이 보이면 임의로 다른 말(예: \`타임라인\`)로 의역하지 말고 화면 텍스트 그대로 안내하세요.
+4. **기능 개념(What & Why) + 결과 검증(\`isObservation: true\`) 해설**:
+   - 메뉴·기능에 진입할 때는 그 기능이 어떤 역할을 하는지 짧게 개념을 짚어주세요.
+   - \`isObservation: true\`인 구간은 \`stepsInWindow\`가 비어 있더라도 직전 실행 동작과 \`contextNotes\`를 참고하여 **화면에 나타난 응답·결과를 어떻게 확인하고 검증하는지** 해설하세요.
+5. **자연스러운 전환(브릿지) & 깔끔한 마무리(\`isClosing: true\`)**:
+   - 작업 흐름이 큰 단위로 전환될 때는 \`"이번에는 ~ 기능을 살펴보겠습니다."\` 형태의 브릿지 문장을 자연스럽게 활용하세요.
+   - 마지막 구간(\`isClosing: true\`)은 절대 "창을 닫고 마칩니다"로 끝내지 말고, \`"이처럼 ~"\` 형태의 핵심 요약 또는 최종 확인 안내로 마무리하세요.
+6. **시연용 샘플 입력값 일반화 & 길이·병합 규칙**:
+   - 시연용 임시 입력값이나 특정 개인/부서명은 범용 매뉴얼 어휘로 일반화하되, 검증 시연처럼 문구 자체가 교육 포인트인 경우에만 핵심 의도를 살리세요.
+   - 인접한 두 구간이 동일 목적의 연속 동작이면 \`{"windowIndices": [3, 4], "text": "..."}\`처럼 병합할 수 있습니다. (단, 오프닝인 \`index: 1\`과 \`isObservation: true\` 구간은 단독 유지를 권장)
+   - 오프닝(\`index: 1\`)은 75~115자(2문장), 일반 구간은 각 구간의 \`maxChars\` 이내로 작성하세요.
    - 반드시 아래 JSON 객체 형식으로만 응답하세요:
      {
        "introToc": {
          "badge": "${siteBrand.manualBadge}",
-         "title": "그룹웨어 접속 및 기본 화면 안내",
-         "summary": "그룹웨어 접속 및 기본 화면을 안내합니다.",
+         "title": "...",
+         "summary": "...",
          "items": [
-           {"title": "웹·전용 앱 접속 및 로그인", "description": "계정 로그인 방법과 PC·모바일 전용 앱의 설치 경로를 소개합니다."},
-           {"title": "상단 기본 업무 메뉴 둘러보기", "description": "결재, 전자우편, 공지사항, 일정관리 등 주요 포털 메뉴 구성을 안내합니다."},
-           {"title": "전체메뉴 및 협업 모듈 이동", "description": "포탈 전체메뉴를 통한 스마트워크, 태스크보드, 문서관리 이동 방법을 소개합니다."},
-           {"title": "AI Chat 및 실시간 통합알림 활용", "description": "대화형 AI Chat 실행 방법과 우측 상단 실시간 통합알림 확인 기능을 안내합니다."}
+           {"title": "...", "description": "..."}
          ]
        },
        "cues": [
@@ -876,8 +1044,11 @@ ${JSON.stringify(
   windows.map((w) => ({
     index: w.index,
     isIntro: Boolean(w.isIntro),
+    isObservation: Boolean(w.isObservation),
+    isClosing: Boolean(w.isClosing),
     timeRangeSec: `${(w.startMs / 1000).toFixed(1)}s ~ ${(w.endMs / 1000).toFixed(1)}s`,
     maxChars: w.maxChars,
+    contextNotes: w.contextNotes && w.contextNotes.length > 0 ? w.contextNotes : undefined,
     stepsInWindow: w.stepsInWindow,
   })),
   null,
@@ -891,7 +1062,7 @@ ${JSON.stringify(
         temperature: 0.3,
         jsonMode: true,
         slug,
-        timeoutMs: 120_000,
+        timeoutMs: 300_000,
       });
 
       const rawText = aiRes.text;
@@ -933,8 +1104,10 @@ ${JSON.stringify(
               index: rebuiltWindows.length + 1,
               startMs: firstW.startMs,
               endMs: lastW.endMs,
-              maxChars: Math.min(74, firstW.maxChars + (validIndices.length > 1 ? 12 : 0)),
+              maxChars: Math.min(110, Math.max(firstW.maxChars, lastW.maxChars) + (validIndices.length > 1 ? 12 : 0)),
               isIntro: Boolean(firstW.isIntro),
+              isObservation: Boolean(firstW.isObservation),
+              isClosing: Boolean(lastW.isClosing),
               stepsInWindow: mergedSteps,
               fallbackLine: firstW.fallbackLine,
             };
@@ -975,6 +1148,9 @@ ${JSON.stringify(
 
   const fallbackToc = buildFallbackIntroToc(slug, finalWindows, generatedLines, siteBrand);
   const introToc = normalizeIntroToc(aiIntroTocRaw, fallbackToc, showIntroToc, siteBrand);
+  if (options?.showIntroToc !== undefined) {
+    introToc.enabled = Boolean(showIntroToc);
+  }
   introToc.siteBrand = siteBrand;
 
   const cues: NarrationCue[] = finalWindows.map((w, i) => ({
@@ -1001,6 +1177,7 @@ ${JSON.stringify(
     siteBrand,
     introBakedIntoVideo: false,
     bakedIntroDurationMs: 0,
+    briefHint: options?.briefHint?.trim() || existing?.briefHint || undefined,
     updatedAt: new Date().toISOString(),
     cues,
   };
@@ -1013,6 +1190,61 @@ ${JSON.stringify(
     await bakeOpeningSlideIntoRecording(slug, { force: true });
   }
 
+  return getNarration(slug) || narrationFile;
+}
+
+/**
+ * 대본/음성 생성 없이(--skip-narration + 슬라이드 ON) 플랜/모멘트와 사이트 브랜드만으로
+ * 무음 오프닝 Contents 슬라이드를 녹화본 앞단에 합성합니다.
+ */
+export async function bakeStandaloneOpeningSlide(slug: string): Promise<NarrationFile> {
+  const scenarioDir = path.join(DATA_DIR, slug);
+  const momentsPath = path.join(scenarioDir, "moments.json");
+  const bodyMomentsPath = path.join(scenarioDir, "moments.body.json");
+  const browsePlanPath = path.join(scenarioDir, "browse-plan.json");
+
+  if (!fs.existsSync(momentsPath) && !fs.existsSync(bodyMomentsPath)) {
+    throw new Error(`'${slug}' 시나리오의 moments.json 파일이 없습니다.`);
+  }
+
+  const sourceMomentsPath = fs.existsSync(bodyMomentsPath) ? bodyMomentsPath : momentsPath;
+  const momentsFile: MomentsFile = JSON.parse(fs.readFileSync(sourceMomentsPath, "utf-8"));
+  const browsePlan: BrowsePlan | null = fs.existsSync(browsePlanPath)
+    ? JSON.parse(fs.readFileSync(browsePlanPath, "utf-8"))
+    : null;
+
+  const existing = getNarration(slug);
+  const siteBrand = await ensureSiteBrandForScenario(slug);
+  const style: NarrationStyle = existing?.style || "manual";
+  const windows = buildNarrationWindows(momentsFile, browsePlan, slug, style);
+  const fallbackLines = windows.map((w) => w.fallbackLine);
+  const fallbackToc = buildFallbackIntroToc(slug, windows, fallbackLines, siteBrand);
+  const introToc: IntroTocConfig = {
+    ...fallbackToc,
+    enabled: true,
+    siteBrand,
+  };
+
+  const narrationFile: NarrationFile = {
+    slug,
+    voice: existing?.voice || "ko-KR-SunHiNeural",
+    rate: existing?.rate || "+5%",
+    pitch: existing?.pitch || STYLE_DEFAULT_PITCH[style] || "+0Hz",
+    style,
+    enabled: false,
+    showSubtitles: false,
+    showIntroToc: true,
+    introToc,
+    siteBrand,
+    introBakedIntoVideo: false,
+    bakedIntroDurationMs: 0,
+    updatedAt: new Date().toISOString(),
+    cues: [],
+  };
+  (narrationFile as any)._cuesAreUnshiftedBody = true;
+
+  saveNarrationFile(slug, narrationFile);
+  await bakeOpeningSlideIntoRecording(slug, { force: true, isNewRecording: true });
   return getNarration(slug) || narrationFile;
 }
 
@@ -1092,10 +1324,12 @@ export function computeTimeRegionsAndSyncCues(
     cue.videoEndMs = vEndMs;
 
     const rawGapMs = Math.max(100, vEndMs - vStartMs);
-    const isSilentCue = !String(cue.text || "").trim();
+    const trimmedText = String(cue.text || "").trim();
+    const isSilentCue = !trimmedText;
     const audioDurMs = isSilentCue ? 0 : Math.round(Number(cue.audioDurationMs) || 0);
     const speechPadMs = i === nCues - 1 ? 260 : 180;
-    const minSpeechWindowMs = isSilentCue ? 100 : (audioDurMs > 0 ? audioDurMs + speechPadMs : 400);
+    const estSpeechMs = audioDurMs > 0 ? audioDurMs : Math.max(1800, trimmedText.length * 145);
+    const minSpeechWindowMs = isSilentCue ? 100 : estSpeechMs + speechPadMs;
 
     // 오프닝 슬라이드가 이미 영상 앞단에 합성된 경우(bakedIntroDurationMs > 0) 첫 번째 오프닝 구간(i === 0 또는 앞단 통합 슬라이드)은
     // 슬라이드 영상 길이가 이미 음성 길이에 맞춰 생성되었으므로 절대로 추가 홀드(⏸ 구간 늘리기)를 발생시키지 않습니다.
@@ -1308,6 +1542,9 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
   }
   if (narration.bakedIntroDurationMs === undefined && existingDisk?.bakedIntroDurationMs !== undefined) {
     narration.bakedIntroDurationMs = existingDisk.bakedIntroDurationMs;
+  }
+  if (narration.briefHint === undefined && existingDisk?.briefHint) {
+    narration.briefHint = existingDisk.briefHint;
   }
   if ((narration as any)._bakedSlideSig === undefined && (existingDisk as any)?._bakedSlideSig) {
     (narration as any)._bakedSlideSig = (existingDisk as any)._bakedSlideSig;
