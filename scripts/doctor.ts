@@ -188,26 +188,46 @@ async function runDoctor() {
   }
 
   const appJsPath = path.join(ROOT_DIR, "dashboard", "app.js");
-  const nodeCheckRes = spawnSync(process.execPath, ["-c", appJsPath], {
-    cwd: ROOT_DIR,
-    encoding: "utf-8",
-    timeout: 10000,
-  });
-  if (nodeCheckRes.status === 0) {
-    addResult("3. 코드/UI 정합성", "프론트엔드 문법 검사", "PASS", "node -c dashboard/app.js 에러 0건");
+  const modulesDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const jsFilesToCheck = [
+    appJsPath,
+    ...(fs.existsSync(modulesDir)
+      ? fs
+          .readdirSync(modulesDir)
+          .filter((f) => f.endsWith(".js"))
+          .map((f) => path.join(modulesDir, f))
+      : []),
+  ];
+  const nodeCheckErrors: string[] = [];
+  for (const jsPath of jsFilesToCheck) {
+    const res = spawnSync(process.execPath, ["-c", jsPath], {
+      cwd: ROOT_DIR,
+      encoding: "utf-8",
+      timeout: 10000,
+    });
+    if (res.status !== 0) {
+      nodeCheckErrors.push(`${path.basename(jsPath)}: ${(res.stderr || "문법 오류").trim()}`);
+    }
+  }
+  if (nodeCheckErrors.length === 0) {
+    addResult(
+      "3. 코드/UI 정합성",
+      "프론트엔드 문법 검사",
+      "PASS",
+      `node -c dashboard/app.js + modules (${jsFilesToCheck.length}개 파일) 에러 0건`
+    );
   } else {
     addResult(
       "3. 코드/UI 정합성",
       "프론트엔드 문법 검사",
       "FAIL",
-      (nodeCheckRes.stderr || "문법 오류").trim()
+      nodeCheckErrors.join(" | ")
     );
   }
 
   // index.html <-> style.css <-> app.js 핵심 ID 정합성 확인
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "index.html"), "utf-8");
   const styleCss = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "style.css"), "utf-8");
-  const modulesDir = path.join(ROOT_DIR, "dashboard", "modules");
   const moduleSources = fs.existsSync(modulesDir)
     ? fs
         .readdirSync(modulesDir)

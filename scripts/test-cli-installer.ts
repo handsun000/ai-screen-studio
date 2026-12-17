@@ -71,7 +71,15 @@ async function runTests() {
   // Step 5: Cross-file DOM ID & Endpoint alignment
   console.log("\n[5/5] Checking cross-file DOM ID & API endpoint alignment...");
   const serverCode = fs.readFileSync(path.join(ROOT_DIR, "scripts", "dashboard-server.ts"), "utf-8");
-  const appJsCode = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8");
+  const modsDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const modSources = fs.existsSync(modsDir)
+    ? fs
+        .readdirSync(modsDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modsDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const appJsCode = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8") + "\n" + modSources;
 
   assert(serverCode.includes('app.get("/api/cli-tools/recipes"'), "server has GET /api/cli-tools/recipes");
   assert(serverCode.includes('app.post("/api/cli-tools/install"'), "server has POST /api/cli-tools/install");

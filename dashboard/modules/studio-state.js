@@ -1,0 +1,129 @@
+// Shared Studio State Container & Common UI Helpers
+
+export const SCENARIO_LABEL_PRESETS = [
+  "1차시",
+  "2차시",
+  "3차시",
+  "4차시",
+  "핵심",
+  "검수완료",
+  "수정필요",
+  "보관",
+];
+
+export const STYLE_RECOMMENDED_PITCH = {
+  manual: "+0Hz",
+  friendly: "+4Hz",
+  presentation: "-3Hz",
+  compact: "+2Hz",
+};
+
+/**
+ * Shared mutable state across dashboard ES modules.
+ * During incremental extraction from app.js, app.js binds live getter/setter
+ * accessors via bindStudioStateAccessors() so any module can safely read/write
+ * shared fields without window.* globals or circular imports.
+ */
+export const studioState = {
+  currentPlan: null,
+  currentSlug: "",
+  currentExplanation: "",
+  selectedScenario: null,
+  scenarioDetailsCache: {},
+  allScenariosList: [],
+  currentVideoMode: "raw",
+  studioLoadedSlug: null,
+  recentLocalMutationAt: {},
+  latestAiStatusData: { aiMode: "api", aiCliProvider: "agy", aiCliModel: "default" },
+  latestAuthStatusData: { hasAuthSession: false, authSessionPath: "", authSessionUpdatedAt: null },
+  activeRenderTask: null,
+  renderQueueList: [],
+  activeMergeProgressState: null,
+  videoMergeQueue: [],
+  timelineZoomLevel: 1,
+  lastTimelineTotalMs: 0,
+  unappliedNarrationState: { slug: "", dirty: false, needsSlideBake: false, reason: "" },
+  compactWaitsEnabled: true,
+  cutPreviewStopRawSec: null,
+  timelineDragCutState: null,
+  isCutEditorOpen: false,
+  activePreviewAudio: null,
+  realtimeHoldState: {
+    active: false,
+    isProgrammaticPause: false,
+    isProgrammaticResume: false,
+    isProgrammaticSeek: false,
+    regionIdx: -1,
+    completedRegions: new Set(),
+    playedCueIds: new Set(),
+    compStartMs: 0,
+    holdDurationMs: 0,
+    videoEndFrame: 0,
+    startWallMs: 0,
+    lastHoldWallMs: 0,
+    elapsedHoldMs: 0,
+    rafId: null,
+    lastPlayedCueId: null,
+  },
+};
+
+/**
+ * Binds live property descriptors onto studioState so legacy top-level `let`
+ * bindings in app.js stay 1:1 synchronized until each module owns its slice.
+ */
+export function bindStudioStateAccessors(descriptors) {
+  if (!descriptors || typeof descriptors !== "object") return;
+  Object.defineProperties(studioState, descriptors);
+}
+
+export function uiIcon(name, size = "sm") {
+  const cls = size === "xs" ? "ui-icon-xs" : size === "md" ? "ui-icon" : "ui-icon-sm";
+  return `<svg class="${cls}"><use href="#ico-${name}"></use></svg>`;
+}
+
+export function markLocalScenarioMutation(slug) {
+  if (slug) studioState.recentLocalMutationAt[slug] = Date.now();
+}
+
+export function getScenarioLabelTheme(label) {
+  const s = String(label || "").trim();
+  const presets = {
+    "1차시": { accent: "#3b82f6", soft: "rgba(59,130,246,0.14)", color: "#2563eb", border: "rgba(59,130,246,0.34)" },
+    "2차시": { accent: "#8b5cf6", soft: "rgba(139,92,246,0.14)", color: "#7c3aed", border: "rgba(139,92,246,0.34)" },
+    "3차시": { accent: "#0ea5e9", soft: "rgba(14,165,233,0.14)", color: "#0284c7", border: "rgba(14,165,233,0.34)" },
+    "4차시": { accent: "#f59e0b", soft: "rgba(245,158,11,0.15)", color: "#d97706", border: "rgba(245,158,11,0.36)" },
+    검수완료: { accent: "#10b981", soft: "rgba(16,185,129,0.14)", color: "#059669", border: "rgba(16,185,129,0.35)" },
+    완료: { accent: "#10b981", soft: "rgba(16,185,129,0.14)", color: "#059669", border: "rgba(16,185,129,0.35)" },
+    수정필요: { accent: "#ef4444", soft: "rgba(239,68,68,0.14)", color: "#dc2626", border: "rgba(239,68,68,0.34)" },
+    오류: { accent: "#ef4444", soft: "rgba(239,68,68,0.14)", color: "#dc2626", border: "rgba(239,68,68,0.34)" },
+    핵심: { accent: "#2563eb", soft: "rgba(37,99,235,0.14)", color: "#2563eb", border: "rgba(37,99,235,0.34)" },
+    배포용: { accent: "#2563eb", soft: "rgba(37,99,235,0.14)", color: "#2563eb", border: "rgba(37,99,235,0.34)" },
+    보관: { accent: "#64748b", soft: "rgba(100,116,139,0.14)", color: "#64748b", border: "rgba(100,116,139,0.3)" },
+  };
+  if (presets[s]) return presets[s];
+  const palette = [
+    { accent: "#6366f1", soft: "rgba(99,102,241,0.14)", color: "#4f46e5", border: "rgba(99,102,241,0.32)" },
+    { accent: "#06b6d4", soft: "rgba(6,182,212,0.14)", color: "#0891b2", border: "rgba(6,182,212,0.32)" },
+    { accent: "#a855f7", soft: "rgba(168,85,247,0.14)", color: "#7e22ce", border: "rgba(168,85,247,0.32)" },
+    { accent: "#ec4899", soft: "rgba(236,72,153,0.14)", color: "#db2777", border: "rgba(236,72,153,0.32)" },
+    { accent: "#14b8a6", soft: "rgba(20,184,166,0.14)", color: "#0f766e", border: "rgba(20,184,166,0.32)" },
+    { accent: "#f97316", soft: "rgba(249,115,22,0.14)", color: "#ea580c", border: "rgba(249,115,22,0.32)" },
+  ];
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return palette[hash % palette.length];
+}
+
+export function getScenarioLabelStyle(label) {
+  const t = getScenarioLabelTheme(label);
+  return `background:${t.soft};color:${t.color};border-color:${t.border};`;
+}
+
+export function formatTimecode(sec) {
+  if (!sec || isNaN(sec) || sec < 0) return "00:00.0";
+  const mins = Math.floor(sec / 60);
+  const rem = (sec % 60).toFixed(1);
+  return `${String(mins).padStart(2, "0")}:${rem.padStart(4, "0")}`;
+}

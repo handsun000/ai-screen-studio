@@ -24,6 +24,7 @@
     "test:scroll": "tsx scripts/test-scroll-capture.ts",
     "test:merge": "tsx scripts/test-merge-modes.ts",
     "test:core": "tsx scripts/test-core-safety.ts",
+    "test:timeline": "tsx scripts/test-timeline-parity.ts",
     "test:heal": "tsx scripts/test-self-healer.ts",
     "test:safety": "tsx scripts/test-safety-guard.ts",
     "test:narration": "tsx scripts/test-narration-quality.ts",

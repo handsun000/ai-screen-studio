@@ -88,7 +88,15 @@ async function run() {
     console.log("\n[4/4] Checking cross-file DOM IDs and server 423 guards...");
     const serverSrc = fs.readFileSync(path.resolve("scripts/dashboard-server.ts"), "utf-8");
     const indexHtml = fs.readFileSync(path.resolve("dashboard/index.html"), "utf-8");
-    const appJs = fs.readFileSync(path.resolve("dashboard/app.js"), "utf-8");
+    const modsDir = path.resolve("dashboard/modules");
+    const modSources = fs.existsSync(modsDir)
+      ? fs
+          .readdirSync(modsDir)
+          .filter((f) => f.endsWith(".js"))
+          .map((f) => fs.readFileSync(path.join(modsDir, f), "utf-8"))
+          .join("\n")
+      : "";
+    const appJs = fs.readFileSync(path.resolve("dashboard/app.js"), "utf-8") + "\n" + modSources;
     const recordSrc = fs.readFileSync(path.resolve("scripts/record.ts"), "utf-8");
 
     assert(serverSrc.includes("res.status(423)") && serverSrc.includes("/api/scenarios/:slug/snapshots/restore"), "dashboard-server enforces 423 Locked and exposes snapshot APIs");

@@ -1,5 +1,11 @@
 // Video Partial Blur & Masking Regions UI Controller
 import { escapeHtmlAttr, showFluentDialog } from "./dialogs.js";
+import {
+  getTimelineMode,
+  rawMsToPlayerSec,
+  getFloatingWindowDims,
+  getCameraStateAtCompTime,
+} from "./timeline-adapter.js";
 
 export function createBlurEditorController(deps) {
   let currentBlurRegions = [];
@@ -108,154 +114,8 @@ export function createBlurEditorController(deps) {
     }
   }
 
-  // Exact 1:1 port of Remotion FloatingWindow.tsx & CameraTransform.tsx math for rendered-mode sync
-  function getFloatingWindowDimsJS(vw, vh) {
-    const W = 1632;
-    const H = 918;
-    const effVw = vw > 0 ? vw : 1920;
-    const effVh = vh > 0 ? vh : 1080;
-    const aspect = effVw / effVh;
-    const boxAspect = W / H;
-    if (Math.abs(aspect - boxAspect) < 0.005) {
-      return { windowWidth: W, windowHeight: H };
-    }
-    if (aspect >= boxAspect) {
-      return { windowWidth: W, windowHeight: Math.round(W / aspect) };
-    }
-    return { windowWidth: Math.round(H * aspect), windowHeight: H };
-  }
-
-  function videoFrameToCompFrameJS(videoFrame, editPlan) {
-    const regions = editPlan?.timeRegions;
-    if (!Array.isArray(regions) || regions.length === 0) return videoFrame;
-    if (videoFrame <= regions[0].videoStartFrame) return regions[0].compStartFrame;
-    for (const r of regions) {
-      if (r.videoEndFrame <= r.videoStartFrame) continue;
-      if (videoFrame >= r.videoStartFrame && videoFrame <= r.videoEndFrame) {
-        const rawSpan = Math.max(1e-6, r.videoEndFrame - r.videoStartFrame);
-        const progress = Math.max(0, Math.min(1, (videoFrame - r.videoStartFrame) / rawSpan));
-        return Math.round(r.compStartFrame + progress * (r.compEndFrame - r.compStartFrame));
-      }
-    }
-    const last = regions[regions.length - 1];
-    return Math.round(last.compEndFrame + Math.max(0, videoFrame - last.videoEndFrame));
-  }
-
-  function rawMsToPlayerSec(rawMs, details) {
-    const safeRawMs = Math.max(0, Number(rawMs || 0));
-    const nar = details?.narration || details?.editPlan?.narration;
-    const isMergedScenario =
-      (Array.isArray(nar?.mergedFromSlugs) && nar.mergedFromSlugs.length > 0) ||
-      (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
-    if (getVideoMode() === "rendered" && !isMergedScenario && details?.editPlan) {
-      const fps = Number(details.editPlan.fps || 60);
-      const compFrame = videoFrameToCompFrameJS((safeRawMs / 1000) * fps, details.editPlan);
-      return compFrame / fps;
-    }
-    return safeRawMs / 1000;
-  }
-
-  function getCameraStateAtCompTimeJS(compTimeMs, editPlan, canvasW, canvasH, vw, vh) {
-    const defaultState = { scale: 1, translateX: 0, translateY: 0 };
-    if (!editPlan || !Array.isArray(editPlan.segments)) return defaultState;
-    const fps = Number(editPlan.fps || 60);
-    const frame = (compTimeMs / 1000) * fps;
-    const fpsScale = fps / 30;
-    const zoomSegments = editPlan.segments
-      .filter((s) => s.zoomTarget && s.zoom > 1)
-      .map((s) => {
-        const compStart = videoFrameToCompFrameJS(s.startFrame, editPlan);
-        const compEnd = Math.max(compStart + 1, videoFrameToCompFrameJS(s.endFrame, editPlan));
-        return { ...s, startFrame: compStart, endFrame: compEnd };
-      });
-    if (zoomSegments.length === 0) return defaultState;
-
-    const { windowWidth, windowHeight } = getFloatingWindowDimsJS(vw, vh);
-    const windowLeft = (canvasW - windowWidth) / 2;
-    const windowTop = (canvasH - windowHeight) / 2;
-    const scaleX = windowWidth / Math.max(1, vw);
-    const scaleY = windowHeight / Math.max(1, vh);
-
-    const applyDeadzone = (delta, dz) => (Math.abs(delta) <= dz ? 0 : delta > 0 ? delta - dz : delta + dz);
-    const computeTranslate = (point, zoom) => {
-      if (!point) return { translateX: 0, translateY: 0 };
-      const targetScreenX = windowLeft + point.x * scaleX;
-      const targetScreenY = windowTop + point.y * scaleY;
-      const rawDx = applyDeadzone(canvasW / 2 - targetScreenX, 500);
-      const rawDy = applyDeadzone(canvasH / 2 - targetScreenY, 220);
-      const maxTx = Math.min(42, Math.max(0, (windowWidth * zoom - canvasW) / 2));
-      const maxTy = Math.min(28, Math.max(0, (windowHeight * zoom - canvasH) / 2));
-      return {
-        translateX: Math.max(-maxTx, Math.min(maxTx, rawDx * zoom * 0.35)),
-        translateY: Math.max(-maxTy, Math.min(maxTy, rawDy * zoom * 0.35)),
-      };
-    };
-    const shouldGlideBetween = (prev, next) =>
-      Boolean(prev?.zoomTarget && next?.zoomTarget && prev.zoom > 1 && next.zoom > 1 && Math.max(0, next.startFrame - prev.endFrame) / fps <= 10.0);
-    const getPanWindow = (prev, next) => {
-      const preArrivalFrames = Math.max(1, Math.round(0.06 * fps));
-      const panEnd = Math.max(prev.startFrame + 2, next.startFrame - preArrivalFrames);
-      const maxAvail = Math.max(4, panEnd - (prev.startFrame + Math.round(0.25 * fps)));
-      const panDuration = Math.min(Math.round(0.62 * fps), maxAvail);
-      return { panStart: Math.max(prev.startFrame, panEnd - panDuration), panEnd };
-    };
-    const clamp01 = (v) => Math.max(0, Math.min(1, v));
-    const easeOutCubic = (t) => 1 - Math.pow(1 - clamp01(t), 3);
-    const easeInCubic = (t) => Math.pow(clamp01(t), 3);
-    const easeInOutCubic = (t) => {
-      const c = clamp01(t);
-      return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
-    };
-
-    for (let i = 0; i < zoomSegments.length; i++) {
-      const seg = zoomSegments[i];
-      const prevSeg = i > 0 ? zoomSegments[i - 1] : null;
-      const nextSeg = i < zoomSegments.length - 1 ? zoomSegments[i + 1] : null;
-      const glideFromPrev = Boolean(prevSeg && shouldGlideBetween(prevSeg, seg));
-      const glideToNext = Boolean(nextSeg && shouldGlideBetween(seg, nextSeg));
-      const easeIn = Math.round((seg.easeInFrames ?? 18) * fpsScale);
-      const easeOut = Math.round((seg.easeOutFrames ?? 20) * fpsScale);
-      const { translateX: maxTx, translateY: maxTy } = computeTranslate(seg.zoomTarget, seg.zoom);
-      const holdStart = glideFromPrev ? getPanWindow(prevSeg, seg).panEnd : seg.startFrame;
-      const nextPan = glideToNext ? getPanWindow(seg, nextSeg) : null;
-      const holdEnd = nextPan ? nextPan.panStart : seg.endFrame;
-
-      if (!glideFromPrev) {
-        const zoomStart = seg.startFrame - easeIn;
-        if (frame >= zoomStart && frame < seg.startFrame) {
-          const t = easeOutCubic((frame - zoomStart) / Math.max(1, seg.startFrame - zoomStart));
-          return { scale: 1 + (seg.zoom - 1) * t, translateX: maxTx * t, translateY: maxTy * t };
-        }
-      }
-      if (frame >= holdStart && frame <= holdEnd) {
-        return { scale: seg.zoom, translateX: maxTx, translateY: maxTy };
-      }
-      if (glideToNext && nextPan && frame > nextPan.panStart && frame <= nextPan.panEnd) {
-        const toTarget = computeTranslate(nextSeg.zoomTarget, nextSeg.zoom);
-        const t = easeInOutCubic((frame - nextPan.panStart) / Math.max(1, nextPan.panEnd - nextPan.panStart));
-        return {
-          scale: seg.zoom + (nextSeg.zoom - seg.zoom) * t,
-          translateX: maxTx + (toTarget.translateX - maxTx) * t,
-          translateY: maxTy + (toTarget.translateY - maxTy) * t,
-        };
-      }
-      if (!glideToNext) {
-        const zoomEnd = seg.endFrame + easeOut;
-        if (frame > seg.endFrame && frame <= zoomEnd) {
-          const t = 1 - easeInCubic((frame - seg.endFrame) / Math.max(1, zoomEnd - seg.endFrame));
-          return { scale: 1 + (seg.zoom - 1) * t, translateX: maxTx * t, translateY: maxTy * t };
-        }
-      }
-    }
-    return defaultState;
-  }
-
   function getActiveRenderedMapping(box, details, compTimeMsOverride = null) {
-    const narration = details?.narration || details?.editPlan?.narration;
-    const isMergedScenario =
-      (Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0) ||
-      (Array.isArray(details?.browsePlan?.mergedFromSlugs) && details.browsePlan.mergedFromSlugs.length > 0);
-    const isRendered = getVideoMode() === "rendered" && !isMergedScenario;
+    const isRendered = getTimelineMode(details, getVideoMode()) === "rendered-single";
     const nativeVw = details?.moments?.metadata?.viewportWidth || box.vw;
     const nativeVh = details?.moments?.metadata?.viewportHeight || box.vh;
     if (!isRendered) {
@@ -282,8 +142,8 @@ export function createBlurEditorController(deps) {
       ? Number(editPlan.narration.bakedIntroDurationMs || 0)
       : 0;
     const hiddenByIntro = bakedIntroMs > 0 && compTimeMs < bakedIntroMs - 40;
-    const { windowWidth, windowHeight } = getFloatingWindowDimsJS(nativeVw, nativeVh);
-    const cam = getCameraStateAtCompTimeJS(compTimeMs, editPlan, canvasW, canvasH, nativeVw, nativeVh);
+    const { windowWidth, windowHeight } = getFloatingWindowDims(nativeVw, nativeVh);
+    const cam = getCameraStateAtCompTime(compTimeMs, editPlan, canvasW, canvasH, nativeVw, nativeVh);
     return {
       isRendered: true,
       nativeVw,
@@ -526,7 +386,7 @@ export function createBlurEditorController(deps) {
       const hasEnd = region.endMs != null && region.endMs > 0;
       const isInsideRange = curRawMs >= region.startMs && (!hasEnd || curRawMs <= region.endMs);
       if (!isInsideRange) {
-        videoPlayer.currentTime = rawMsToPlayerSec(region.startMs, getScenarioDetails(getSelectedScenario()));
+        videoPlayer.currentTime = rawMsToPlayerSec(region.startMs, getScenarioDetails(getSelectedScenario()), getVideoMode());
       }
     }
     updateLiveVideoBlurOverlay();
@@ -754,7 +614,7 @@ export function createBlurEditorController(deps) {
 
       card.addEventListener("mouseenter", () => {
         if (videoPlayer && item && Number.isFinite(item.startMs)) {
-          videoPlayer.currentTime = rawMsToPlayerSec(item.startMs, getScenarioDetails(getSelectedScenario()));
+          videoPlayer.currentTime = rawMsToPlayerSec(item.startMs, getScenarioDetails(getSelectedScenario()), getVideoMode());
         }
       });
     });

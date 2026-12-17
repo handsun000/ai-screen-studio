@@ -223,7 +223,15 @@ async function runTests() {
   // -------------------------------------------------------------------------
   console.log("\n[4/4] Checking cross-file alignment (server <-> app.js <-> aiClient <-> .gitignore)...");
   const serverCode = fs.readFileSync(path.join(ROOT_DIR, "scripts", "dashboard-server.ts"), "utf-8");
-  const appJsCode = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8");
+  const modsDir = path.join(ROOT_DIR, "dashboard", "modules");
+  const modSources = fs.existsSync(modsDir)
+    ? fs
+        .readdirSync(modsDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modsDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const appJsCode = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8") + "\n" + modSources;
   const aiClientCode = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "aiClient.ts"), "utf-8");
   const gitignoreCode = fs.readFileSync(path.join(ROOT_DIR, ".gitignore"), "utf-8");
 

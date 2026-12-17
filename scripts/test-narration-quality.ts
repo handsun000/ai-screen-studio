@@ -112,7 +112,15 @@ function run() {
 
   console.log("\n=== 5. UI In-Place Sync & Server SSOT Protection Verification ===");
   const rootDir = path.resolve(__dirname, "..");
-  const appJs = fs.readFileSync(path.join(rootDir, "dashboard", "app.js"), "utf-8");
+  const modsDir = path.join(rootDir, "dashboard", "modules");
+  const modSources = fs.existsSync(modsDir)
+    ? fs
+        .readdirSync(modsDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => fs.readFileSync(path.join(modsDir, f), "utf-8"))
+        .join("\n")
+    : "";
+  const appJs = fs.readFileSync(path.join(rootDir, "dashboard", "app.js"), "utf-8") + "\n" + modSources;
   assert.ok(appJs.includes("rEl.dataset.syncedVideoStartMs = String(nextRawStartMs)"), "app.js in-place update must sync syncedVideoStartMs");
   assert.ok(appJs.includes("startInput.value = nextAnchorSec"), "app.js in-place update must sync .cue-start-input value");
   assert.ok(appJs.includes("startInputUnchanged"), "app.js collectNarrationFromUI must preserve ms precision when start input is untouched");
