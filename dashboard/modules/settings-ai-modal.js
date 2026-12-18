@@ -201,8 +201,8 @@ export function createSettingsAiController(deps) {
       autoConfigured && autoHosts.length > 0
         ? `설정됨 (${autoHosts.join(", ")})`
         : autoConfigured
-        ? "설정됨"
-        : "미설정";
+          ? "설정됨"
+          : "미설정";
 
     const overlay = document.createElement("div");
     overlay.className = "fluent-dialog-overlay";
@@ -584,11 +584,10 @@ export function createSettingsAiController(deps) {
         const cliSource = modelCatalog?.cli?.[providerId]?.source;
         const missingOpt =
           selectedModel && !hasSelected
-            ? `<option value="${escapeHtmlAttr(selectedModel)}" selected>${
-                cliSource === "live"
-                  ? `⚠️ ${escapeHtmlAttr(selectedModel)} (최신 목록 미확인)`
-                  : escapeHtmlAttr(selectedModel)
-              }</option>`
+            ? `<option value="${escapeHtmlAttr(selectedModel)}" selected>${cliSource === "live"
+              ? `⚠️ ${escapeHtmlAttr(selectedModel)} (최신 목록 미확인)`
+              : escapeHtmlAttr(selectedModel)
+            }</option>`
             : "";
         return (
           missingOpt +
@@ -1378,14 +1377,14 @@ export function createSettingsAiController(deps) {
 
     if (btnCloseLoginModal) {
       btnCloseLoginModal.addEventListener("click", () => {
-        fetch("/api/auth/complete", { method: "POST" }).catch(() => {});
+        fetch("/api/auth/complete", { method: "POST" }).catch(() => { });
         closeLoginModal();
       });
     }
 
     if (btnCancelLoginModal) {
       btnCancelLoginModal.addEventListener("click", () => {
-        fetch("/api/auth/complete", { method: "POST" }).catch(() => {});
+        fetch("/api/auth/complete", { method: "POST" }).catch(() => { });
         closeLoginModal();
       });
     }
@@ -1430,7 +1429,6 @@ export function createSettingsAiController(deps) {
       });
     });
   }
-  }
 
   return {
     fetchConfig,
@@ -1446,4 +1444,4 @@ export function createSettingsAiController(deps) {
     openAiUsageModal,
     bindEvents,
   };
-}
+};

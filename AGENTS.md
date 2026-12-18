@@ -28,13 +28,13 @@ graph LR
 
 | 구분 | 파일 경로 | 역할 |
 | :--- | :--- | :--- |
-| **대시보드 서버/UI** | `scripts/dashboard-server.ts`, `dashboard/index.html`, `dashboard/style.css`, `dashboard/app.js`, `dashboard/modules/*` | 시나리오 관리/삭제, API/CLI 전환, 스포이드 감지, 대본/타임라인/컷/블러 편집, 백그라운드 렌더링 제어 |
+| **대시보드 서버/UI** | `scripts/dashboard-server.ts`, `dashboard/index.html`, `dashboard/style.css`, `dashboard/app.js`, `dashboard/modules/*` | 오케스트레이터(`app.js`) + 15개 ES 모듈(`studio-state`, `timeline-adapter`, `blur-editor`, `settings-ai-modal`, `scenario-list`, `merge-queue`, `video-cut-editor`, `timeline-player`, `brand-toc-editor`, `narration-studio`, `plan-editor`, `render-terminal` 등) 기반 UI 제어 |
 | **통합 AI 실행 엔진** | `src/services/aiClient.ts`, `src/services/configManager.ts`, `src/services/aiUsageTracker.ts` | **API 모드**(`Gemini`/`OpenAI`/`Anthropic`/`Custom`) 및 **CLI 모드**(`agy` / `naoncode` / `claude` / `gemini` / `codex` / `ollama` / `copilot`) 통합 실행 및 사용량 추적 |
 | **동작 감지(스포이드)** | `src/services/actionRecorderService.ts` | 실시간 브라우저에서 `click`, `rightclick`, `hover`, `dragAndDrop`, `type`, `selectOption`, `upload`, `scroll`, `windowBounds`/`viewport`, `targetHtml` 포착 |
 | **플랜 정제 & 탐색** | `src/services/planSanitizer.ts`, `src/services/geminiPlanner.ts`, `src/services/groupwareCatalog.ts` | 셀렉터 정규화, `targetHtml` 기반 고유 속성/텍스트 보강, 중복/오탐 이벤트 정리(자연어 플래너 백엔드 API 포함) |
 | **브라우저 녹화 & 치유** | `scripts/record.ts`, `src/services/recorder/*`, `src/services/elementSelfHealer.ts`, `src/services/authManager.ts` | Playwright 시나리오 재생, 창 크기/위치 1:1 동기화, 멀티창(`pageStack`)/모달/트리/드래그/업로드/스크롤 제어, 민감요소 추적 및 실시간 DOM 자가 치유, 로딩 대기/자동 컷, `.env` 자동 재로그인 |
 | **AI 대본 & 슬라이드** | `src/services/narrationService.ts`, `scripts/synthesize-tts.py`, `src/services/siteBrandService.ts`, `src/services/slideVideoComposer.ts` | Why/개념 중심 매뉴얼 대본·Edge-TTS 합성, 사이트 헤더 테마 컬러·투명 로고 추출(`data/_site_brands/<host>/`), 오프닝·통합 표지/목차 슬라이드 합성 |
-| **편집/병합 & 렌더링** | `scripts/build-edit-plan.py`, `src/components/FrameMapper.ts`, `src/components/BlurOverlay.tsx`, `src/services/videoEditorService.ts`, `src/services/renderRunner.ts` | 줌/팬 키프레임, 타임워프 커서/줌/블러 동기화, 구간 잘라내기/전체 통합 목차(`Master Contents`) 병합, 격리 MP4 렌더링(30/60fps) |
+| **편집/병합 & 렌더링** | `scripts/build-edit-plan.py`, `src/components/FrameMapper.ts`, `dashboard/modules/timeline-adapter.js`, `src/components/BlurOverlay.tsx`, `src/services/videoEditorService.ts`, `src/services/renderRunner.ts` | 줌/팬 키프레임, 시간축 단일화(`FrameMapper`/`timeline-adapter`), 커서/줌/블러 동기화, 구간 컷·끼워넣기·선택복구, 통합 목차 병합, 격리 MP4 렌더링(30/60fps) |
 
 ---
 
@@ -85,8 +85,9 @@ graph LR
    - `siteBrandService.ts`는 상단 헤더 픽셀 히스토그램에서 실제 사이트 테마 컬러와 좌측 상단 로고(배경 투명화 `logo.png`)를 추출해 `data/_site_brands/<host>/`에 마스터로 캐싱합니다.
    - 개별 시나리오 오프닝 슬라이드는 **전체 화면 `Contents` 세부내용 목차 전용 슬라이드**로 구성하며(버전 정보·구어체 대본 제거), 병합(`mergeRenderedVideos`) 시 **`[표지] → [대목차(Master Contents)] → ([챕터 Contents → 본문] × N)`**(또는 `single` 모드 단일 표지) 구조로 결합합니다.
    - `introBakedIntoVideo: true`인 경우 `#live-intro-toc-overlay`나 `IntroTocOverlay.tsx`를 중복 표시하지 않으며, 첫 구간(`i === 0`)에는 추가 홀드(`autoHoldMs = 0`)를 부여하지 않습니다.
-3. **타임워프(`TimeRegion`) 구간 연장 및 `compTimeMs` 기준 커서/줌/블러 매핑**:
+3. **타임워프(`TimeRegion`) 구간 연장, `timeline-adapter.js` 단일화 및 `compTimeMs` 기준 동기화**:
    - 부족한 시간(`autoHoldMs` + `extraHoldMs`)만큼 화면을 홀드(`editPlan.timeRegions`)하며, 가상 커서·카메라 줌·블러 오버레이(`BlurOverlay.tsx`)는 **최종 합성 타임라인(`compTimeMs` / `compFrame`)** 기준으로 동기화합니다.
+   - 프론트엔드의 `isMergedScenarioDetails`, `raw ↔ comp ↔ player` 시간축·카메라 계산은 **`dashboard/modules/timeline-adapter.js` 단일 진실 원천**을 사용하며 `npm run test:timeline`으로 `FrameMapper.ts`와 1:1 동치성을 검증합니다(병합 영상 블러 베이킹은 FFmpeg `-noaccurate_seek` + 프레임 정밀 컷/오디오 1:1 먹싱 적용).
 
 ### 원칙 6. 시나리오별 완전 격리 백그라운드 렌더링 및 비디오 편집 (`renderRunner.ts`, `src/Root.tsx`, `videoEditorService.ts`, `dashboard/`)
 1. **공용 파일 덮어쓰기 절대 금지 & 마스터 캔버스 호환**:
@@ -122,15 +123,21 @@ node -c dashboard/app.js
 npm run doctor
 npm run doctor:fix
 npm run test:core
+npm run test:timeline
 npm run test:update
 npm run test:cli
+npm run test:models
 npm run test:scroll
 npm run test:blur
+npm run test:cut
+npm run test:insert
 npm run test:merge
+npm run test:narration
+npm run test:safety
 ```
 
 ---
 
 ## 5. 현재 프로젝트 상태
 
-* **완료 상태**: `v0.3.1` 기준 `[1번]~[19번]` 마일스톤, 중첩 팝업/표지 브랜드/대본 레이아웃·블러 자동저장, `.env` 자동 재로그인, 실측 스크롤 감지·`iframe` 좌표 보정, 및 로컬 CLI(`naoncode`) 타임아웃 안정화 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
+* **완료 상태**: `v0.3.1` 기준 `[1번]~[19번]` 마일스톤, 스튜디오 디테일 7-Phase(클립 끼워넣기 `insert-clip`, 시나리오별 `recordOptions`, 선택 구간 복원), 병합 영상 프레임 정밀 블러, 및 **`dashboard/app.js` 11개 ES 모듈 분해 + `timeline-adapter.js` 시간축 단일화** 구현·검증 완료 (`b61c597`, 상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).

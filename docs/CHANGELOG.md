@@ -1,5 +1,17 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.3.1 이후 아키텍처 고도화 및 스튜디오 디테일 개선 (2026-12-15~2026-12-17)
+
+1. **프론트엔드 대규모 모듈 분해 및 시간축 단일화 (`dashboard/app.js` → `dashboard/modules/*`, `scripts/test-timeline-parity.ts`)**:
+   * 10,824줄 거대 파일이던 `dashboard/app.js`를 1,366줄 오케스트레이터로 슬림화하고 11개 신규 ES 모듈(`studio-state.js`, `timeline-adapter.js`, `settings-ai-modal.js`, `scenario-list.js`, `merge-queue.js`, `video-cut-editor.js`, `timeline-player.js`, `brand-toc-editor.js`, `narration-studio.js`, `plan-editor.js`, `render-terminal.js`)로 분리
+   * `dashboard/modules/timeline-adapter.js`를 프론트엔드 시간축·카메라 좌표 계산의 단일 진실 원천으로 도입해 `isMergedScenario` 중복 판별을 제거하고, `scripts/test-timeline-parity.ts`(`npm run test:timeline`)로 `FrameMapper.ts`와의 1:1 동치성 검증
+   * `scripts/test-core-safety.ts` `[14/14]`에 TypeScript AST 미정의 식별자 검사 외에 `getElementById` ↔ `index.html` / JS 템플릿 1:1 DOM ID 계약 가드 추가
+2. **병합 영상 프레임 정밀 블러 베이킹 (`src/services/slideVideoComposer.ts`)**:
+   * `applyMergedBlurRegionsToMp4`에서 `-noaccurate_seek -ss` + `-frames:v` 기반 구간별 프레임 수 검증 및 전체 오디오 1:1 무손실 먹싱(`-map 0:v:0 -map 1:a? -c copy`) 적용으로 2배 재생·블러 길이 오차 해결
+3. **스튜디오 7-Phase 디테일 개선 · 클립 끼워넣기 · 선택 구간 복구 (`videoEditorService.ts`, `dashboard/`)**:
+   * 녹화본 중간에 다른 시나리오 클립(전체/부분)을 끼워넣는 `insert-clip` 및 대본·블러 동반 이식·선택 복구(`test:insert`, `test:cut`) 지원
+   * 브라우징 플랜 편집기 내 시나리오별 `recordOptions`(대본/슬라이드 생성 여부) 분리 및 인라인 고정 진행바 적용
+
 ## v0.3.1 (2026-12-07~2026-12-14 · v0.3.0 이후 후속 개선)
 
 1. **중첩 팝업(2단 이상) 닫기 및 모달 스코핑 안정화 (`actionRecorderService.ts`, `scripts/record.ts`)**:
