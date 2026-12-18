@@ -1,0 +1,60 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript & Core Safety checks
+        run: |
+          npx tsc --noEmit
+          npm run test:core
+
+      - name: Install FFmpeg (standalone binaries)
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $realFfmpeg = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\ffmpeg" -Filter "ffmpeg.exe" -Recurse | Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
+          if (-not $realFfmpeg) { throw "Real ffmpeg.exe (>10MB) not found under chocolatey lib" }
+          $binDir = $realFfmpeg.Directory.FullName
+          if (-not (Test-Path (Join-Path $binDir "ffprobe.exe"))) { throw "ffprobe.exe not found in $binDir" }
+          Write-Host "Using real FFmpeg directory: $binDir ($($realFfmpeg.Length) bytes)"
+          "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Bundle portable resources (FFmpeg, Python + Edge-TTS, Chromium)
+        run: npm run bundle:resources
+
+      - name: Verify packaged pipeline
+        run: npm run verify:package
+
+      - name: Build & publish Windows NSIS installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          $publishMode = if ($env:GITHUB_REF -like "refs/tags/v*") { "always" } else { "never" }
+          npx electron-builder --win --publish $publishMode

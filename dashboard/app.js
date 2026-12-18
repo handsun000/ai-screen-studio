@@ -1,7 +1,9 @@
 import {
   escapeHtmlAttr,
   initTheme,
+  applyTheme,
   showAppAlert,
+  showAppConfirm,
 } from "./modules/dialogs.js";
 import { initAppUpdateWidget } from "./modules/app-update.js";
 import { createBlurEditorController } from "./modules/blur-editor.js";
@@ -99,7 +101,6 @@ const pillGw = document.getElementById("pill-gw");
 
 const actionsList = document.getElementById("actions-list");
 const planSlugBadge = document.getElementById("plan-slug-badge");
-const explanationText = document.getElementById("explanation-text");
 const editorScenarioSelect = document.getElementById("editor-scenario-select");
 const planStatsPills = document.getElementById("plan-stats-pills");
 const btnToggleCompactWaits = document.getElementById("btn-toggle-compact-waits");
@@ -183,8 +184,6 @@ const btnStopTask = document.getElementById("btn-stop-task");
 
 const terminalLoginBanner = document.getElementById("terminal-login-banner");
 const btnBannerEnter = document.getElementById("btn-banner-enter");
-const terminalInputText = document.getElementById("terminal-input-text");
-const btnTerminalSend = document.getElementById("btn-terminal-send");
 
 const settingsAi = createSettingsAiController({
   getTargetBaseUrlInput: () => targetBaseUrlInput,
@@ -324,7 +323,6 @@ const renderSiteBrandBar = (details, narration) => brandToc.renderSiteBrandBar(d
 const renderIntroTocEditor = (details, narration) => brandToc.renderIntroTocEditor(details, narration);
 const extractDynamicMergedChapters = (details, narration) =>
   brandToc.extractDynamicMergedChapters(details, narration);
-const handleRebuildMergedScenario = (mergedSlugs) => brandToc.handleRebuildMergedScenario(mergedSlugs);
 
 const narrationStudio = createNarrationStudioController({
   loadBlurRegionsForScenario: (slug, blurs) => loadBlurRegionsForScenario(slug, blurs),
@@ -349,7 +347,6 @@ const narrationStudio = createNarrationStudioController({
   renderSiteBrandBar: (details, narration) => renderSiteBrandBar(details, narration),
   renderIntroTocEditor: (details, narration) => renderIntroTocEditor(details, narration),
   extractDynamicMergedChapters: (details, narration) => extractDynamicMergedChapters(details, narration),
-  handleRebuildMergedScenario: (slugs) => handleRebuildMergedScenario(slugs),
   deriveDefaultIntroToc: (narration) => deriveDefaultIntroToc(narration),
   getOpeningTemplateByStyle: (style) => getOpeningTemplateByStyle(style),
 });
@@ -1110,6 +1107,7 @@ function bindEvents() {
   const studioSplitResizer = document.getElementById("studio-split-resizer");
 
   const autoFitStudioLeftWidth = () => {
+    if (document.body.classList.contains("is-resizing-split")) return;
     if (!playerStudioSplitEl || playerStudioSplitEl.classList.contains("layout-stacked")) return;
     const cuesEl = document.getElementById("narration-cues-container");
     const active = document.activeElement;
@@ -1165,6 +1163,38 @@ function bindEvents() {
 
   const savedLayoutMode = localStorage.getItem("screen_demo_studio_layout") || "split";
   applyStudioLayoutMode(savedLayoutMode);
+
+  const btnResetUiSettings = document.getElementById("btn-reset-ui-settings");
+  if (btnResetUiSettings) {
+    btnResetUiSettings.addEventListener("click", async () => {
+      const ok = await showAppConfirm(
+        "화면/UI 설정(테마, 와이드/상하 뷰, 좌우 분할 폭, 사이드바·도메인 접힘, 그룹 정렬, 렌더링 FPS, Headed 토글)을 기본값으로 초기화할까요?\n\n※ 저장된 시나리오, AI API 키, 대상 URL, 로그인 세션은 그대로 보존됩니다.",
+        { title: "화면/UI 설정 초기화", confirmText: "초기화" }
+      );
+      if (!ok) return;
+
+      applyTheme("light");
+      applyLibraryCollapsed(false);
+      applyStudioLayoutMode("split");
+      if (renderFpsSelect) renderFpsSelect.value = "30";
+      if (headedToggle) headedToggle.checked = false;
+      scenarioList.resetUiPreferences();
+      for (const key of [
+        "screen_demo_theme",
+        "screen_demo_studio_layout",
+        "screen_demo_studio_left_custom_pct",
+        "screen_demo_library_collapsed",
+        "screen_demo_collapsed_domains",
+        "sd_scenario_group_mode",
+        "screen_demo_render_fps",
+        "screen_demo_headed",
+      ]) {
+        localStorage.removeItem(key);
+      }
+      requestAnimationFrame(() => autoFitStudioLeftWidth());
+      void showAppAlert("화면/UI 설정이 기본값으로 초기화되었습니다.");
+    });
+  }
   window.addEventListener("resize", () => requestAnimationFrame(autoFitStudioLeftWidth));
   if (typeof ResizeObserver === "function" && playerStudioSplitEl) {
     const ro = new ResizeObserver(() => requestAnimationFrame(autoFitStudioLeftWidth));
@@ -1185,11 +1215,15 @@ function bindEvents() {
 
   if (studioSplitResizer && playerStudioSplitEl) {
     let isDraggingSplit = false;
+    let pendingSplitPct = null;
+    let splitRafId = null;
 
     studioSplitResizer.addEventListener("mousedown", (e) => {
       if (playerStudioSplitEl.classList.contains("layout-stacked")) return;
       isDraggingSplit = true;
+      pendingSplitPct = null;
       studioSplitResizer.classList.add("dragging");
+      document.body.classList.add("is-resizing-split");
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
       e.preventDefault();
@@ -1200,17 +1234,32 @@ function bindEvents() {
       const rect = playerStudioSplitEl.getBoundingClientRect();
       if (rect.width <= 400) return;
       const relX = e.clientX - rect.left;
-      const pct = Math.min(72, Math.max(36, (relX / rect.width) * 100));
-      playerStudioSplitEl.style.setProperty("--studio-left-width", `${pct.toFixed(1)}%`);
-      localStorage.setItem("screen_demo_studio_left_custom_pct", pct.toFixed(1));
+      pendingSplitPct = Math.min(72, Math.max(36, (relX / rect.width) * 100));
+      if (!splitRafId) {
+        splitRafId = requestAnimationFrame(() => {
+          splitRafId = null;
+          if (pendingSplitPct !== null && playerStudioSplitEl) {
+            playerStudioSplitEl.style.setProperty("--studio-left-width", `${pendingSplitPct.toFixed(1)}%`);
+          }
+        });
+      }
     });
 
     window.addEventListener("mouseup", () => {
       if (!isDraggingSplit) return;
       isDraggingSplit = false;
       studioSplitResizer.classList.remove("dragging");
+      document.body.classList.remove("is-resizing-split");
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      if (pendingSplitPct !== null) {
+        localStorage.setItem("screen_demo_studio_left_custom_pct", pendingSplitPct.toFixed(1));
+        pendingSplitPct = null;
+      }
+      requestAnimationFrame(() => {
+        narrationStudio.syncAllCueTextareaHeights();
+        updateLiveVideoBlurOverlay();
+      });
     });
 
     studioSplitResizer.addEventListener("dblclick", () => {

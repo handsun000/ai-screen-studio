@@ -1,6 +1,6 @@
 {
   "name": "screen-demo",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Open-source screen recording post-production. Automatic zoom-to-click camera animations, sound effects, and polished output powered by Remotion.",
   "license": "MIT",
   "main": "scripts/desktop-main.cjs",

@@ -39,6 +39,7 @@ class RecordRunner extends EventEmitter {
       logs: [],
       startTime: Date.now(),
     };
+    this.emit("status", this.currentTask);
 
     // Default to headed mode (visible browser) unless explicitly set to false
     const isHeaded = options.headed !== false;

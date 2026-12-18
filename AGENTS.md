@@ -140,4 +140,4 @@ npm run test:safety
 
 ## 5. 현재 프로젝트 상태
 
-* **완료 상태**: `v0.3.1` 기준 `[1번]~[19번]` 마일스톤, 스튜디오 디테일 7-Phase(클립 끼워넣기 `insert-clip`, 시나리오별 `recordOptions`, 선택 구간 복원), 병합 영상 프레임 정밀 블러, 및 **`dashboard/app.js` 11개 ES 모듈 분해 + `timeline-adapter.js` 시간축 단일화** 구현·검증 완료 (`b61c597`, 상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
+* **완료 상태**: `v0.4.0` 기준 `[1번]~[19번]` 마일스톤, 15개 ES 모듈 분해·`timeline-adapter.js` 시간축 단일화, P1 UI/UX 전면 고도화(플레이헤드·자막 커스터마이징·20분 시나리오 최적화), `🎯 영상 의도` & `용어·말투` 파이프라인, Tab 3 진행률 모니터, GitHub Actions Windows 릴리스 워크플로우(`.github/workflows/release.yml`) 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).

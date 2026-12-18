@@ -47,6 +47,21 @@ export const NarrationTrack: React.FC<NarrationTrackProps> = ({ editPlan }) => {
     }
   }
 
+  const subStyle = narration.subtitleStyle || {};
+  const vPos = subStyle.verticalPosition === "top" || subStyle.verticalPosition === "middle" ? subStyle.verticalPosition : "bottom";
+  const hAlign = subStyle.horizontalAlign === "left" || subStyle.horizontalAlign === "right" ? subStyle.horizontalAlign : "center";
+  const fontSizePx = Math.min(34, Math.max(18, Number(subStyle.fontSize) || 25));
+  const bgOpacity = Math.min(1, Math.max(0, subStyle.bgOpacity ?? 0.86));
+  const textColor = /^#[0-9a-fA-F]{6}$/.test(String(subStyle.textColor || "")) ? String(subStyle.textColor) : "#F8FAFC";
+  const justifyContent = hAlign === "left" ? "flex-start" : hAlign === "right" ? "flex-end" : "center";
+  const slideShift = Math.round((1 - subtitleOpacity) * 6);
+  const posStyle: React.CSSProperties =
+    vPos === "top"
+      ? { top: 24, transform: `translateY(${slideShift}px)` }
+      : vPos === "middle"
+        ? { top: "50%", transform: `translateY(calc(-50% + ${slideShift}px))` }
+        : { bottom: 22, transform: `translateY(${slideShift}px)` };
+
   return (
     <AbsoluteFill style={{ pointerEvents: "none" }}>
       {playAudio &&
@@ -72,31 +87,31 @@ export const NarrationTrack: React.FC<NarrationTrackProps> = ({ editPlan }) => {
             position: "absolute",
             left: 0,
             right: 0,
-            bottom: 22,
             display: "flex",
-            justifyContent: "center",
+            justifyContent,
             alignItems: "center",
             padding: "0 48px",
             opacity: subtitleOpacity,
-            transform: `translateY(${Math.round((1 - subtitleOpacity) * 6)}px)`,
+            ...posStyle,
           }}
         >
           <div
             style={{
               maxWidth: 1320,
-              background: "rgba(15, 23, 42, 0.86)",
-              border: "1px solid rgba(148, 163, 184, 0.32)",
+              background: `rgba(15, 23, 42, ${bgOpacity})`,
+              border: bgOpacity > 0.08 ? "1px solid rgba(148, 163, 184, 0.32)" : "none",
               borderRadius: 12,
               padding: "11px 26px",
-              boxShadow: "0 12px 32px rgba(0, 0, 0, 0.45)",
-              color: "#F8FAFC",
+              boxShadow: bgOpacity > 0.08 ? "0 12px 32px rgba(0, 0, 0, 0.45)" : "none",
+              color: textColor,
+              textShadow: bgOpacity < 0.35 ? "0 2px 8px rgba(0, 0, 0, 0.9)" : undefined,
               fontFamily:
                 "'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif",
-              fontSize: 25,
+              fontSize: fontSizePx,
               fontWeight: 600,
               letterSpacing: "-0.01em",
               lineHeight: 1.38,
-              textAlign: "center",
+              textAlign: hAlign,
               wordBreak: "keep-all",
             }}
           >

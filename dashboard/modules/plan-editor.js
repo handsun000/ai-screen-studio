@@ -371,12 +371,14 @@ export function createPlanEditorController(deps) {
       const slug = document.getElementById("slug-input") ? document.getElementById("slug-input").value.trim() : "";
       const dirSelect = document.getElementById("directing-style-select");
       const directingStyle = dirSelect ? dirSelect.value : "standard";
+      const videoIntent = (document.getElementById("plan-video-intent")?.value || "").trim();
       const res = await fetch("/api/recorder/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           slug: slug || undefined,
           directingStyle,
+          videoIntent: videoIntent || undefined,
         }),
       });
       const data = await res.json();
@@ -407,7 +409,6 @@ export function createPlanEditorController(deps) {
       }
 
       if (document.getElementById("plan-slug-badge")) document.getElementById("plan-slug-badge").textContent = `시나리오: ${studioState.currentSlug} 💧 (스포이드 실측 완료 · 자동 저장됨)`;
-      if (document.getElementById("explanation-text")) document.getElementById("explanation-text").textContent = studioState.currentExplanation;
 
       syncRecordOptionsToPlan();
       renderActionCards();
@@ -447,6 +448,7 @@ export function createPlanEditorController(deps) {
 
   // 10. Action Manipulation & Rendering
   let draggedActionIndex = null;
+  let draggedActionCount = 1;
 
   function createDefaultAction(type = "click", description = "새 액션") {
     return {
@@ -486,6 +488,28 @@ export function createPlanEditorController(deps) {
         }, 1000);
       }
     }, 50);
+  }
+
+  function moveActionGroup(fromStart, count, toIndex) {
+    if (!studioState.currentPlan || !studioState.currentPlan.actions) return;
+    const acts = studioState.currentPlan.actions;
+    const safeCount = Math.max(1, Number(count) || 1);
+    if (fromStart < 0 || fromStart + safeCount > acts.length) return;
+    if (toIndex >= fromStart && toIndex < fromStart + safeCount) return;
+
+    const movedItems = acts.splice(fromStart, safeCount);
+    const insertAt = toIndex > fromStart ? Math.max(0, Math.min(acts.length, toIndex - safeCount)) : Math.max(0, Math.min(acts.length, toIndex));
+    acts.splice(insertAt, 0, ...movedItems);
+    renderActionCards();
+
+    setTimeout(() => {
+      const card = document.getElementById("actions-list")?.querySelector(`.action-item-card[data-index="${insertAt}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        card.style.borderColor = "var(--accent)";
+        setTimeout(() => { card.style.borderColor = ""; }, 900);
+      }
+    }, 30);
   }
 
   function moveAction(fromIndex, toIndex) {
@@ -656,32 +680,19 @@ export function createPlanEditorController(deps) {
 
   // Render Editable Action Cards (1-Line Human Storyboard View)
   function renderActionCards() {
-    const explanationBoxEl = document.getElementById("explanation-box");
     document.getElementById("actions-list").innerHTML = "";
     if (!studioState.currentPlan || !studioState.currentPlan.actions || studioState.currentPlan.actions.length === 0) {
       if (document.getElementById("plan-stats-pills")) document.getElementById("plan-stats-pills").innerHTML = "";
-      if (explanationBoxEl) {
-        explanationBoxEl.classList.remove("compact-explanation", "hidden");
-      }
       document.getElementById("actions-list").innerHTML = `
         <div class="empty-state">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
           <p>생성되거나 불러온 액션 플랜이 없습니다.</p>
-          <span>상단 [브라우저 띄워서 시범 보이기]로 시연하거나 [기존 시나리오 빠른 불러오기]를 선택해보세요.</span>
+          <span>상단 [스포이드 시작]으로 시연하거나 좌측 라이브러리에서 시나리오를 선택해보세요.</span>
           <button class="btn btn-sm btn-secondary" style="margin-top: 10px;" id="btn-empty-add-action">+ 첫 번째 액션 추가</button>
         </div>`;
       const btnEmptyAdd = document.getElementById("btn-empty-add-action");
       if (btnEmptyAdd) btnEmptyAdd.addEventListener("click", () => insertActionAt(0));
       return;
-    }
-
-    if (explanationBoxEl) {
-      if (studioState.currentSlug) {
-        explanationBoxEl.classList.remove("hidden");
-        explanationBoxEl.classList.add("compact-explanation");
-      } else {
-        explanationBoxEl.classList.add("hidden");
-      }
     }
 
     // Update Plan Breakdown Stats Pills
@@ -706,14 +717,32 @@ export function createPlanEditorController(deps) {
         .join("");
     }
 
-    const totalActions = studioState.currentPlan.actions.length;
-
-    studioState.currentPlan.actions.forEach((act, idx) => {
+    const acts = studioState.currentPlan.actions;
+    const totalActions = acts.length;
+    const groups = [];
+    for (let i = 0; i < totalActions; ) {
+      const act = acts[i];
       if (act.type === "click" && act.sourceSelector && act.targetSelector) {
         act.type = "dragAndDrop";
       } else if (act.type === "click" && act.filePath) {
         act.type = "upload";
       }
+      const attachedWaits = [];
+      let nextIdx = i + 1;
+      if (studioState.compactWaitsEnabled && act.type !== "wait") {
+        while (nextIdx < totalActions && acts[nextIdx]?.type === "wait") {
+          attachedWaits.push({ waitIdx: nextIdx, waitAct: acts[nextIdx] });
+          nextIdx++;
+        }
+      }
+      groups.push({ idx: i, act, attachedWaits, groupCount: 1 + attachedWaits.length });
+      i = nextIdx;
+    }
+
+    groups.forEach((grp, gIdx) => {
+      const { idx, act, attachedWaits, groupCount } = grp;
+      const prevGrp = gIdx > 0 ? groups[gIdx - 1] : null;
+      const nextGrp = gIdx < groups.length - 1 ? groups[gIdx + 1] : null;
 
       const card = document.createElement("div");
       card.className = "action-item-card storyboard-card";
@@ -722,6 +751,7 @@ export function createPlanEditorController(deps) {
       }
       card.draggable = true;
       card.dataset.index = idx;
+      card.dataset.groupCount = String(groupCount);
 
       const isMissingSelector =
         act.type === "dragAndDrop"
@@ -833,8 +863,8 @@ export function createPlanEditorController(deps) {
           ${healBadgeHtml}
 
           <div class="action-floating-toolbar">
-            <button type="button" class="btn-action-float action-move-up btn-inline-icon" title="위로 이동" ${idx === 0 ? "disabled" : ""}>${uiIcon("chevron-up", "xs")}</button>
-            <button type="button" class="btn-action-float action-move-down btn-inline-icon" title="아래로 이동" ${idx === totalActions - 1 ? "disabled" : ""}>${uiIcon("chevron-down", "xs")}</button>
+            <button type="button" class="btn-action-float action-move-up btn-inline-icon" title="위로 이동" ${!prevGrp ? "disabled" : ""}>${uiIcon("chevron-up", "xs")}</button>
+            <button type="button" class="btn-action-float action-move-down btn-inline-icon" title="아래로 이동" ${!nextGrp ? "disabled" : ""}>${uiIcon("chevron-down", "xs")}</button>
             <span class="cue-floating-sep"></span>
             <button type="button" class="btn-action-float action-dup-btn btn-inline-icon" title="이 단계 복제">${uiIcon("copy", "xs")}<span>복제</span></button>
             <button type="button" class="btn-action-float action-insert-btn btn-inline-icon" title="바로 아래에 새 단계 추가">${uiIcon("plus", "xs")}<span>추가</span></button>
@@ -847,6 +877,23 @@ export function createPlanEditorController(deps) {
             </button>
           </div>
         </div>
+
+        ${attachedWaits.length > 0 ? `
+        <div class="action-attached-waits">
+          ${attachedWaits.map(({ waitIdx, waitAct }) => {
+            const wSec = ((waitAct.ms || 1000) / 1000).toFixed(1);
+            return `
+              <div class="attached-wait-row" data-wait-index="${waitIdx}">
+                <span class="attached-wait-label">${uiIcon("clock", "xs")}<span>후속 대기</span><span class="attached-wait-step-num">#${waitIdx + 1}</span></span>
+                <div class="attached-wait-controls">
+                  <input type="number" step="0.5" min="0.1" max="30" class="attached-wait-input" value="${wSec}" data-field="attachedWaitSec" data-wait-index="${waitIdx}" title="후속 대기 시간 (초) — 독립 wait 액션 #${waitIdx + 1}">
+                  <span class="attached-wait-unit">초</span>
+                  <button type="button" class="attached-wait-del-btn" data-wait-index="${waitIdx}" title="후속 대기(#${waitIdx + 1})만 삭제">✕</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>` : ""}
 
         ${act.type !== "wait" && act.type !== "closePopup" ? `
         <div class="storyboard-raw-drawer hidden">
@@ -906,6 +953,13 @@ export function createPlanEditorController(deps) {
           } else if (field === "deltaY") {
             const dy = parseInt(input.value, 10);
             act.deltaY = !isNaN(dy) ? dy : 300;
+          } else if (field === "attachedWaitSec") {
+            const wIdx = parseInt(input.getAttribute("data-wait-index"), 10);
+            const wAct = !isNaN(wIdx) ? studioState.currentPlan.actions[wIdx] : null;
+            const sec = parseFloat(input.value);
+            if (wAct && !isNaN(sec) && sec > 0) {
+              wAct.ms = Math.round(sec * 1000);
+            }
           } else if (field === "waitSec") {
             const sec = parseFloat(input.value);
             if (!isNaN(sec) && sec > 0) {
@@ -932,6 +986,13 @@ export function createPlanEditorController(deps) {
           } else if (field === "deltaY") {
             const dy = parseInt(input.value, 10);
             act.deltaY = !isNaN(dy) ? dy : 300;
+          } else if (field === "attachedWaitSec") {
+            const wIdx = parseInt(input.getAttribute("data-wait-index"), 10);
+            const wAct = !isNaN(wIdx) ? studioState.currentPlan.actions[wIdx] : null;
+            const sec = parseFloat(input.value);
+            if (wAct) {
+              wAct.ms = !isNaN(sec) && sec > 0 ? Math.round(sec * 1000) : 1000;
+            }
           } else if (field === "waitSec") {
             const sec = parseFloat(input.value);
             act.ms = !isNaN(sec) && sec > 0 ? Math.round(sec * 1000) : 2000;
@@ -939,16 +1000,29 @@ export function createPlanEditorController(deps) {
         });
       });
 
+      card.querySelectorAll(".attached-wait-del-btn").forEach((delBtn) => {
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const wIdx = parseInt(delBtn.getAttribute("data-wait-index"), 10);
+          if (!isNaN(wIdx)) deleteAction(wIdx);
+        });
+      });
+
       // Control Button Listeners
-      card.querySelector(".action-move-up").addEventListener("click", () => moveAction(idx, idx - 1));
-      card.querySelector(".action-move-down").addEventListener("click", () => moveAction(idx, idx + 1));
+      card.querySelector(".action-move-up").addEventListener("click", () => {
+        if (prevGrp) moveActionGroup(idx, groupCount, prevGrp.idx);
+      });
+      card.querySelector(".action-move-down").addEventListener("click", () => {
+        if (nextGrp) moveActionGroup(idx, groupCount, nextGrp.idx + nextGrp.groupCount);
+      });
       card.querySelector(".action-dup-btn")?.addEventListener("click", () => duplicateAction(idx));
-      card.querySelector(".action-insert-btn").addEventListener("click", () => insertActionAt(idx + 1));
+      card.querySelector(".action-insert-btn").addEventListener("click", () => insertActionAt(idx + groupCount));
       card.querySelector(".action-delete-btn").addEventListener("click", () => deleteAction(idx));
 
       // HTML5 Drag & Drop
       card.addEventListener("dragstart", (e) => {
         draggedActionIndex = idx;
+        draggedActionCount = groupCount;
         card.classList.add("is-dragging");
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("text/plain", String(idx));
@@ -970,7 +1044,8 @@ export function createPlanEditorController(deps) {
         e.preventDefault();
         card.classList.remove("drag-over");
         if (draggedActionIndex !== null && draggedActionIndex !== idx) {
-          moveAction(draggedActionIndex, idx);
+          const targetIdx = draggedActionIndex < idx ? idx + groupCount : idx;
+          moveActionGroup(draggedActionIndex, draggedActionCount, targetIdx);
         }
       });
 
@@ -978,6 +1053,7 @@ export function createPlanEditorController(deps) {
         card.classList.remove("is-dragging");
         document.querySelectorAll(".action-item-card").forEach((c) => c.classList.remove("drag-over"));
         draggedActionIndex = null;
+        draggedActionCount = 1;
       });
 
       document.getElementById("actions-list").appendChild(card);
@@ -999,11 +1075,35 @@ export function createPlanEditorController(deps) {
     const slideEl = document.getElementById("plan-generate-slide-toggle");
     if (narEl) narEl.checked = targetOpts.generateNarration !== false;
     if (slideEl) slideEl.checked = targetOpts.generateSlide !== false;
+    const intentEl = document.getElementById("plan-video-intent");
+    if (intentEl) {
+      const cachedNarBrief = studioState.currentSlug
+        ? studioState.scenarioDetailsCache[studioState.currentSlug]?.narration?.briefHint || ""
+        : "";
+      intentEl.value = studioState.currentPlan?.videoIntent || cachedNarBrief || "";
+    }
+    syncPlanIntentChipsState();
+  }
+
+  function syncPlanIntentChipsState() {
+    const intentVal = (document.getElementById("plan-video-intent")?.value || "").trim();
+    document.querySelectorAll("#plan-intent-chips .plan-intent-chip").forEach((chip) => {
+      const preset = chip.dataset.intentPreset || "";
+      const isAdded = Boolean(preset && intentVal.includes(preset));
+      chip.classList.toggle("is-added", isAdded);
+      const rawLabel = chip.dataset.chipLabel || chip.textContent.replace(/^[+✓]\s*/, "").trim();
+      chip.dataset.chipLabel = rawLabel;
+      chip.textContent = `${isAdded ? "✓ " : "+ "}${rawLabel}`;
+    });
   }
 
   function syncRecordOptionsToPlan() {
     if (!studioState.currentPlan) return;
     studioState.currentPlan.recordOptions = getRecordOptionsFromUI();
+    const intentEl = document.getElementById("plan-video-intent");
+    if (intentEl) {
+      studioState.currentPlan.videoIntent = intentEl.value.trim();
+    }
   }
 
   // 10.5 Sync DOM Card Inputs to studioState.currentPlan
@@ -1020,7 +1120,14 @@ export function createPlanEditorController(deps) {
       card.querySelectorAll("input, select, textarea").forEach((inp) => {
         const field = inp.getAttribute("data-field");
         if (!field || field === "humanTarget") return;
-        if (field === "waitSec") {
+        if (field === "attachedWaitSec") {
+          const wIdx = parseInt(inp.getAttribute("data-wait-index"), 10);
+          const wAct = !isNaN(wIdx) ? studioState.currentPlan.actions[wIdx] : null;
+          const sec = parseFloat(inp.value);
+          if (wAct && !isNaN(sec) && sec > 0) {
+            wAct.ms = Math.round(sec * 1000);
+          }
+        } else if (field === "waitSec") {
           const sec = parseFloat(inp.value);
           if (!isNaN(sec) && sec > 0) {
             act.ms = Math.round(sec * 1000);
@@ -1085,6 +1192,19 @@ export function createPlanEditorController(deps) {
         return false;
       }
       studioState.currentSlug = slug;
+      if (studioState.scenarioDetailsCache[slug]) {
+        const savedIntent = (studioState.currentPlan?.videoIntent || "").trim();
+        if (studioState.scenarioDetailsCache[slug].browsePlan) {
+          studioState.scenarioDetailsCache[slug].browsePlan.videoIntent = savedIntent;
+        }
+        if (studioState.scenarioDetailsCache[slug].narration) {
+          if (savedIntent) {
+            studioState.scenarioDetailsCache[slug].narration.briefHint = savedIntent;
+          } else {
+            delete studioState.scenarioDetailsCache[slug].narration.briefHint;
+          }
+        }
+      }
       if (document.getElementById("plan-slug-badge")) document.getElementById("plan-slug-badge").textContent = `📌 ${slug}`;
       updateEditorLockButtonUI();
       if (document.getElementById("btn-save-plan")) {
@@ -1273,16 +1393,13 @@ export function createPlanEditorController(deps) {
           viewport: { width: 1920, height: 1080 },
           requiresLogin: true,
           recordOptions: { generateNarration: true, generateSlide: true },
+          videoIntent: "",
           actions: [],
         };
         studioState.currentSlug = "";
         if (document.getElementById("slug-input")) document.getElementById("slug-input").value = "";
         if (document.getElementById("editor-scenario-select")) document.getElementById("editor-scenario-select").value = "";
         if (document.getElementById("plan-slug-badge")) document.getElementById("plan-slug-badge").textContent = "시나리오 미선택";
-        if (document.getElementById("explanation-text")) {
-          document.getElementById("explanation-text").textContent =
-            "상단 [브라우저 띄워서 시범 보이기]로 동작을 시연하거나, 드롭다운에서 기존 시나리오를 선택하면 단계별 액션 카드가 표시됩니다.";
-        }
         syncRecordOptionsUI();
         renderActionCards();
       });
@@ -1305,6 +1422,33 @@ export function createPlanEditorController(deps) {
     };
     if (planNarToggle) planNarToggle.addEventListener("change", handleRecordOptionToggleChange);
     if (planSlideToggle) planSlideToggle.addEventListener("change", handleRecordOptionToggleChange);
+    const planIntentEl = document.getElementById("plan-video-intent");
+    if (planIntentEl) {
+      planIntentEl.addEventListener("input", () => {
+        syncRecordOptionsToPlan();
+        syncPlanIntentChipsState();
+      });
+    }
+    document.querySelectorAll("#plan-intent-chips .plan-intent-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const inputEl = document.getElementById("plan-video-intent");
+        const preset = (chip.dataset.intentPreset || "").trim();
+        if (!inputEl || !preset) return;
+        const cur = inputEl.value.trim();
+        if (cur.includes(preset)) {
+          const nextParts = cur
+            .split(/\s*\/\s*/)
+            .map((p) => p.trim())
+            .filter((p) => p && p !== preset);
+          inputEl.value = nextParts.join(" / ");
+        } else {
+          inputEl.value = cur ? `${cur} / ${preset}` : preset;
+        }
+        syncRecordOptionsToPlan();
+        syncPlanIntentChipsState();
+        inputEl.focus();
+      });
+    });
 
     if (document.getElementById("btn-direct-rerecord")) {
       document.getElementById("btn-direct-rerecord").addEventListener("click", async () => {

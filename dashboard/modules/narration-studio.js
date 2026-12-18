@@ -1,5 +1,5 @@
 // AI Narration Script Studio, Auto-TTS, Style Guide & Quality Lint Controller
-import { escapeHtmlAttr, showAppAlert } from "./dialogs.js";
+import { escapeHtmlAttr, showAppAlert, showAppPrompt } from "./dialogs.js";
 import { STYLE_RECOMMENDED_PITCH, studioState, uiIcon, markLocalScenarioMutation } from "./studio-state.js";
 import { isMergedScenarioDetails } from "./timeline-adapter.js";
 
@@ -9,6 +9,9 @@ export function createNarrationStudioController(deps) {
   let autoTtsInFlight = false;
   let autoTtsQueued = false;
   let openCueToolsIdx = null;
+
+  let typingSyncTimer = null;
+  let cuesRoTimer = null;
 
   function syncCueTextareaHeight(el) {
     if (!el || el.tagName !== "TEXTAREA") return;
@@ -23,8 +26,28 @@ export function createNarrationStudioController(deps) {
 
   function syncAllCueTextareaHeights() {
     const container = document.getElementById("narration-cues-container");
-    if (!container) return;
-    container.querySelectorAll(".cue-text-input").forEach((el) => syncCueTextareaHeight(el));
+    if (!container || container.offsetParent === null) return;
+    const els = Array.from(container.querySelectorAll(".cue-text-input"));
+    if (els.length === 0) return;
+    // Pass 1 (Write): reset heights together
+    for (let i = 0; i < els.length; i++) {
+      els[i].style.height = "auto";
+    }
+    // Pass 2 (Read): measure scrollHeight in a single browser layout
+    const heights = new Array(els.length);
+    for (let i = 0; i < els.length; i++) {
+      heights[i] = els[i].scrollHeight;
+    }
+    // Pass 3 (Write): apply final heights together
+    for (let i = 0; i < els.length; i++) {
+      const sh = heights[i];
+      if (sh > 0) {
+        els[i].style.height = `${Math.min(180, Math.max(30, sh + 2))}px`;
+      } else {
+        const lines = Math.min(5, Math.max(1, Math.ceil((els[i].value || "").length / 34)));
+        els[i].style.height = `${lines * 20 + 10}px`;
+      }
+    }
   }
 
 
@@ -76,7 +99,8 @@ export function createNarrationStudioController(deps) {
       allRows[targetRowIdx].classList.add("cue-syncing");
     }
     if (statusBadge) {
-      statusBadge.textContent = "🔄 자동맞춤 중...";
+      statusBadge.textContent = "동기화 중";
+      statusBadge.title = "음성 자동맞춤 중...";
     }
 
     try {
@@ -216,8 +240,7 @@ export function createNarrationStudioController(deps) {
               0
             );
             if (statusBadge) {
-              const holdText = totalHoldMs >= 200 ? ` · +${(totalHoldMs / 1000).toFixed(1)}s` : "";
-              statusBadge.textContent = `✅ ${details.narration.cues.length}구간${holdText}`;
+              statusBadge.textContent = `✓ ${details.narration.cues.length}`;
               statusBadge.title = `✅ 자동맞춤 완료 · ${details.narration.cues.length}구간 · ${styleBadgeText}${totalHoldMs >= 200 ? ` · ⏱️싱크연장 +${(totalHoldMs / 1000).toFixed(1)}s` : ""}`;
             }
           } else {
@@ -229,13 +252,13 @@ export function createNarrationStudioController(deps) {
           deps.updateJsonViewer?.("narration");
         }
       } else if (statusBadge) {
-        statusBadge.textContent = "⚠️ 자동맞춤 실패";
+        statusBadge.textContent = "실패";
         statusBadge.title = `음성 합성 요청 실패 (HTTP ${res.status})`;
       }
     } catch (err) {
       console.warn("Auto TTS synthesize failed:", err);
       if (statusBadge) {
-        statusBadge.textContent = "⚠️ 자동맞춤 오류";
+        statusBadge.textContent = "오류";
         statusBadge.title = err?.message || "음성 합성 중 오류가 발생했습니다.";
       }
     } finally {
@@ -283,10 +306,56 @@ export function createNarrationStudioController(deps) {
         effDelta / 1000
       ).toFixed(1)}s 홀드(연장)하여 싱크를 맞춥니다">⏳ +${(effDelta / 1000).toFixed(1)}s 연장</span>`;
     }
-    return `<span class="cue-sync-badge badge-normal" title="원본 영상 길이 안에서 정상 속도로 대본이 재생됩니다">1.0x 정속</span>`;
+    return "";
   }
 
   // Site Brand, Intro TOC & Merged Chapter Rebuild (moved to ./modules/brand-toc-editor.js)
+  function readSubtitleStyleFromUI(fallback = null) {
+    const posEl = document.getElementById("narration-sub-pos-select");
+    const alignEl = document.getElementById("narration-sub-align-select");
+    const sizeEl = document.getElementById("narration-sub-size-select");
+    const opacityEl = document.getElementById("narration-sub-opacity-range");
+    const colorEl = document.getElementById("narration-sub-color-input");
+    const safeEl = document.getElementById("narration-sub-safezone-toggle");
+
+    const base = fallback && typeof fallback === "object" ? fallback : {};
+    const vPos = posEl ? posEl.value : base.verticalPosition || "bottom";
+    const hAlign = alignEl ? alignEl.value : base.horizontalAlign || "center";
+    const fontSize = sizeEl ? Number(sizeEl.value) || 25 : Number(base.fontSize) || 25;
+    const bgOpacity = opacityEl ? Math.min(1, Math.max(0, Number(opacityEl.value) / 100)) : base.bgOpacity ?? 0.86;
+    const textColor = colorEl && /^#[0-9a-fA-F]{6}$/.test(colorEl.value) ? colorEl.value : base.textColor || "#F8FAFC";
+    const showSafeZone = safeEl ? Boolean(safeEl.checked) : Boolean(base.showSafeZone);
+
+    return {
+      verticalPosition: vPos === "top" || vPos === "middle" ? vPos : "bottom",
+      horizontalAlign: hAlign === "left" || hAlign === "right" ? hAlign : "center",
+      fontSize: Math.min(34, Math.max(18, fontSize)),
+      bgOpacity: Number(bgOpacity.toFixed(2)),
+      textColor,
+      showSafeZone,
+    };
+  }
+
+  function applySubtitleStyleToUI(style = null) {
+    const s = style && typeof style === "object" ? style : {};
+    const posEl = document.getElementById("narration-sub-pos-select");
+    const alignEl = document.getElementById("narration-sub-align-select");
+    const sizeEl = document.getElementById("narration-sub-size-select");
+    const opacityEl = document.getElementById("narration-sub-opacity-range");
+    const opacityValEl = document.getElementById("narration-sub-opacity-val");
+    const colorEl = document.getElementById("narration-sub-color-input");
+    const safeEl = document.getElementById("narration-sub-safezone-toggle");
+
+    if (posEl) posEl.value = s.verticalPosition === "top" || s.verticalPosition === "middle" ? s.verticalPosition : "bottom";
+    if (alignEl) alignEl.value = s.horizontalAlign === "left" || s.horizontalAlign === "right" ? s.horizontalAlign : "center";
+    if (sizeEl) sizeEl.value = String([20, 25, 30, 34].includes(Number(s.fontSize)) ? Number(s.fontSize) : 25);
+    const opPct = Math.round(Math.min(1, Math.max(0, s.bgOpacity ?? 0.86)) * 100);
+    if (opacityEl) opacityEl.value = String(opPct);
+    if (opacityValEl) opacityValEl.textContent = `${opPct}%`;
+    if (colorEl) colorEl.value = /^#[0-9a-fA-F]{6}$/.test(String(s.textColor || "")) ? String(s.textColor) : "#F8FAFC";
+    if (safeEl) safeEl.checked = Boolean(s.showSafeZone);
+  }
+
   function updateVoiceOptionsSummaryUI() {
     const summaryEl = document.getElementById("voice-options-summary-text");
     const voiceSelect = document.getElementById("narration-voice-select");
@@ -295,7 +364,12 @@ export function createNarrationStudioController(deps) {
     const vVal = voiceSelect ? voiceSelect.value : "ko-KR-SunHiNeural";
     const rVal = rateSelect ? rateSelect.value : "+5%";
     const vName = vVal.includes("InJoon") ? "인준" : vVal.includes("Hyunsu") ? "현수" : "선희";
-    summaryEl.textContent = `${vName} · ${rVal}`;
+    const summaryText = `${vName} · ${rVal}`;
+    summaryEl.textContent = summaryText;
+    const toggleBtn = document.getElementById("btn-toggle-voice-options");
+    if (toggleBtn) {
+      toggleBtn.title = `말투·성우·속도·자막 설정 열기/닫기 (현재: ${summaryText})`;
+    }
   }
 
 
@@ -318,10 +392,6 @@ export function createNarrationStudioController(deps) {
     deps.syncScenarioTimelineInMemory?.(details);
 
     const narration = details?.narration || details?.editPlan?.narration || null;
-    const briefInput = document.getElementById("narration-brief-hint");
-    if (briefInput) {
-      briefInput.value = narration?.briefHint || "";
-    }
     if (typeof renderNarrationLintBanner === "function") {
       renderNarrationLintBanner(details?._narrationLintReport || null);
     }
@@ -337,7 +407,8 @@ export function createNarrationStudioController(deps) {
         chapterTabsBar.innerHTML = "";
       }
       if (statusBadge) {
-        statusBadge.textContent = "대본 없음";
+        statusBadge.textContent = "0";
+        statusBadge.title = "대본 없음";
         statusBadge.style.background = "var(--neutral-soft)";
         statusBadge.style.color = "var(--neutral)";
       }
@@ -358,6 +429,7 @@ export function createNarrationStudioController(deps) {
     if (tocToggle) {
       tocToggle.checked = narration.showIntroToc !== false && narration.introToc?.enabled !== false;
     }
+    applySubtitleStyleToUI(narration.subtitleStyle || null);
     updateVoiceOptionsSummaryUI();
 
     deps.renderIntroTocEditor?.(details, narration);
@@ -381,27 +453,24 @@ export function createNarrationStudioController(deps) {
             const isInitiallyActive = curPlayMs >= ch.startMs - 150 && curPlayMs < nextCompStartMs - 150;
             const startSec = ((ch.startMs || 0) / 1000).toFixed(1);
             const cueRange = `#${ch.startCueIdx + 1}~#${ch.endCueIdx + 1}`;
-            const compactTitle = ch.shortTitle.length > 12 ? `${ch.shortTitle.slice(0, 11)}…` : ch.shortTitle;
+            const compactTitle = ch.shortTitle.length > 5 ? `${ch.shortTitle.slice(0, 4)}…` : ch.shortTitle;
             if (ch.chNum === 0) {
               return `
                 <button type="button" class="narration-chapter-tab${isInitiallyActive ? " active" : ""}" data-ch-num="0" data-start-cue="${ch.startCueIdx}" data-end-cue="${ch.endCueIdx}" data-comp-start-ms="${ch.startMs}" data-next-comp-start-ms="${nextCompStartMs}" data-start-ms="${ch.startMs}" data-video-start-ms="${ch.videoStartMs}" data-end-ms="${ch.endMs}" title="${escapeHtmlAttr(ch.fullTitle)} (${cueRange} · ${startSec}s~)">
                   <span class="ch-badge">오프닝</span>
-                  <span class="ch-meta">${cueRange}</span>
                 </button>`;
             }
             return `
               <button type="button" class="narration-chapter-tab${isInitiallyActive ? " active" : ""}" data-ch-num="${ch.chNum}" data-start-cue="${ch.startCueIdx}" data-end-cue="${ch.endCueIdx}" data-comp-start-ms="${ch.startMs}" data-next-comp-start-ms="${nextCompStartMs}" data-start-ms="${ch.startMs}" data-video-start-ms="${ch.videoStartMs}" data-end-ms="${ch.endMs}" title="Ch.${ch.chNum} [${escapeHtmlAttr(ch.slug)}] ${escapeHtmlAttr(ch.fullTitle)} (${cueRange} · ${startSec}s~)">
                 <span class="ch-badge">Ch.${ch.chNum}</span>
-                <span>${escapeHtmlAttr(compactTitle)}</span>
-                <span class="ch-meta">${cueRange}</span>
+                <span class="ch-title">${escapeHtmlAttr(compactTitle)}</span>
               </button>`;
           })
           .join("");
 
         chapterTabsBar.innerHTML = `
-          <div class="narration-chapter-tabs-list">
+          <div class="narration-chapter-tabs-wrap">
             ${tabsHtml}
-            <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-rebuild-merged-from-chapters" title="원본 챕터 시나리오들의 최신 영상·대본을 다시 불러와 병합 시나리오를 재빌드합니다" style="margin-left:auto;height:24px;">${uiIcon("refresh", "xs")}<span>병합본 재빌드</span></button>
           </div>
         `;
 
@@ -439,13 +508,6 @@ export function createNarrationStudioController(deps) {
             }
           });
         });
-
-        const rebuildBtn = chapterTabsBar.querySelector("#btn-rebuild-merged-from-chapters");
-        if (rebuildBtn) {
-          rebuildBtn.addEventListener("click", () => {
-            deps.handleRebuildMergedScenario?.(narration.mergedFromSlugs);
-          });
-        }
       } else {
         chapterTabsBar.classList.add("hidden");
         chapterTabsBar.innerHTML = "";
@@ -462,7 +524,8 @@ export function createNarrationStudioController(deps) {
     const totalHoldMs = narration.cues.reduce((acc, c) => acc + Math.max(0, Number(c.effectiveDeltaMs || 0)), 0);
 
     if (statusBadge) {
-      statusBadge.textContent = `${narration.cues.length}구간`;
+      statusBadge.textContent = `${narration.cues.length}`;
+      statusBadge.title = `AI 나레이션 ${narration.cues.length}구간`;
       statusBadge.style.background = "var(--ok-soft)";
       statusBadge.style.color = "var(--ok)";
     }
@@ -621,11 +684,11 @@ export function createNarrationStudioController(deps) {
 
       const textInput = row.querySelector(".cue-text-input");
       if (textInput) {
-        syncCueTextareaHeight(textInput);
-
-        textInput.addEventListener("input", () => {
-          syncCueTextareaHeight(textInput);
-          // 1) Instant 0ms preview of auto-hold & subsequent cue sync while typing (never re-renders container)
+        const flushTypingSync = () => {
+          if (typingSyncTimer) {
+            clearTimeout(typingSyncTimer);
+            typingSyncTimer = null;
+          }
           const updated = collectNarrationFromUI({ sortByStartTime: false });
           if (studioState.scenarioDetailsCache[studioState.selectedScenario]) {
             studioState.scenarioDetailsCache[studioState.selectedScenario].narration = updated;
@@ -640,14 +703,25 @@ export function createNarrationStudioController(deps) {
               if (jEl) {
                 const cs = ((sc.startMs || 0) / 1000).toFixed(1);
                 const ce = ((sc.endMs || 0) / 1000).toFixed(1);
-                jEl.textContent = `${cs}~${ce}s`;
+                const nextTimeText = `${cs}~${ce}s`;
+                if (jEl.textContent !== nextTimeText) jEl.textContent = nextTimeText;
               }
               const bWrap = rEl.querySelector(".cue-sync-badge-wrap");
-              if (bWrap) bWrap.innerHTML = buildCueSyncBadgeHtml(sc);
+              if (bWrap) {
+                const nextBadgeHtml = buildCueSyncBadgeHtml(sc);
+                if (bWrap.innerHTML !== nextBadgeHtml) bWrap.innerHTML = nextBadgeHtml;
+              }
             });
             deps.renderTimelineVisual?.(studioState.scenarioDetailsCache[studioState.selectedScenario]);
           }
-          // 2) Automatically synthesize modified cue via Edge-TTS silently after 1500ms idle (zero layout impact)
+        };
+
+        textInput.addEventListener("input", () => {
+          syncCueTextareaHeight(textInput);
+          // 1) Debounced 220ms preview of auto-hold & timeline sync while typing (avoids rebuilding 125+ DOM nodes per keystroke)
+          if (typingSyncTimer) clearTimeout(typingSyncTimer);
+          typingSyncTimer = setTimeout(flushTypingSync, 220);
+          // 2) Automatically synthesize modified cue via Edge-TTS silently after 1500ms idle
           const newVal = textInput.value.trim();
           if (newVal && newVal !== row.dataset.lastSyncedText) {
             scheduleAutoSynthesizeAndFit(idx, 1500);
@@ -655,6 +729,7 @@ export function createNarrationStudioController(deps) {
         });
 
         textInput.addEventListener("change", () => {
+          flushTypingSync();
           const newVal = textInput.value.trim();
           if (newVal && newVal !== row.dataset.lastSyncedText) {
             scheduleAutoSynthesizeAndFit(idx, 200);
@@ -664,6 +739,7 @@ export function createNarrationStudioController(deps) {
         textInput.addEventListener("keydown", (e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
+            flushTypingSync();
             const newVal = textInput.value.trim();
             if (newVal && newVal !== row.dataset.lastSyncedText) {
               runAutoSynthesizeAndFitNow(idx);
@@ -770,11 +846,16 @@ export function createNarrationStudioController(deps) {
       container.dataset.resizeObserverBound = "1";
       let lastCueListWidth = 0;
       const cuesRo = new ResizeObserver((entries) => {
+        if (document.body.classList.contains("is-resizing-split")) return;
         const rect = entries[0]?.contentRect;
         if (!rect || rect.width <= 0) return;
-        if (Math.abs(rect.width - lastCueListWidth) > 2) {
+        if (Math.abs(rect.width - lastCueListWidth) > 3) {
           lastCueListWidth = rect.width;
-          requestAnimationFrame(syncAllCueTextareaHeights);
+          if (cuesRoTimer) clearTimeout(cuesRoTimer);
+          cuesRoTimer = setTimeout(() => {
+            cuesRoTimer = null;
+            requestAnimationFrame(syncAllCueTextareaHeights);
+          }, 120);
         }
       });
       cuesRo.observe(container);
@@ -916,7 +997,6 @@ export function createNarrationStudioController(deps) {
       };
     }
 
-    const briefHintVal = (document.getElementById("narration-brief-hint")?.value || "").trim();
     return {
       slug: studioState.selectedScenario,
       style: styleSelect ? styleSelect.value : existing.style || "manual",
@@ -926,7 +1006,8 @@ export function createNarrationStudioController(deps) {
       enabled: enabledToggle ? enabledToggle.checked : true,
       showSubtitles: subtitleToggle ? subtitleToggle.checked : true,
       showIntroToc,
-      ...(briefHintVal ? { briefHint: briefHintVal } : {}),
+      subtitleStyle: readSubtitleStyleFromUI(existing.subtitleStyle),
+      ...(existing.briefHint ? { briefHint: existing.briefHint } : {}),
       ...(introToc ? { introToc } : {}),
       ...(existing.siteBrand ? { siteBrand: existing.siteBrand } : {}),
       ...(existing.introBakedIntoVideo !== undefined ? { introBakedIntoVideo: existing.introBakedIntoVideo } : {}),
@@ -951,7 +1032,20 @@ export function createNarrationStudioController(deps) {
     const enabled = document.getElementById("narration-enabled-toggle")?.checked ?? true;
     const showSubtitles = document.getElementById("narration-subtitle-toggle")?.checked ?? true;
     const showIntroToc = document.getElementById("narration-toc-toggle")?.checked ?? true;
-    const briefHint = (document.getElementById("narration-brief-hint")?.value || "").trim();
+    const cachedDetails = studioState.scenarioDetailsCache[studioState.selectedScenario];
+    const existingIntent = cachedDetails?.narration?.briefHint || cachedDetails?.browsePlan?.videoIntent || "";
+    const promptResult = await showAppPrompt(
+      "이 영상에서 강조할 의도나 시청 대상을 적어주시면 대본과 오프닝 목차에 반영합니다. (비워두고 바로 생성할 수도 있습니다)",
+      {
+        title: "✨ AI 대본 생성 — 영상 의도 (선택)",
+        defaultValue: existingIntent,
+        placeholder: "예: 신입사원에게 전자결재 기안~상신 절차와 결재선 지정 주의사항 안내",
+        okText: "대본 생성 시작",
+        cancelText: "취소",
+      }
+    );
+    if (promptResult === null) return;
+    const briefHint = promptResult.trim();
 
     if (btn) {
       btn.disabled = true;
@@ -981,6 +1075,7 @@ export function createNarrationStudioController(deps) {
           studioState.scenarioDetailsCache[studioState.selectedScenario].editPlan.narration = data.narration;
         }
         deps.syncScenarioTimelineInMemory?.(studioState.scenarioDetailsCache[studioState.selectedScenario]);
+        syncVideoIntentInClientCache(studioState.selectedScenario, briefHint);
         if (!deps.isBlurEditingBusy?.()) {
           deps.loadBlurRegionsForScenario?.(studioState.selectedScenario, studioState.scenarioDetailsCache[studioState.selectedScenario].editPlan?.blurRegions);
         }
@@ -1188,6 +1283,7 @@ export function createNarrationStudioController(deps) {
           studioState.scenarioDetailsCache[studioState.selectedScenario].editPlan.narration = data.narration;
         }
         deps.syncScenarioTimelineInMemory?.(studioState.scenarioDetailsCache[studioState.selectedScenario]);
+        syncVideoIntentInClientCache(studioState.selectedScenario, data.narration?.briefHint || narration?.briefHint || "");
         deps.loadBlurRegionsForScenario?.(studioState.selectedScenario, studioState.scenarioDetailsCache[studioState.selectedScenario].editPlan?.blurRegions);
         if (
           (data.narration?._bakedSlideSig && data.narration._bakedSlideSig !== prevSig) ||
@@ -1226,6 +1322,39 @@ export function createNarrationStudioController(deps) {
 
   let cachedNarrationStyleGuide = null;
 
+  const STYLE_RULE_PRESETS = [
+    {
+      label: "선택 옵션은 '~할 수 있습니다'",
+      rule: "선택 가능한 필터·정렬·보기 옵션은 시연 선택값을 단정하지 말고 '~할 수 있습니다'로 안내한다.",
+    },
+    {
+      label: "단순 창 닫기·복귀 생략",
+      rule: "단순 창/패널 닫기나 홈 복귀 동작은 별도 문장으로 중계하지 않는다.",
+    },
+    {
+      label: "화면 버튼·메뉴명 그대로",
+      rule: "화면에 표시된 한국어 버튼명·메뉴명을 임의로 바꾸지 않고 그대로 사용한다.",
+    },
+    {
+      label: "초보자 눈높이 개념 설명",
+      rule: "새 메뉴에 진입할 때는 기능을 왜 쓰는지 초보자도 이해할 수 있게 쉽게 설명한다.",
+    },
+  ];
+
+  function syncVideoIntentInClientCache(slug, intentVal) {
+    if (!slug) return;
+    const trimmed = String(intentVal || "").trim();
+    const cached = studioState.scenarioDetailsCache[slug];
+    if (cached?.browsePlan) {
+      cached.browsePlan.videoIntent = trimmed;
+    }
+    if (studioState.currentSlug === slug && studioState.currentPlan) {
+      studioState.currentPlan.videoIntent = trimmed;
+      const planIntentEl = document.getElementById("plan-video-intent");
+      if (planIntentEl) planIntentEl.value = trimmed;
+    }
+  }
+
   function renderNarrationLintBanner(report) {
     const el = document.getElementById("narration-lint-banner");
     if (!el) return;
@@ -1260,29 +1389,164 @@ export function createNarrationStudioController(deps) {
   }
 
   function renderStyleGuideDrawerContent(drawer, guide) {
-    const glossaryText = (guide.glossary || []).map((g) => `${g.from} => ${g.to}`).join("\n");
-    const rulesText = (guide.customRules || []).join("\n");
-    const examplesCount = (guide.examples || []).length;
+    const glossaryList = Array.isArray(guide.glossary) && guide.glossary.length > 0
+      ? guide.glossary
+      : [{ from: "", to: "" }];
+    const customRulesList = Array.isArray(guide.customRules) ? guide.customRules : [];
+    const rulesText = customRulesList.join("\n");
+    const workingExamples = Array.isArray(guide.examples) ? guide.examples.map((ex) => ({ ...ex })) : [];
+
+    const buildGlossaryRowHtml = (fromVal = "", toVal = "") => `
+      <div class="style-glossary-row">
+        <input type="text" class="style-glossary-input sg-from" value="${escapeHtmlAttr(fromVal)}" placeholder="원래 단어 (예: 타임라인)" />
+        <span class="style-glossary-arrow" aria-hidden="true">→</span>
+        <input type="text" class="style-glossary-input sg-to" value="${escapeHtmlAttr(toVal)}" placeholder="바꿀 단어 (예: 진행내역)" />
+        <button type="button" class="btn btn-sm btn-inspector-ghost style-glossary-del" title="이 용어 행 삭제">✕</button>
+      </div>
+    `;
+
+    const buildExampleCardHtml = (ex, idx) => `
+      <div class="style-guide-example-card" data-example-idx="${idx}">
+        <div class="style-guide-example-body">
+          <div class="style-guide-example-line"><span class="ex-tag ex-before">이전</span><span>${escapeHtmlAttr(ex.orig || "")}</span></div>
+          <div class="style-guide-example-line"><span class="ex-tag ex-after">수정</span><span>${escapeHtmlAttr(ex.edit || "")}</span></div>
+          ${ex.note ? `<div class="style-guide-example-note">${escapeHtmlAttr(ex.note)}</div>` : ""}
+        </div>
+        <button type="button" class="btn btn-sm btn-inspector-ghost style-guide-example-del" data-example-idx="${idx}" title="이 수정 예시 삭제">✕</button>
+      </div>
+    `;
+
+    const activeRulesSet = new Set(customRulesList.map((r) => String(r || "").trim()).filter(Boolean));
 
     drawer.innerHTML = `
       <div class="style-guide-head">
-        <div class="style-guide-title">✨ 누적 스타일 학습 가이드 (Few-Shot 예시 ${examplesCount}쌍 적용 중)</div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm btn-inspector-subtle" id="btn-extract-style-guide">📥 내 수정 이력에서 자동 추출</button>
-          <button type="button" class="btn btn-sm btn-primary" id="btn-save-style-guide">💾 스타일 가이드 저장</button>
+        <div class="style-guide-title-wrap">
+          <div class="style-guide-title">📝 공통 용어·말투 규칙</div>
+          <span class="style-guide-scope-badge">전체 시나리오 공용</span>
+        </div>
+        <div class="style-guide-head-actions">
+          <button type="button" class="btn btn-sm btn-inspector-subtle" id="btn-extract-style-guide" title="내가 직접 수정한 기존 대본 이력에서 자주 쓴 용어와 말투 예시를 자동으로 가져옵니다">📥 수정 이력 불러오기</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-save-style-guide">💾 규칙 저장</button>
         </div>
       </div>
-      <div class="style-guide-grid">
-        <div class="style-guide-field">
-          <label>용어 통일 사전 (한 줄에 <code>원래말 => 바꿀말</code>)</label>
-          <textarea id="style-guide-glossary" class="style-guide-textarea" placeholder="타임라인 => 진행내역&#10;협업 모듈 => 협업 도구">${escapeHtmlAttr(glossaryText)}</textarea>
+      <div class="style-guide-desc">모든 시나리오의 <strong>[AI 대본 생성]</strong> 시 공통 적용됩니다. 저장 후 대본을 새로 생성하면 반영됩니다.</div>
+
+      <div class="style-guide-section">
+        <div class="style-guide-section-head">
+          <label>용어 통일 사전 <span class="style-guide-hint">(화면·회사 용어에 맞게 자동 치환)</span></label>
+          <button type="button" class="btn btn-sm btn-inspector-ghost style-glossary-add-btn" id="btn-add-style-glossary-row">+ 용어 추가</button>
         </div>
-        <div class="style-guide-field">
-          <label>선호 문체 규칙 (한 줄에 하나씩)</label>
-          <textarea id="style-guide-rules" class="style-guide-textarea" placeholder="선택 가능한 필터·정렬 옵션은 '~할 수 있습니다'로 안내한다.">${escapeHtmlAttr(rulesText)}</textarea>
+        <div class="style-glossary-rows" id="style-glossary-rows">
+          ${glossaryList.map((g) => buildGlossaryRowHtml(g.from || "", g.to || "")).join("")}
         </div>
       </div>
+
+      <div class="style-guide-section">
+        <label>말투·작성 규칙 <span class="style-guide-hint">(자주 쓰는 규칙을 클릭하거나 아래에 직접 입력)</span></label>
+        <div class="style-rule-presets" id="style-rule-presets">
+          ${STYLE_RULE_PRESETS.map((p, idx) => {
+            const isAdded = activeRulesSet.has(p.rule);
+            return `<button type="button" class="style-rule-preset-chip${isAdded ? " is-added" : ""}" data-preset-idx="${idx}" title="${escapeHtmlAttr(p.rule)}">${isAdded ? "✓ " : "+ "}${escapeHtmlAttr(p.label)}</button>`;
+          }).join("")}
+        </div>
+        <textarea id="style-guide-rules" class="style-guide-textarea" placeholder="한 줄에 규칙 하나씩 입력 (예: 선택 가능한 옵션은 '~할 수 있습니다'로 안내한다.)">${escapeHtmlAttr(rulesText)}</textarea>
+      </div>
+
+      <details class="style-guide-examples-details">
+        <summary>참고할 수정 예시 (<span id="style-examples-count">${workingExamples.length}</span>건) — 내가 고친 문장 말투를 AI가 참고합니다</summary>
+        <div class="style-guide-example-list" id="style-guide-example-list">
+          ${workingExamples.length > 0
+            ? workingExamples.map((ex, idx) => buildExampleCardHtml(ex, idx)).join("")
+            : `<div class="style-guide-examples-empty">아직 불러온 예시가 없습니다. 대본을 직접 다듬은 뒤 [수정 이력 불러오기]를 눌러보세요.</div>`}
+        </div>
+      </details>
     `;
+
+    const rowsWrap = drawer.querySelector("#style-glossary-rows");
+    const bindRowDelete = (rowEl) => {
+      rowEl.querySelector(".style-glossary-del")?.addEventListener("click", () => {
+        if (rowsWrap.querySelectorAll(".style-glossary-row").length <= 1) {
+          rowEl.querySelectorAll("input").forEach((inp) => { inp.value = ""; });
+          return;
+        }
+        rowEl.remove();
+      });
+    };
+    rowsWrap?.querySelectorAll(".style-glossary-row").forEach(bindRowDelete);
+
+    drawer.querySelector("#btn-add-style-glossary-row")?.addEventListener("click", () => {
+      if (!rowsWrap) return;
+      const tmp = document.createElement("div");
+      tmp.innerHTML = buildGlossaryRowHtml("", "");
+      const newRow = tmp.firstElementChild;
+      if (newRow) {
+        rowsWrap.appendChild(newRow);
+        bindRowDelete(newRow);
+        newRow.querySelector(".sg-from")?.focus();
+      }
+    });
+
+    const rulesTextarea = drawer.querySelector("#style-guide-rules");
+    const syncPresetChipsState = () => {
+      const currentLines = new Set(
+        (rulesTextarea?.value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+      );
+      drawer.querySelectorAll(".style-rule-preset-chip").forEach((chip) => {
+        const idx = Number(chip.dataset.presetIdx);
+        const preset = STYLE_RULE_PRESETS[idx];
+        if (!preset) return;
+        const added = currentLines.has(preset.rule);
+        chip.classList.toggle("is-added", added);
+        chip.textContent = `${added ? "✓ " : "+ "}${preset.label}`;
+      });
+    };
+    rulesTextarea?.addEventListener("input", syncPresetChipsState);
+    drawer.querySelectorAll(".style-rule-preset-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const idx = Number(chip.dataset.presetIdx);
+        const preset = STYLE_RULE_PRESETS[idx];
+        if (!preset || !rulesTextarea) return;
+        const lines = rulesTextarea.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const existingIdx = lines.indexOf(preset.rule);
+        if (existingIdx >= 0) {
+          lines.splice(existingIdx, 1);
+        } else {
+          lines.push(preset.rule);
+        }
+        rulesTextarea.value = lines.join("\n");
+        syncPresetChipsState();
+      });
+    });
+
+    const examplesListEl = drawer.querySelector("#style-guide-example-list");
+    const examplesCountEl = drawer.querySelector("#style-examples-count");
+    const refreshExamplesList = () => {
+      if (examplesCountEl) examplesCountEl.textContent = String(workingExamples.length);
+      if (!examplesListEl) return;
+      if (workingExamples.length === 0) {
+        examplesListEl.innerHTML = `<div class="style-guide-examples-empty">참고할 예시가 없습니다. [규칙 저장]을 누르면 반영됩니다.</div>`;
+        return;
+      }
+      examplesListEl.innerHTML = workingExamples.map((ex, idx) => buildExampleCardHtml(ex, idx)).join("");
+      examplesListEl.querySelectorAll(".style-guide-example-del").forEach((delBtn) => {
+        delBtn.addEventListener("click", () => {
+          const rmIdx = Number(delBtn.dataset.exampleIdx);
+          if (Number.isFinite(rmIdx) && rmIdx >= 0 && rmIdx < workingExamples.length) {
+            workingExamples.splice(rmIdx, 1);
+            refreshExamplesList();
+          }
+        });
+      });
+    };
+    examplesListEl?.querySelectorAll(".style-guide-example-del").forEach((delBtn) => {
+      delBtn.addEventListener("click", () => {
+        const rmIdx = Number(delBtn.dataset.exampleIdx);
+        if (Number.isFinite(rmIdx) && rmIdx >= 0 && rmIdx < workingExamples.length) {
+          workingExamples.splice(rmIdx, 1);
+          refreshExamplesList();
+        }
+      });
+    });
 
     drawer.querySelector("#btn-extract-style-guide")?.addEventListener("click", async () => {
       const btn = drawer.querySelector("#btn-extract-style-guide");
@@ -1290,31 +1554,25 @@ export function createNarrationStudioController(deps) {
       try {
         const res = await fetch("/api/narration-style/extract", { method: "POST" });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "추출 실패");
+        if (!res.ok) throw new Error(data.error || "불러오기 실패");
         cachedNarrationStyleGuide = data.guide;
         renderStyleGuideDrawerContent(drawer, data.guide);
-        showAppAlert(`${data.scannedScenarios}개 수정 이력 시나리오에서 예시 ${data.extractedExamplesCount}쌍과 용어 사전을 학습했습니다.`);
+        showAppAlert(`${data.scannedScenarios}개 시나리오의 수정 이력에서 참고 예시 ${data.extractedExamplesCount}건과 용어 사전을 불러왔습니다.`);
       } catch (err) {
-        showAppAlert(`스타일 추출 실패: ${err.message}`);
+        showAppAlert(`수정 이력 불러오기 실패: ${err.message}`);
       } finally {
         if (btn) btn.disabled = false;
       }
     });
 
     drawer.querySelector("#btn-save-style-guide")?.addEventListener("click", async () => {
-      const rawGlossary = drawer.querySelector("#style-guide-glossary")?.value || "";
-      const rawRules = drawer.querySelector("#style-guide-rules")?.value || "";
-      const glossary = rawGlossary
-        .split(/\r?\n/)
-        .map((line) => {
-          const parts = line.split("=>");
-          if (parts.length < 2) return null;
-          const from = parts[0].trim();
-          const to = parts.slice(1).join("=>").trim();
-          return from && to ? { from, to } : null;
-        })
-        .filter(Boolean);
-      const customRules = rawRules
+      const glossary = Array.from(drawer.querySelectorAll(".style-glossary-row"))
+        .map((row) => ({
+          from: (row.querySelector(".sg-from")?.value || "").trim(),
+          to: (row.querySelector(".sg-to")?.value || "").trim(),
+        }))
+        .filter((g) => g.from && g.to);
+      const customRules = (rulesTextarea?.value || "")
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
@@ -1326,14 +1584,14 @@ export function createNarrationStudioController(deps) {
           body: JSON.stringify({
             glossary,
             customRules,
-            examples: cachedNarrationStyleGuide?.examples || [],
+            examples: workingExamples,
           }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "저장 실패");
         cachedNarrationStyleGuide = data.guide;
         renderStyleGuideDrawerContent(drawer, data.guide);
-        showAppAlert("스타일 가이드가 저장되었습니다. 다음 [AI 대본 생성]부터 자동 반영됩니다.");
+        showAppAlert("공통 용어·말투 규칙이 저장되었습니다. 다음 [AI 대본 생성]부터 자동 반영됩니다.");
       } catch (err) {
         showAppAlert(`저장 실패: ${err.message}`);
       }
@@ -1401,6 +1659,66 @@ export function createNarrationStudioController(deps) {
       }
     });
 
+    const subOpacityRange = document.getElementById("narration-sub-opacity-range");
+    const subOpacityVal = document.getElementById("narration-sub-opacity-val");
+    if (subOpacityRange) {
+      subOpacityRange.addEventListener("input", () => {
+        if (subOpacityVal) subOpacityVal.textContent = `${subOpacityRange.value}%`;
+        if (!studioState.selectedScenario || !studioState.scenarioDetailsCache[studioState.selectedScenario]) return;
+        const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
+        if (details.narration) {
+          details.narration.subtitleStyle = readSubtitleStyleFromUI(details.narration.subtitleStyle);
+          if (details.editPlan?.narration) details.editPlan.narration.subtitleStyle = details.narration.subtitleStyle;
+          deps.updateVideoPlaybackSync?.();
+        }
+      });
+    }
+
+    for (const subCtrlId of [
+      "narration-sub-pos-select",
+      "narration-sub-align-select",
+      "narration-sub-size-select",
+      "narration-sub-opacity-range",
+      "narration-sub-color-input",
+      "narration-sub-safezone-toggle",
+    ]) {
+      const el = document.getElementById(subCtrlId);
+      if (!el) continue;
+      el.addEventListener("change", () => {
+        if (!studioState.selectedScenario || !studioState.scenarioDetailsCache[studioState.selectedScenario]) return;
+        const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
+        const updated = collectNarrationFromUI({ sortByStartTime: false });
+        details.narration = updated;
+        if (details.editPlan) details.editPlan.narration = updated;
+        deps.updateVideoPlaybackSync?.();
+        deps.updateJsonViewer?.("narration");
+        if (subCtrlId !== "narration-sub-safezone-toggle") {
+          deps.markNarrationUnapplied?.(
+            "자막 위치·스타일이 변경되었습니다. 최종 영상에 반영하려면 [지금 영상에 즉시 반영] 또는 [MP4 렌더링]을 눌러주세요."
+          );
+          saveNarrationTimingQuick();
+        }
+      });
+    }
+
+    const btnResetSubtitleStyle = document.getElementById("btn-reset-subtitle-style");
+    if (btnResetSubtitleStyle) {
+      btnResetSubtitleStyle.addEventListener("click", () => {
+        applySubtitleStyleToUI(null);
+        if (!studioState.selectedScenario || !studioState.scenarioDetailsCache[studioState.selectedScenario]) return;
+        const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
+        const updated = collectNarrationFromUI({ sortByStartTime: false });
+        details.narration = updated;
+        if (details.editPlan) details.editPlan.narration = updated;
+        deps.updateVideoPlaybackSync?.();
+        deps.updateJsonViewer?.("narration");
+        deps.markNarrationUnapplied?.(
+          "자막 위치·스타일이 기본값으로 초기화되었습니다. 최종 영상에 반영하려면 [지금 영상에 즉시 반영] 또는 [MP4 렌더링]을 눌러주세요."
+        );
+        saveNarrationTimingQuick();
+      });
+    }
+
     const btnGenerateNarration = document.getElementById("btn-generate-narration");
     if (btnGenerateNarration) {
       btnGenerateNarration.addEventListener("click", handleGenerateNarration);
@@ -1450,7 +1768,7 @@ export function createNarrationStudioController(deps) {
         const willOpen = drawer.classList.contains("hidden");
         drawer.classList.toggle("hidden", !willOpen);
         btnToggleStyleGuideDrawer.classList.toggle("active", willOpen);
-        btnToggleStyleGuideDrawer.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span>스타일 학습</span> <span class="drawer-caret">${willOpen ? "▴" : "▾"}</span>`;
+        btnToggleStyleGuideDrawer.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span class="drawer-btn-label">용어·말투</span> <span class="drawer-caret">${willOpen ? "▴" : "▾"}</span>`;
         if (willOpen) {
           await loadAndRenderStyleGuideDrawer();
         }

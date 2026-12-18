@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawn, spawnSync } from "child_process";
 import { chromium } from "playwright";
-import type { BlurRegion, IntroTocConfig, MomentsFile, NarrationFile, SiteBrandProfile } from "../types";
+import type { BlurRegion, IntroTocConfig, MomentsFile, NarrationFile, SiteBrandProfile, SubtitleStyleConfig } from "../types";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
 import { computeTimeRegionsAndSyncCues, saveNarrationFile } from "./narrationService";
 import {
@@ -1609,6 +1609,15 @@ export function computeOutputNarrationSignature(
     showIntroToc: narration?.showIntroToc !== false,
     introBakedIntoVideo: Boolean(narration?.introBakedIntoVideo),
     bakedIntroDurationMs: Number(narration?.bakedIntroDurationMs || 0),
+    subtitleStyle: narration?.subtitleStyle
+      ? {
+          verticalPosition: narration.subtitleStyle.verticalPosition || "bottom",
+          horizontalAlign: narration.subtitleStyle.horizontalAlign || "center",
+          fontSize: narration.subtitleStyle.fontSize ?? 25,
+          bgOpacity: narration.subtitleStyle.bgOpacity ?? 0.86,
+          textColor: narration.subtitleStyle.textColor || "#F8FAFC",
+        }
+      : null,
     voice: narration?.voice || "",
     rate: narration?.rate || "",
     pitch: narration?.pitch || "",
@@ -1631,14 +1640,44 @@ export function computeOutputNarrationSignature(
 
 const SUBTITLE_STRIP_HEIGHT = 320;
 
+function computeSubtitleOverlayY(H: number, stripHeight: number, verticalPosition?: string): number {
+  if (verticalPosition === "top") return 0;
+  if (verticalPosition === "middle") return Math.max(0, Math.round((H - stripHeight) / 2));
+  return Math.max(0, H - stripHeight);
+}
+
 async function renderSubtitleStripsBatch(
   cues: Array<{ index: number; text: string; maskExisting?: boolean }>,
   outDir: string,
   width: number = 1920,
-  stripHeight: number = SUBTITLE_STRIP_HEIGHT
+  stripHeight: number = SUBTITLE_STRIP_HEIGHT,
+  subtitleStyle?: SubtitleStyleConfig
 ): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (cues.length === 0) return result;
+
+  const vPos =
+    subtitleStyle?.verticalPosition === "top" || subtitleStyle?.verticalPosition === "middle"
+      ? subtitleStyle.verticalPosition
+      : "bottom";
+  const hAlign =
+    subtitleStyle?.horizontalAlign === "left" || subtitleStyle?.horizontalAlign === "right"
+      ? subtitleStyle.horizontalAlign
+      : "center";
+  const justifyCss = hAlign === "left" ? "flex-start" : hAlign === "right" ? "flex-end" : "center";
+  const alignCss = vPos === "top" ? "flex-start" : vPos === "middle" ? "center" : "flex-end";
+  const padCss = vPos === "top" ? "24px 48px 0 48px" : vPos === "middle" ? "0 48px" : "0 48px 36px 48px";
+  const baseFontPx =
+    subtitleStyle?.fontSize !== undefined
+      ? Math.min(37, Math.max(18, Math.round(Number(subtitleStyle.fontSize) * 1.08)))
+      : 27;
+  const bgOpacity = Math.min(1, Math.max(0, subtitleStyle?.bgOpacity ?? 0.86));
+  const textColor = /^#[0-9a-fA-F]{6}$/.test(String(subtitleStyle?.textColor || ""))
+    ? String(subtitleStyle!.textColor)
+    : "#F8FAFC";
+  const boxBorder = bgOpacity > 0.08 ? "1px solid rgba(148, 163, 184, 0.32)" : "none";
+  const boxShadow = bgOpacity > 0.08 ? "0 12px 32px rgba(0, 0, 0, 0.45)" : "none";
+  const textShadow = bgOpacity < 0.35 ? "0 2px 8px rgba(0, 0, 0, 0.92)" : "none";
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -1660,27 +1699,28 @@ async function renderSubtitleStripsBatch(
     background: transparent;
     overflow: hidden;
     display: flex;
-    justify-content: center;
-    align-items: flex-end;
-    padding: 0 48px 36px 48px;
+    justify-content: ${justifyCss};
+    align-items: ${alignCss};
+    padding: ${padCss};
   }
   html.mask-existing, body.mask-existing {
     background: linear-gradient(180deg, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0) 42%, rgba(15, 23, 42, 0.92) 58%, rgba(15, 23, 42, 0.98) 100%);
   }
   #sub-box {
     max-width: 1320px;
-    background: rgba(15, 23, 42, 0.86);
-    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(15, 23, 42, ${bgOpacity});
+    border: ${boxBorder};
     border-radius: 12px;
     padding: 12px 28px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-    color: #F8FAFC;
+    box-shadow: ${boxShadow};
+    color: ${textColor};
+    text-shadow: ${textShadow};
     font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
-    font-size: 27px;
+    font-size: ${baseFontPx}px;
     font-weight: 600;
     letter-spacing: -0.01em;
     line-height: 1.42;
-    text-align: center;
+    text-align: ${hAlign};
     word-break: keep-all;
   }
   body.mask-existing #sub-box {
@@ -1703,9 +1743,9 @@ async function renderSubtitleStripsBatch(
           document.documentElement.classList.toggle("mask-existing", Boolean(${Boolean(item.maskExisting)}));
           document.body.classList.toggle("mask-existing", Boolean(${Boolean(item.maskExisting)}));
           const box = document.getElementById("sub-box");
-          box.style.fontSize = "27px";
+          box.style.fontSize = "${baseFontPx}px";
           box.textContent = ${JSON.stringify(item.text)};
-          let fs = 27;
+          let fs = ${baseFontPx};
           while (box.scrollHeight > ${maxAvailHeight} && fs > 18) {
             fs -= 1;
             box.style.fontSize = fs + "px";
@@ -2353,7 +2393,8 @@ async function fastApplyMergedScenarioNarration(
             })),
             sDir,
             W,
-            stripHeight
+            stripHeight,
+            narration.subtitleStyle
           )
         : new Map<number, string>();
     for (const p of stripMap.values()) {
@@ -2532,7 +2573,7 @@ async function fastApplyMergedScenarioNarration(
           item.holdSec > 0.04 ? `,tpad=stop_mode=clone:stop_duration=${item.holdSec.toFixed(3)}` : "";
 
         if (subIn >= 0) {
-          const yPos = Math.max(0, H - stripHeight);
+          const yPos = computeSubtitleOverlayY(H, stripHeight, narration.subtitleStyle?.verticalPosition);
           fParts.push(
             `[0:v]trim=start=${relStart.toFixed(3)}:duration=${vSpan.toFixed(3)},setpts=PTS-STARTPTS${tpadStr},fps=${fps},scale=${W}:${H},format=${pixFmt}[vc_raw_${p}]`
           );
@@ -2793,7 +2834,8 @@ export async function fastApplyNarrationToRenderedMp4(
         cuesToRender.map((c) => ({ index: c.index, text: c.text })),
         sDir,
         W,
-        stripHeight
+        stripHeight,
+        narration.subtitleStyle
       );
 
       for (const c of cuesToRender) {
@@ -2983,7 +3025,7 @@ export async function fastApplyNarrationToRenderedMp4(
     if (subtitleInputs.length > 0) {
       subtitleInputs.forEach((sub, idx) => {
         const nextLabel = `[v_sub_${idx}]`;
-        const yPos = Math.max(0, H - stripHeight);
+        const yPos = computeSubtitleOverlayY(H, stripHeight, narration.subtitleStyle?.verticalPosition);
         filterParts.push(
           `${currentVideoLabel}[${sub.inputIdx}:v]overlay=0:${yPos}:enable='between(t,${sub.startSec},${sub.endSec})'${nextLabel}`
         );
@@ -3241,7 +3283,8 @@ export async function fastApplyPartialBlurToOutputMp4(params: {
         overlappingCues.map((c) => ({ index: c.index, text: c.text })),
         workDir,
         W,
-        stripHeight
+        stripHeight,
+        narration.subtitleStyle
       );
       overlappingCues.forEach((sub, idx) => {
         const pngPath = stripMap.get(sub.index);
@@ -3251,7 +3294,7 @@ export async function fastApplyPartialBlurToOutputMp4(params: {
           inputArgs.push("-i", pngPath);
           const subStartRel = Math.max(0, sub.startSec - kPrevSec);
           const subEndRel = Math.max(subStartRel + 0.05, Math.min(kNextSec - kPrevSec + 0.1, sub.endSec - kPrevSec));
-          const yPos = Math.max(0, H - stripHeight);
+          const yPos = computeSubtitleOverlayY(H, stripHeight, narration.subtitleStyle?.verticalPosition);
           const nextLbl = `[v_mid_sub_${idx}]`;
           filterParts.push(
             `${currentLabel}[${inIdx}:v]overlay=0:${yPos}:enable='between(t,${subStartRel.toFixed(3)},${subEndRel.toFixed(3)})'${nextLbl}`

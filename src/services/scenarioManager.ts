@@ -554,6 +554,14 @@ export function saveBrowsePlan(slug: string, plan: BrowsePlan) {
 
   const wasLocked = isScenarioLocked(slug);
   const { plan: sanitized } = sanitizeBrowsePlan(plan);
+  if (typeof sanitized.videoIntent === "string") {
+    const trimmedIntent = sanitized.videoIntent.trim();
+    if (trimmedIntent) {
+      sanitized.videoIntent = trimmedIntent;
+    } else {
+      delete sanitized.videoIntent;
+    }
+  }
   if (wasLocked && plan.locked !== false) {
     sanitized.locked = true;
   }

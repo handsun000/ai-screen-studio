@@ -195,14 +195,6 @@ export function createSettingsAiController(deps) {
     const authData = studioState.latestAuthStatusData || {};
     const effectiveUrl = (targetBaseUrlInput?.value || authData.targetBaseUrl || "").trim();
     const hasSession = Boolean(authData.hasAuthSession);
-    const autoConfigured = Boolean(authData.autoLoginConfigured);
-    const autoHosts = Array.isArray(authData.autoLoginHosts) ? authData.autoLoginHosts : [];
-    const autoHostsText =
-      autoConfigured && autoHosts.length > 0
-        ? `설정됨 (${autoHosts.join(", ")})`
-        : autoConfigured
-          ? "설정됨"
-          : "미설정";
 
     const overlay = document.createElement("div");
     overlay.className = "fluent-dialog-overlay";
@@ -235,14 +227,10 @@ export function createSettingsAiController(deps) {
               <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">마지막 저장</span>
               <span id="auth-modal-updated-text" style="color:var(--text-2);font-family:var(--font-mono);">${escapeHtmlAttr(formatAuthTimestamp(authData.authSessionUpdatedAt))}</span>
             </div>
-            <div style="display:flex;gap:10px;align-items:baseline;">
-              <span style="min-width:96px;color:var(--text-3);font-weight:600;flex-shrink:0;">.env 자동로그인</span>
-              <span style="color:${autoConfigured ? "var(--ok)" : "var(--text-3)"};font-family:var(--font-mono);">${escapeHtmlAttr(autoHostsText)}</span>
-            </div>
           </div>
 
           <div style="font-size:11.5px;color:var(--text-2);line-height:1.45;margin-bottom:10px;">
-            ※ 녹화 및 스포이드 실행 시 저장된 세션이 자동 적용됩니다. <strong>[${hasSession ? "수동 로그인 / 계정 변경" : "로그인 창 열기"}]</strong>를 누를 때만 새 로그인 브라우저 창이 열립니다.
+            ※ 녹화 및 스포이드 실행 시 저장된 세션이 자동 적용됩니다. <strong>[${hasSession ? "로그인 / 계정 변경" : "로그인 창 열기"}]</strong>를 누를 때만 새 로그인 브라우저 창이 열립니다.
           </div>
 
           <div id="auth-modal-check-result" style="font-size:11.5px;color:var(--text-3);font-family:var(--font-mono);background:var(--layer);border:1px solid var(--stroke);border-radius:var(--r-ctl);padding:8px 10px;min-height:32px;display:flex;align-items:center;">
@@ -252,8 +240,7 @@ export function createSettingsAiController(deps) {
         <div class="fluent-dialog-footer" style="display:flex;align-items:center;justify-content:space-between;padding:10px 20px;gap:8px;flex-wrap:wrap;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-auth-check-valid" style="white-space:nowrap;">${uiIcon("search", "xs")}<span>세션 유효성 확인</span></button>
-            ${autoConfigured ? `<button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-auth-auto-renew" style="white-space:nowrap;">${uiIcon("bot", "xs")}<span>자동 재로그인 (.env)</span></button>` : ""}
-            <button type="button" class="btn btn-sm btn-primary btn-inline-icon" id="btn-auth-manual-login" style="white-space:nowrap;">${uiIcon("key", "xs")}<span>${hasSession ? "수동 로그인 / 계정 변경" : "로그인 창 열기"}</span></button>
+            <button type="button" class="btn btn-sm btn-primary btn-inline-icon" id="btn-auth-manual-login" style="white-space:nowrap;">${uiIcon("key", "xs")}<span>${hasSession ? "로그인 / 계정 변경" : "로그인 창 열기"}</span></button>
           </div>
           <button type="button" class="btn btn-sm btn-secondary" id="btn-ok-auth-modal" style="margin-left:auto;white-space:nowrap;">닫기</button>
         </div>
@@ -267,7 +254,6 @@ export function createSettingsAiController(deps) {
     const updatedEl = overlay.querySelector("#auth-modal-updated-text");
     const resultEl = overlay.querySelector("#auth-modal-check-result");
     const btnCheck = overlay.querySelector("#btn-auth-check-valid");
-    const btnAuto = overlay.querySelector("#btn-auth-auto-renew");
     const btnManual = overlay.querySelector("#btn-auth-manual-login");
 
     const updateModalState = (ok, info = {}) => {
@@ -323,35 +309,6 @@ export function createSettingsAiController(deps) {
       } finally {
         btnCheck.disabled = false;
         btnCheck.innerHTML = `${uiIcon("search", "xs")}<span>세션 유효성 확인</span>`;
-      }
-    });
-
-    btnAuto?.addEventListener("click", async () => {
-      if (!resultEl) return;
-      btnAuto.disabled = true;
-      btnAuto.innerHTML = `${uiIcon("clock", "xs")}<span>자동 갱신 중...</span>`;
-      resultEl.style.color = "var(--accent)";
-      resultEl.textContent = ".env 계정으로 백그라운드 자동 로그인을 시도하고 있습니다...";
-      try {
-        const res = await fetch("/api/auth/auto-login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: effectiveUrl || undefined }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          throw new Error(data.message || data.error || "자동 로그인 실패");
-        }
-        updateModalState(true, data);
-        resultEl.style.color = "var(--ok)";
-        resultEl.textContent = data.message;
-        await fetchStatus();
-      } catch (err) {
-        resultEl.style.color = "var(--fail)";
-        resultEl.textContent = err.message;
-      } finally {
-        btnAuto.disabled = false;
-        btnAuto.innerHTML = `${uiIcon("bot", "xs")}<span>자동 재로그인 (.env)</span>`;
       }
     });
 

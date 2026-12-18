@@ -4,29 +4,19 @@
 
 ---
 
-## 1. 현재 Git 및 브랜치 상태 (2026-12-07 기준)
+## 1. 현재 Git 및 브랜치 상태 (2026-12-18 기준)
 
-* **활성 브랜치**: `groupware` (`v0.3.1` 커밋 정리 완료)
-* **로컬 전용 시나리오 폴더 (`.gitignore` 제외)**:
-  * `data/ai_gw_ak4/`, `data/merge2/`, `data/unified-search-ai-summary/`, `data/test-2-4-ai-search/`
-
----
-
-## 2. 최근 완료된 작업 요약 (v0.3.1)
-
-1. **중첩 팝업(2단 이상) 닫기 안정화 및 테스트**:
-   * 팝업1 → 팝업2 → 팝업2 닫기 시 직전 부모(`popup1`) 복귀(`recordedPageStack`), 중복 `closePopup` 방지(`skipDuplicateClosePopup`), `pendingPopupSettlement`, `.layer_pop` z-index 스코핑 적용.
-2. **영상 합치기 실시간 진행률 & 중지 UI/API 구현**:
-   * `ffmpeg -progress pipe:1` 진행률 SSE(`studio-job-progress` / `"video-merge"`)와 병합 드로어/플로팅 도크 중지 버튼 연동.
-3. **장문 대본 자막 상단 잘림 해결**:
-   * `slideVideoComposer.ts` 자막 스트립 높이를 `320px`(`SUBTITLE_STRIP_HEIGHT`)로 상향 및 초장문 자동 폰트 축소 적용.
-4. **표지 슬라이드 사이트 브랜드 일관성 및 비-그룹웨어 범용화**:
-   * `resolveCoverSlideCopy(siteBrand)` 도입으로 `buildCoverSlideHtmlDocument`, `mergeAsChaptersVideo`, `fastApplyMergedScenarioNarration`, `narrationService.ts`, `IntroTocOverlay.tsx`, `dashboard/app.js`에서 `"그룹웨어 사용 매뉴얼"` 하드코딩 제거.
-   * 기존 캐싱된 그룹웨어 사이트(`gw.bc.ac.kr` 등)의 표지는 동일하게 유지하고, 비-그룹웨어 사이트(`TodoMVC`, `GitHub` 등)는 각 사이트 최초 추출 `manualBadge`가 표지에 반영되도록 개선.
+* **배포 버전**: `v0.4.0` (`package.json`, `package-lock.json`, 태그 `v0.4.0`)
+* **브랜치**: `groupware` ↔ `main` 동기화 및 `origin` 푸시 완료
+* **GitHub Releases**: `.github/workflows/release.yml`에서 `v*` 태그 푸시 시 Windows NSIS 인스톨러(`Screen Demo Studio Setup <version>.exe`) 자동 빌드·게시
+* **로컬 전용 시나리오 데이터**: `data/` 아래 로컬 작업/녹화 데이터는 커밋에서 제외
 
 ---
 
-## 3. 다음 권장 작업
+## 2. v0.4.0 주요 완료 요약
 
-1. **원격 푸시 / `main` 병합 여부 결정**: `groupware` 브랜치 커밋 확인 후 `origin/groupware` 푸시 및 필요 시 `main` 병합·`v0.3.1` 태그 부여.
-2. **대시보드 UI 확인**: 브라우저(`http://localhost:3333`) 새로고침(`Ctrl+R`) 후 병합 진행률 바·중지 버튼 및 브랜드 표지 미리보기 동작 최종 확인.
+1. **프론트엔드 모듈 분해 & 시간축 단일화**: `dashboard/app.js` → 15개 ES 모듈 분리, `timeline-adapter.js` ↔ `FrameMapper.ts` 동치성 검증, `test:core` `[14/14]` AST/DOM ID 계약 가드 구축.
+2. **스튜디오 P1 UI/UX 고도화**: 3개 탭 버튼 위계 정리 및 클리핑 해소, 타임라인 플레이헤드 핸들·시간 배지, 자막 위치/정렬/크기/색상/투명도/안전영역 커스터마이징 및 설정 초기화, 20분급 시나리오 분할 리사이즈 최적화.
+3. **`🎯 영상 의도` End-to-End & `용어·말투` 드로어**: `browse-plan.json` ↔ `narration.json` 의도 동기화, 목적 칩 4종, `용어·말투` 치환표·규칙 UI.
+4. **Tab 3 `녹화 진행 현황` 모니터 개편**: 5단계 진행 카드·소요 시간·4단계 `건너뜀` 정확 표시, 실시간 진행 내역 피드, 완료 결과 요약 카드, 실패 시 자동 펼침/스크롤 상세 로그 드로어.
+5. **문서 & 배포 파이프라인**: `README.md` 전면 개편, `.github/workflows/release.yml` 추가 및 로컬 `dist/` 인스톨러 빌드 검증 완료.

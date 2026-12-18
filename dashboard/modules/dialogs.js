@@ -193,3 +193,118 @@ export function showAppAlert(message, options = {}) {
 export function showAppConfirm(message, options = {}) {
   return showFluentDialog(message, { ...options, mode: "confirm" });
 }
+
+export function showAppPrompt(message, options = {}) {
+  const rawText = String(message == null ? "" : message).trim();
+  return new Promise((resolve) => {
+    if (typeof activeDialogCleanup === "function") {
+      try {
+        activeDialogCleanup(null);
+      } catch {}
+    }
+    const existing = document.querySelector(".fluent-dialog-overlay");
+    if (existing) existing.remove();
+
+    const overlay = document.createElement("div");
+    overlay.className = "fluent-dialog-overlay";
+
+    const card = document.createElement("div");
+    card.className = "fluent-dialog-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+
+    const header = document.createElement("div");
+    header.className = "fluent-dialog-header";
+
+    const iconEl = document.createElement("div");
+    iconEl.className = "fluent-dialog-icon type-info";
+    iconEl.textContent = "✎";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "fluent-dialog-title";
+    titleEl.textContent = options.title || "입력";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "fluent-dialog-close";
+    closeBtn.title = "닫기 (Esc)";
+    closeBtn.textContent = "✕";
+
+    header.appendChild(iconEl);
+    header.appendChild(titleEl);
+    header.appendChild(closeBtn);
+
+    const body = document.createElement("div");
+    body.className = "fluent-dialog-body";
+    if (rawText) {
+      const desc = document.createElement("div");
+      desc.textContent = rawText;
+      desc.style.marginBottom = "10px";
+      body.appendChild(desc);
+    }
+
+    const textarea = document.createElement("textarea");
+    textarea.className = "fluent-dialog-textarea";
+    textarea.rows = 3;
+    textarea.value = options.defaultValue || "";
+    textarea.placeholder = options.placeholder || "";
+    body.appendChild(textarea);
+
+    const footer = document.createElement("div");
+    footer.className = "fluent-dialog-footer";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-secondary";
+    cancelBtn.textContent = options.cancelText || "취소";
+    footer.appendChild(cancelBtn);
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "btn btn-primary";
+    okBtn.textContent = options.okText || "확인";
+    footer.appendChild(okBtn);
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(footer);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    let settled = false;
+    const cleanup = (result) => {
+      if (settled) return;
+      settled = true;
+      if (activeDialogCleanup === cleanup) {
+        activeDialogCleanup = null;
+      }
+      document.removeEventListener("keydown", onKeyDown, true);
+      overlay.remove();
+      resolve(result);
+    };
+    activeDialogCleanup = cleanup;
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup(null);
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup(textarea.value);
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown, true);
+    okBtn.addEventListener("click", () => cleanup(textarea.value));
+    closeBtn.addEventListener("click", () => cleanup(null));
+    cancelBtn.addEventListener("click", () => cleanup(null));
+
+    setTimeout(() => {
+      textarea.focus();
+      const len = textarea.value.length;
+      textarea.setSelectionRange(len, len);
+    }, 10);
+  });
+}

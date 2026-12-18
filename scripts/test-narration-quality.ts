@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as path from "path";
-import { buildNarrationWindows } from "../src/services/narrationService";
+import {
+  buildNarrationWindows,
+  buildVideoIntentPromptBlock,
+  getNarration,
+  resolveEffectiveVideoIntent,
+  saveNarrationFile,
+} from "../src/services/narrationService";
 import {
   buildStyleGuidePromptBlock,
   extractStyleGuideFromEdits,
@@ -139,6 +145,66 @@ function run() {
     `cue #2 (${cue2Start}ms) should align within 1s of first body click (${firstClick!.timestamp}ms)`
   );
   console.log(`  ✓ ai-agent-verify-manage cue #2 (${(cue2Start / 1000).toFixed(2)}s) aligns with first click (${(firstClick!.timestamp / 1000).toFixed(2)}s)`);
+
+  console.log("\n=== 6. Video Intent Priority, Prompt Injection & Clear Persistence ===");
+  assert.strictEqual(
+    resolveEffectiveVideoIntent("수정 의도", "플랜 의도", "구 의도"),
+    "수정 의도",
+    "explicit options.briefHint should win"
+  );
+  assert.strictEqual(
+    resolveEffectiveVideoIntent("", "플랜 의도", "구 의도"),
+    "",
+    "explicit empty options.briefHint should clear intent"
+  );
+  assert.strictEqual(
+    resolveEffectiveVideoIntent(undefined, "플랜 의도", "구 의도"),
+    "플랜 의도",
+    "browsePlan.videoIntent should win over stale narration.briefHint"
+  );
+  assert.strictEqual(
+    resolveEffectiveVideoIntent(undefined, undefined, "구 의도"),
+    "구 의도",
+    "existing.briefHint should be used as fallback"
+  );
+
+  const promptBlock = buildVideoIntentPromptBlock("결재선 지정 주의사항 강조");
+  assert.ok(promptBlock.includes("[🎯 최우선 기획 기준"), "promptBlock must include priority header");
+  assert.ok(promptBlock.includes("결재선 지정 주의사항 강조"), "promptBlock must include intent text");
+  assert.strictEqual(buildVideoIntentPromptBlock(""), "", "empty intent must produce empty promptBlock");
+
+  const tmpSlug = "__tmp_intent_test__";
+  const tmpDir = path.join(DATA_DIR, tmpSlug);
+  try {
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const baseNar: NarrationFile = {
+      slug: tmpSlug,
+      voice: "ko-KR-SunHiNeural",
+      rate: "+5%",
+      pitch: "+0Hz",
+      style: "manual",
+      enabled: true,
+      showSubtitles: true,
+      showIntroToc: true,
+      briefHint: "초기 의도",
+      updatedAt: new Date().toISOString(),
+      cues: [{ id: 1, startMs: 200, endMs: 2200, videoStartMs: 200, videoEndMs: 2200, text: "테스트 대본" }],
+    };
+    saveNarrationFile(tmpSlug, baseNar);
+    assert.strictEqual(getNarration(tmpSlug)?.briefHint, "초기 의도");
+
+    saveNarrationFile(tmpSlug, { ...baseNar, briefHint: "" });
+    assert.strictEqual(
+      getNarration(tmpSlug)?.briefHint,
+      undefined,
+      "saving with empty briefHint must delete briefHint on disk instead of resurrecting stale value"
+    );
+    console.log("  ✓ Video intent priority, prompt injection & clear persistence verified");
+  } finally {
+    if (fs.existsSync(tmpDir)) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
 
   console.log("\nALL NARRATION QUALITY TESTS PASSED!");
 }

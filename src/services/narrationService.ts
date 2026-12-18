@@ -919,6 +919,24 @@ function getStylePromptInstruction(style: NarrationStyle): string {
   }
 }
 
+export function resolveEffectiveVideoIntent(
+  optionsBriefHint: string | undefined,
+  browsePlanVideoIntent: string | undefined,
+  existingNarrationBriefHint: string | undefined
+): string {
+  if (optionsBriefHint !== undefined) return optionsBriefHint.trim();
+  if (browsePlanVideoIntent !== undefined && browsePlanVideoIntent.trim()) {
+    return browsePlanVideoIntent.trim();
+  }
+  return (existingNarrationBriefHint || "").trim();
+}
+
+export function buildVideoIntentPromptBlock(effectiveBrief: string): string {
+  const trimmed = (effectiveBrief || "").trim();
+  if (!trimmed) return "";
+  return `\n[🎯 최우선 기획 기준 — 사용자가 지정한 이 영상의 의도 및 강조 포인트]\n${trimmed}\n- 오프닝 제목·요약·목차(introToc)와 각 단계 해설(cues)은 반드시 위 영상 의도와 대상 시청자 관점에 맞춰 작성하세요.\n- 위 의도에서 강조한 핵심 절차·주의사항·결과 확인 포인트는 해당 구간에서 분명하게 짚어주고, 의도와 무관한 부차적 클릭은 간결하게 넘어가세요.\n`;
+}
+
 export async function generateNarrationScript(
   slug: string,
   options?: {
@@ -968,14 +986,16 @@ export async function generateNarrationScript(
   let generatedLines: string[] = finalWindows.map((w) => w.fallbackLine);
   let aiIntroTocRaw: any = null;
 
+  const effectiveBrief = resolveEffectiveVideoIntent(
+    options?.briefHint,
+    browsePlan?.videoIntent,
+    existing?.briefHint
+  );
   const config = getConfig();
   const apiKeys = getGeminiApiKeys();
   if (config.aiMode === "cli" || apiKeys.length > 0) {
     const styleInstruction = getStylePromptInstruction(style);
-    const effectiveBrief = options?.briefHint?.trim() || existing?.briefHint?.trim() || "";
-    const briefBlock = effectiveBrief
-      ? `\n[사용자 시나리오 의도 및 강조 포인트 메모]\n${effectiveBrief}\n`
-      : "";
+    const briefBlock = buildVideoIntentPromptBlock(effectiveBrief);
     const styleGuideBlock = buildStyleGuidePromptBlock();
     const prompt = `당신은 웹 애플리케이션 및 업무 시스템("${siteBrand.siteName}", URL: ${siteBrand.originUrl || "웹 서비스"}) 온라인 교육(웨비나/매뉴얼)의 전문 기획자이자 해설 작가입니다.
 
@@ -1173,11 +1193,12 @@ ${JSON.stringify(
     enabled,
     showSubtitles,
     showIntroToc,
+    ...(existing?.subtitleStyle ? { subtitleStyle: existing.subtitleStyle } : {}),
     introToc,
     siteBrand,
     introBakedIntoVideo: false,
     bakedIntroDurationMs: 0,
-    briefHint: options?.briefHint?.trim() || existing?.briefHint || undefined,
+    briefHint: effectiveBrief,
     updatedAt: new Date().toISOString(),
     cues,
   };
@@ -1545,6 +1566,13 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
   }
   if (narration.briefHint === undefined && existingDisk?.briefHint) {
     narration.briefHint = existingDisk.briefHint;
+  } else if (typeof narration.briefHint === "string") {
+    const trimmedBrief = narration.briefHint.trim();
+    if (trimmedBrief) {
+      narration.briefHint = trimmedBrief;
+    } else {
+      delete narration.briefHint;
+    }
   }
   if ((narration as any)._bakedSlideSig === undefined && (existingDisk as any)?._bakedSlideSig) {
     (narration as any)._bakedSlideSig = (existingDisk as any)._bakedSlideSig;

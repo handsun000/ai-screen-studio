@@ -65,10 +65,8 @@ export function createScenarioListController(deps) {
       renderScenarioList();
       deps.populateInsertSourceSelect?.();
 
-      // Auto-select most recent scenario or refresh current scenario if its disk file was updated externally
-      if (!studioState.selectedScenario && studioState.allScenariosList.length > 0) {
-        deps.selectScenario?.(studioState.allScenariosList[0].slug);
-      } else if (studioState.selectedScenario) {
+      // Refresh currently selected scenario only if its disk file was updated externally
+      if (studioState.selectedScenario) {
         const curSummary = studioState.allScenariosList.find((x) => x.slug === studioState.selectedScenario);
         const diskChanged =
           curSummary &&
@@ -804,15 +802,8 @@ export function createScenarioListController(deps) {
         studioState.currentSlug = slug;
         if (document.getElementById("slug-input")) document.getElementById("slug-input").value = slug;
         if (document.getElementById("editor-scenario-select")) document.getElementById("editor-scenario-select").value = slug;
-        const summaryObj = studioState.allScenariosList.find((x) => x.slug === slug);
-        const flowText = summaryObj?.flowSummary || "";
         if (document.getElementById("plan-slug-badge")) {
           document.getElementById("plan-slug-badge").textContent = `${slug}${details.browsePlan.recordedByEyedropper ? " · 스포이드 실측" : ""}`;
-        }
-        if (document.getElementById("explanation-text")) {
-          document.getElementById("explanation-text").textContent = flowText
-            ? `[${slug}] 시나리오를 불러왔습니다. 흐름: ${flowText}`
-            : `기존 시나리오 '${slug}' (${details.browsePlan.actions?.length || 0}개 단계)를 불러왔습니다.`;
         }
         deps.renderActionCards?.();
         deps.syncRecordOptionsUI?.();
@@ -925,6 +916,12 @@ export function createScenarioListController(deps) {
     }
   }
 
+  function resetUiPreferences() {
+    scenarioGroupMode = "domain";
+    collapsedDomainGroups.clear();
+    renderScenarioList();
+  }
+
   return {
     fetchScenarios,
     saveCollapsedDomainGroups,
@@ -936,6 +933,7 @@ export function createScenarioListController(deps) {
     renderScenarioList,
     handleDeleteScenario,
     loadScenarioIntoEditor,
+    resetUiPreferences,
     bindEvents,
   };
 }

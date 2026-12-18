@@ -9,6 +9,15 @@ import {
 } from "./timeline-adapter.js";
 
 export function createTimelinePlayerController(deps) {
+  let cachedTimelineMarkers = [];
+  let cachedMomentCards = [];
+  let cachedTimelineCueBlocks = [];
+  let lastActiveMomentMarkers = [];
+  let lastActiveMomentCard = null;
+  let lastActiveTimelineCueEl = null;
+  let lastActiveCueRowEl = null;
+  let lastActiveChapterTabEl = null;
+
   async function releaseVideoFileLock() {
     if (!document.getElementById("demo-video-player")) return;
     try {
@@ -369,6 +378,11 @@ export function createTimelinePlayerController(deps) {
         }
       }
 
+      const safeZoneEl = document.getElementById("video-safe-zone-overlay");
+      if (safeZoneEl) {
+        safeZoneEl.classList.toggle("hidden", !Boolean(narration?.subtitleStyle?.showSafeZone));
+      }
+
       if (subEl) {
         if (
           narration?.showSubtitles !== false &&
@@ -376,9 +390,37 @@ export function createTimelinePlayerController(deps) {
           speakingCue &&
           speakingCue.text
         ) {
+          const st = narration?.subtitleStyle || {};
+          const vPos = st.verticalPosition === "top" || st.verticalPosition === "middle" ? st.verticalPosition : "bottom";
+          const hAlign = st.horizontalAlign === "left" || st.horizontalAlign === "right" ? st.horizontalAlign : "center";
+          const rawFs = Math.min(34, Math.max(18, Number(st.fontSize) || 25));
+          const previewFs = Math.max(11, Math.min(20, Math.round(rawFs * 0.56)));
+          const bgOp = Math.min(1, Math.max(0, st.bgOpacity ?? 0.86));
+          const txtCol = /^#[0-9a-fA-F]{6}$/.test(String(st.textColor || "")) ? String(st.textColor) : "#F8FAFC";
+
           subEl.classList.remove("hidden");
           subEl.textContent = speakingCue.text;
-          subEl.style.left = "50%";
+          subEl.style.top = vPos === "top" ? "14px" : vPos === "middle" ? "50%" : "auto";
+          subEl.style.bottom = vPos === "bottom" ? "48px" : "auto";
+          if (hAlign === "left") {
+            subEl.style.left = "4%";
+            subEl.style.right = "auto";
+            subEl.style.transform = vPos === "middle" ? "translateY(-50%)" : "none";
+          } else if (hAlign === "right") {
+            subEl.style.left = "auto";
+            subEl.style.right = "4%";
+            subEl.style.transform = vPos === "middle" ? "translateY(-50%)" : "none";
+          } else {
+            subEl.style.left = "50%";
+            subEl.style.right = "auto";
+            subEl.style.transform = vPos === "middle" ? "translate(-50%, -50%)" : "translateX(-50%)";
+          }
+          subEl.style.textAlign = hAlign;
+          subEl.style.fontSize = `${previewFs}px`;
+          subEl.style.background = `rgba(15, 23, 42, ${bgOp})`;
+          subEl.style.border = bgOp > 0.08 ? "1px solid rgba(148, 163, 184, 0.32)" : "none";
+          subEl.style.color = txtCol;
+          subEl.style.textShadow = bgOp < 0.35 ? "0 1px 6px rgba(0, 0, 0, 0.92)" : "none";
           subEl.style.maxWidth = "69%";
         } else {
           subEl.classList.add("hidden");
@@ -426,6 +468,10 @@ export function createTimelinePlayerController(deps) {
     } else {
       if (badgeEl) badgeEl.classList.add("hidden");
       if (subEl) subEl.classList.add("hidden");
+      const safeZoneEl = document.getElementById("video-safe-zone-overlay");
+      if (safeZoneEl) {
+        safeZoneEl.classList.toggle("hidden", !Boolean(narration?.subtitleStyle?.showSafeZone));
+      }
       const tocOverlayEl = document.getElementById("live-intro-toc-overlay");
       if (tocOverlayEl) tocOverlayEl.classList.add("hidden");
     }
@@ -447,73 +493,140 @@ export function createTimelinePlayerController(deps) {
       }
     }
 
-    if (document.getElementById("timeline-playhead") && compTotalMs > 0) {
+    const playheadEl = document.getElementById("timeline-playhead");
+    if (playheadEl && compTotalMs > 0) {
       const pct = Math.min(100, Math.max(0, (compCurMs / compTotalMs) * 100));
-      document.getElementById("timeline-playhead").style.left = `${pct}%`;
+      playheadEl.style.left = `${pct}%`;
+      playheadEl.classList.toggle("flip-time-left", pct > 82);
+      const playheadTimeEl = document.getElementById("timeline-playhead-time");
+      if (playheadTimeEl) {
+        playheadTimeEl.textContent = formatTimecode(displayCurSec);
+      }
       if ((!document.getElementById("demo-video-player").paused || studioState.realtimeHoldState.active) && studioState.timelineZoomLevel > 1.01) {
         scrollTimelineToCompMs(compCurMs, false);
       }
     }
 
-    // Highlight active moment marker on timeline & moment card in step list
-    if (document.getElementById("timeline-track-moments")) {
-      document.getElementById("timeline-track-moments").querySelectorAll(".moment-marker[data-comp-ms]").forEach((mEl) => {
-        const mCompMs = parseFloat(mEl.dataset.compMs || "0");
-        mEl.classList.toggle("active-timeline-moment", Math.abs(compCurMs - mCompMs) <= 650);
-      });
+    // Highlight active moment marker on timeline & moment card in step list (diff-only, zero full-DOM queries)
+    if (cachedTimelineMarkers.length > 0) {
+      const nextActiveMarkers = [];
+      for (let i = 0; i < cachedTimelineMarkers.length; i++) {
+        const item = cachedTimelineMarkers[i];
+        if (Math.abs(compCurMs - item.compMs) <= 650) {
+          nextActiveMarkers.push(item.el);
+        }
+      }
+      for (let i = 0; i < lastActiveMomentMarkers.length; i++) {
+        if (!nextActiveMarkers.includes(lastActiveMomentMarkers[i])) {
+          lastActiveMomentMarkers[i].classList.remove("active-timeline-moment");
+        }
+      }
+      for (let i = 0; i < nextActiveMarkers.length; i++) {
+        if (!lastActiveMomentMarkers.includes(nextActiveMarkers[i])) {
+          nextActiveMarkers[i].classList.add("active-timeline-moment");
+        }
+      }
+      lastActiveMomentMarkers = nextActiveMarkers;
     }
 
-    if (document.getElementById("moments-step-list")) {
-      const cards = document.getElementById("moments-step-list").querySelectorAll(".moment-step-card[data-timestamp-ms]");
+    const momentsPane = document.getElementById("subtab-moments");
+    if (momentsPane && momentsPane.classList.contains("active") && cachedMomentCards.length > 0) {
       let activeCard = null;
       const useCompTime = studioState.currentVideoMode === "rendered" || isMergedScenario;
       const refMs = useCompTime ? compCurMs : rawCurSec * 1000;
-      cards.forEach((c) => {
-        const tMs = useCompTime
-          ? parseFloat(c.dataset.compTimestampMs || c.dataset.timestampMs || "0")
-          : parseFloat(c.dataset.timestampMs || "0");
-        const isNear = Math.abs(refMs - tMs) <= 900;
-        c.classList.toggle("active-moment", isNear);
-        if (isNear) activeCard = c;
-      });
-      if (activeCard && (!document.getElementById("demo-video-player").paused || studioState.realtimeHoldState.active)) {
-        activeCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      for (let i = 0; i < cachedMomentCards.length; i++) {
+        const item = cachedMomentCards[i];
+        const tMs = useCompTime ? item.compMs : item.rawMs;
+        if (Math.abs(refMs - tMs) <= 900) {
+          activeCard = item.el;
+        }
+      }
+      if (activeCard !== lastActiveMomentCard) {
+        if (lastActiveMomentCard && lastActiveMomentCard.isConnected) {
+          lastActiveMomentCard.classList.remove("active-moment");
+        }
+        if (activeCard) {
+          activeCard.classList.add("active-moment");
+          if (!document.getElementById("demo-video-player").paused || studioState.realtimeHoldState.active) {
+            activeCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+        lastActiveMomentCard = activeCard;
       }
     }
 
-    // Highlight active narration block on timeline & active narration cue row in script editor
-    if (document.getElementById("timeline-track-narration")) {
-      document.getElementById("timeline-track-narration").querySelectorAll(".narration-segment-block").forEach((bEl) => {
-        const bStart = parseFloat(bEl.dataset.compStartMs || "0");
-        const bEnd = parseFloat(bEl.dataset.compEndMs || String(bStart + 2500));
-        bEl.classList.toggle("active-timeline-cue", compCurMs >= bStart && compCurMs <= bEnd + 150);
-      });
+    // Highlight active narration block on timeline & active narration cue row in script editor (diff-only)
+    if (cachedTimelineCueBlocks.length > 0) {
+      let nextTlCue = null;
+      for (let i = 0; i < cachedTimelineCueBlocks.length; i++) {
+        const b = cachedTimelineCueBlocks[i];
+        if (compCurMs >= b.startMs && compCurMs <= b.endMs + 150) {
+          nextTlCue = b.el;
+          break;
+        }
+      }
+      if (nextTlCue !== lastActiveTimelineCueEl) {
+        if (lastActiveTimelineCueEl && lastActiveTimelineCueEl.isConnected) {
+          lastActiveTimelineCueEl.classList.remove("active-timeline-cue");
+        }
+        if (nextTlCue) {
+          nextTlCue.classList.add("active-timeline-cue");
+        }
+        lastActiveTimelineCueEl = nextTlCue;
+      }
     }
 
-    const cueRows = document.querySelectorAll("#narration-cues-container .narration-cue-row");
-    cueRows.forEach((row) => {
-      const startMs = parseFloat(row.dataset.compStartMs || "0");
-      const endMs = parseFloat(row.dataset.compEndMs || String(startMs + 2500));
-      const isSpeaking = compCurMs >= startMs && compCurMs <= endMs + 150;
-      row.classList.toggle("active-cue", isSpeaking);
-    });
+    const cuesContainer = document.getElementById("narration-cues-container");
+    const narrationPane = document.getElementById("subtab-narration");
+    if (cuesContainer && narrationPane && narrationPane.classList.contains("active")) {
+      const cueChildren = cuesContainer.children;
+      let nextCueRow = null;
+      for (let i = 0; i < cueChildren.length; i++) {
+        const row = cueChildren[i];
+        if (!row.classList || !row.classList.contains("narration-cue-row")) continue;
+        const startMs = parseFloat(row.dataset.compStartMs || "0");
+        const endMs = parseFloat(row.dataset.compEndMs || String(startMs + 2500));
+        if (compCurMs >= startMs && compCurMs <= endMs + 150) {
+          nextCueRow = row;
+          break;
+        }
+      }
+      if (nextCueRow !== lastActiveCueRowEl) {
+        if (lastActiveCueRowEl && lastActiveCueRowEl.isConnected) {
+          lastActiveCueRowEl.classList.remove("active-cue");
+        }
+        if (nextCueRow) {
+          nextCueRow.classList.add("active-cue");
+        }
+        lastActiveCueRowEl = nextCueRow;
+      }
+    }
 
     // Highlight active merged chapter tab based on current playback time
-    const chapterTabBtns = document.querySelectorAll("#narration-chapter-tabs-bar .narration-chapter-tab");
-    if (chapterTabBtns.length > 0) {
-      let matchedTab = null;
-      chapterTabBtns.forEach((tabBtn) => {
-        const chStartMs = parseFloat(tabBtn.dataset.compStartMs ?? tabBtn.dataset.startMs ?? "0");
-        const chNextStartMs = parseFloat(tabBtn.dataset.nextCompStartMs ?? "999999999");
-        if (compCurMs >= chStartMs - 150 && compCurMs < chNextStartMs - 150) {
-          matchedTab = tabBtn;
+    const chapterTabsBar = document.getElementById("narration-chapter-tabs-bar");
+    if (chapterTabsBar && !chapterTabsBar.classList.contains("hidden")) {
+      const chapterTabBtns = chapterTabsBar.querySelectorAll(".narration-chapter-tab");
+      if (chapterTabBtns.length > 0) {
+        let matchedTab = null;
+        for (let i = 0; i < chapterTabBtns.length; i++) {
+          const tabBtn = chapterTabBtns[i];
+          const chStartMs = parseFloat(tabBtn.dataset.compStartMs ?? tabBtn.dataset.startMs ?? "0");
+          const chNextStartMs = parseFloat(tabBtn.dataset.nextCompStartMs ?? "999999999");
+          if (compCurMs >= chStartMs - 150 && compCurMs < chNextStartMs - 150) {
+            matchedTab = tabBtn;
+            break;
+          }
         }
-      });
-      if (!matchedTab && compCurMs < 1000) {
-        matchedTab = chapterTabBtns[0];
-      }
-      if (matchedTab) {
-        chapterTabBtns.forEach((tabBtn) => tabBtn.classList.toggle("active", tabBtn === matchedTab));
+        if (!matchedTab && compCurMs < 1000) {
+          matchedTab = chapterTabBtns[0];
+        }
+        if (matchedTab && matchedTab !== lastActiveChapterTabEl) {
+          if (lastActiveChapterTabEl && lastActiveChapterTabEl.isConnected) {
+            lastActiveChapterTabEl.classList.remove("active");
+          }
+          matchedTab.classList.add("active");
+          lastActiveChapterTabEl = matchedTab;
+        }
       }
     }
   }
@@ -655,7 +768,15 @@ export function createTimelinePlayerController(deps) {
     if (document.getElementById("timeline-track-zoom")) document.getElementById("timeline-track-zoom").innerHTML = "";
     if (document.getElementById("timeline-track-moments")) document.getElementById("timeline-track-moments").innerHTML = "";
     if (document.getElementById("timeline-track-narration")) document.getElementById("timeline-track-narration").innerHTML = "";
-    if (document.getElementById("timeline-playhead")) document.getElementById("timeline-playhead").style.left = "0%";
+    const resetPlayheadEl = document.getElementById("timeline-playhead");
+    if (resetPlayheadEl) {
+      resetPlayheadEl.style.left = "0%";
+      resetPlayheadEl.classList.remove("flip-time-left");
+    }
+    const resetPlayheadTimeEl = document.getElementById("timeline-playhead-time");
+    if (resetPlayheadTimeEl) {
+      resetPlayheadTimeEl.textContent = "00:00.0";
+    }
 
     syncScenarioTimelineInMemory(details);
 
@@ -824,6 +945,13 @@ export function createTimelinePlayerController(deps) {
       momentsLaneTarget.appendChild(marker);
     });
 
+    cachedTimelineMarkers = Array.from(momentsLaneTarget.querySelectorAll(".moment-marker[data-comp-ms]")).map((el) => ({
+      el,
+      compMs: parseFloat(el.dataset.compMs || "0"),
+    }));
+    lastActiveMomentMarkers = [];
+    lastActiveTimelineCueEl = null;
+
     // Lane 4) Draw Narration TTS Segments (click to jump directly to script row)
     cues.forEach((cue, idx) => {
       const startMs = cue.startMs || 0;
@@ -858,6 +986,16 @@ export function createTimelinePlayerController(deps) {
       narrationLaneTarget.appendChild(nBlock);
     });
 
+    cachedTimelineCueBlocks = Array.from(narrationLaneTarget.querySelectorAll(".narration-segment-block")).map((el) => {
+      const startMs = parseFloat(el.dataset.compStartMs || "0");
+      return {
+        el,
+        startMs,
+        endMs: parseFloat(el.dataset.compEndMs || String(startMs + 2500)),
+      };
+    });
+    lastActiveTimelineCueEl = null;
+
     if (document.getElementById("demo-video-player") && (document.getElementById("demo-video-player").currentTime > 0 || studioState.realtimeHoldState.active)) {
       updateVideoPlaybackSync();
     }
@@ -875,7 +1013,11 @@ export function createTimelinePlayerController(deps) {
     const isMergedScenario = isMergedScenarioDetails(details);
 
     if (interactiveMoments.length > 0) {
-      if (document.getElementById("subtab-moments-count")) document.getElementById("subtab-moments-count").textContent = `${interactiveMoments.length}단계`;
+      const momentsCountEl = document.getElementById("subtab-moments-count");
+      if (momentsCountEl) {
+        momentsCountEl.textContent = `${interactiveMoments.length}`;
+        momentsCountEl.title = `${interactiveMoments.length}단계 동작 모멘트`;
+      }
       document.getElementById("moments-step-list").innerHTML = "";
 
       interactiveMoments.forEach((m, idx) => {
@@ -935,15 +1077,28 @@ export function createTimelinePlayerController(deps) {
 
         document.getElementById("moments-step-list").appendChild(card);
       });
+      cachedMomentCards = Array.from(document.getElementById("moments-step-list").querySelectorAll(".moment-step-card[data-timestamp-ms]")).map((el) => ({
+        el,
+        rawMs: parseFloat(el.dataset.timestampMs || "0"),
+        compMs: parseFloat(el.dataset.compTimestampMs || el.dataset.timestampMs || "0"),
+      }));
+      lastActiveMomentCard = null;
       if (typeof window.applyMomentsStepFilter === "function") {
         window.applyMomentsStepFilter();
       }
       return;
     }
 
+    cachedMomentCards = [];
+    lastActiveMomentCard = null;
+
     // Fallback: if not recorded yet, show planned steps from browsePlan
     const plannedActions = (details?.browsePlan?.actions || []).filter((a) => a.type !== "wait");
-    if (document.getElementById("subtab-moments-count")) document.getElementById("subtab-moments-count").textContent = `${plannedActions.length}단계 (녹화 전)`;
+    const momentsCountEl = document.getElementById("subtab-moments-count");
+    if (momentsCountEl) {
+      momentsCountEl.textContent = `${plannedActions.length}`;
+      momentsCountEl.title = `${plannedActions.length}단계 (녹화 전)`;
+    }
     if (plannedActions.length === 0) {
       document.getElementById("moments-step-list").innerHTML = `<div class="studio-empty-box">등록된 동작 모멘트가 없습니다.</div>`;
       return;
@@ -1041,16 +1196,83 @@ export function createTimelinePlayerController(deps) {
         { passive: false }
       );
 
+      let scrubState = null;
+      let justScrubbed = false;
+
+      const seekTimelineByClientX = (clientX) => {
+        const videoEl = document.getElementById("demo-video-player");
+        if (!videoEl || !videoEl.duration) return;
+        const rect = getStageRect();
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+        const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
+        const editPlan = details?.editPlan;
+        const isMergedScenario = isMergedScenarioDetails(details);
+        let targetCompMs = ratio * (videoEl.duration * 1000);
+        if (studioState.currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
+          const fps = Number(editPlan.fps || 60);
+          const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
+          targetCompMs = ratio * compTotalMs;
+          const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
+          const targetRawSec = Math.min(videoEl.duration, Math.max(0, targetRawMs / 1000));
+          syncCompletedHoldRegionsForSeek(targetRawSec, targetCompMs);
+          studioState.realtimeHoldState.isProgrammaticSeek = true;
+          videoEl.currentTime = targetRawSec;
+        } else {
+          studioState.realtimeHoldState.isProgrammaticSeek = true;
+          videoEl.currentTime = ratio * videoEl.duration;
+        }
+        const playheadEl = document.getElementById("timeline-playhead");
+        if (playheadEl) {
+          const pct = ratio * 100;
+          playheadEl.style.left = `${pct}%`;
+          playheadEl.classList.toggle("flip-time-left", pct > 82);
+        }
+        const playheadTimeEl = document.getElementById("timeline-playhead-time");
+        if (playheadTimeEl) {
+          playheadTimeEl.textContent = formatTimecode(targetCompMs / 1000);
+        }
+        if (studioState.timelineZoomLevel > 1.01) {
+          scrollTimelineToCompMs(targetCompMs, false);
+        }
+      };
+
       document.getElementById("timeline-bar-wrapper").addEventListener("mousedown", (e) => {
         if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
-        if (!e.shiftKey || !document.getElementById("demo-video-player").duration) return;
+        const videoEl = document.getElementById("demo-video-player");
+        if (!videoEl || !videoEl.duration) return;
+        if (e.shiftKey) {
+          e.preventDefault();
+          const startRawSec = clientXToRawSec(e.clientX);
+          studioState.timelineDragCutState = { startRawSec, moved: false };
+          return;
+        }
+        const isPlayheadOrRuler =
+          e.button === 0 &&
+          e.target &&
+          e.target.closest &&
+          Boolean(e.target.closest("#timeline-playhead-handle, #timeline-track-ruler, .timeline-playhead"));
+        if (!isPlayheadOrRuler) return;
         e.preventDefault();
-        const startRawSec = clientXToRawSec(e.clientX);
-        studioState.timelineDragCutState = { startRawSec, moved: false };
+        const wasPlaying = !videoEl.paused || studioState.realtimeHoldState.active;
+        stopRealtimeHoldAndAudio();
+        scrubState = { wasPlaying, moved: false };
+        const playheadEl = document.getElementById("timeline-playhead");
+        if (playheadEl) playheadEl.classList.add("is-scrubbing");
+        document.body.style.cursor = "ew-resize";
+        document.body.style.userSelect = "none";
+        seekTimelineByClientX(e.clientX);
+        updateVideoPlaybackSync();
       });
 
       window.addEventListener("mousemove", (e) => {
-        if (!studioState.timelineDragCutState || !document.getElementById("demo-video-player").duration) return;
+        const videoEl = document.getElementById("demo-video-player");
+        if (scrubState && videoEl && videoEl.duration) {
+          scrubState.moved = true;
+          seekTimelineByClientX(e.clientX);
+          updateVideoPlaybackSync();
+          return;
+        }
+        if (!studioState.timelineDragCutState || !videoEl || !videoEl.duration) return;
         studioState.timelineDragCutState.moved = true;
         const curRawSec = clientXToRawSec(e.clientX);
         const inSec = Math.min(studioState.timelineDragCutState.startRawSec, curRawSec);
@@ -1063,6 +1285,28 @@ export function createTimelinePlayerController(deps) {
       });
 
       window.addEventListener("mouseup", () => {
+        if (scrubState) {
+          const videoEl = document.getElementById("demo-video-player");
+          const shouldResume = scrubState.wasPlaying;
+          const didMove = scrubState.moved;
+          scrubState = null;
+          const playheadEl = document.getElementById("timeline-playhead");
+          if (playheadEl) playheadEl.classList.remove("is-scrubbing");
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+          if (shouldResume && videoEl) {
+            studioState.realtimeHoldState.isProgrammaticResume = true;
+            videoEl.play().catch(() => {
+              studioState.realtimeHoldState.isProgrammaticResume = false;
+            });
+          }
+          if (didMove) {
+            justScrubbed = true;
+            setTimeout(() => {
+              justScrubbed = false;
+            }, 30);
+          }
+        }
         if (studioState.timelineDragCutState) {
           setTimeout(() => {
             studioState.timelineDragCutState = null;
@@ -1072,31 +1316,16 @@ export function createTimelinePlayerController(deps) {
 
       document.getElementById("timeline-bar-wrapper").addEventListener("click", (e) => {
         if (e.target && e.target.closest && e.target.closest(".timeline-track-labels")) return;
-        if (!document.getElementById("demo-video-player").duration) return;
+        const videoEl = document.getElementById("demo-video-player");
+        if (!videoEl || !videoEl.duration) return;
+        if (justScrubbed) return;
         if (studioState.timelineDragCutState && studioState.timelineDragCutState.moved) return;
-        const wasPlaying = !document.getElementById("demo-video-player").paused || studioState.realtimeHoldState.active;
+        const wasPlaying = !videoEl.paused || studioState.realtimeHoldState.active;
         stopRealtimeHoldAndAudio();
-        const rect = getStageRect();
-        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
-        const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
-        const editPlan = details?.editPlan;
-        const isMergedScenario = isMergedScenarioDetails(details);
-        if (studioState.currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
-          const fps = Number(editPlan.fps || 60);
-          const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
-          const targetCompMs = ratio * compTotalMs;
-          const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
-          const targetRawSec = Math.min(document.getElementById("demo-video-player").duration, Math.max(0, targetRawMs / 1000));
-          syncCompletedHoldRegionsForSeek(targetRawSec, targetCompMs);
-          studioState.realtimeHoldState.isProgrammaticSeek = true;
-          document.getElementById("demo-video-player").currentTime = targetRawSec;
-        } else {
-          studioState.realtimeHoldState.isProgrammaticSeek = true;
-          document.getElementById("demo-video-player").currentTime = ratio * document.getElementById("demo-video-player").duration;
-        }
+        seekTimelineByClientX(e.clientX);
         if (wasPlaying) {
           studioState.realtimeHoldState.isProgrammaticResume = true;
-          document.getElementById("demo-video-player").play().catch(() => {
+          videoEl.play().catch(() => {
             studioState.realtimeHoldState.isProgrammaticResume = false;
           });
         }

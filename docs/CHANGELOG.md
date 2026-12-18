@@ -1,16 +1,27 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
-## v0.3.1 이후 아키텍처 고도화 및 스튜디오 디테일 개선 (2026-12-15~2026-12-17)
+## v0.4.0 (2026-12-18)
 
 1. **프론트엔드 대규모 모듈 분해 및 시간축 단일화 (`dashboard/app.js` → `dashboard/modules/*`, `scripts/test-timeline-parity.ts`)**:
-   * 10,824줄 거대 파일이던 `dashboard/app.js`를 1,366줄 오케스트레이터로 슬림화하고 11개 신규 ES 모듈(`studio-state.js`, `timeline-adapter.js`, `settings-ai-modal.js`, `scenario-list.js`, `merge-queue.js`, `video-cut-editor.js`, `timeline-player.js`, `brand-toc-editor.js`, `narration-studio.js`, `plan-editor.js`, `render-terminal.js`)로 분리
+   * 10,824줄 거대 파일이던 `dashboard/app.js`를 1,366줄 오케스트레이터로 슬림화하고 15개 ES 모듈(`studio-state.js`, `timeline-adapter.js`, `settings-ai-modal.js`, `scenario-list.js`, `merge-queue.js`, `video-cut-editor.js`, `timeline-player.js`, `brand-toc-editor.js`, `narration-studio.js`, `plan-editor.js`, `render-terminal.js` 등)로 분리
    * `dashboard/modules/timeline-adapter.js`를 프론트엔드 시간축·카메라 좌표 계산의 단일 진실 원천으로 도입해 `isMergedScenario` 중복 판별을 제거하고, `scripts/test-timeline-parity.ts`(`npm run test:timeline`)로 `FrameMapper.ts`와의 1:1 동치성 검증
    * `scripts/test-core-safety.ts` `[14/14]`에 TypeScript AST 미정의 식별자 검사 외에 `getElementById` ↔ `index.html` / JS 템플릿 1:1 DOM ID 계약 가드 추가
-2. **병합 영상 프레임 정밀 블러 베이킹 (`src/services/slideVideoComposer.ts`)**:
+2. **UI/UX 디테일 전면 고도화 (`dashboard/`, `NarrationTrack.tsx`, `slideVideoComposer.ts`, `partialBlurRenderer.ts`)**:
+   * 3개 탭 전반의 툴바 버튼 위계 재정립 및 `1280×800`/`1440×900` 텍스트 잘림·클리핑 해소
+   * 타임라인 플레이헤드 드래그 핸들·실시간 시간 배지 스크러빙, 자막 위치(상/중/하)·정렬(좌/중/우)·크기·색상·배경 투명도·90% 안전 영역 커스터마이징 및 자막/UI 설정 초기화 추가
+   * 20분급 장시간 시나리오 대본 구간 분할 리사이징 58배 최적화, 인라인 대기 편집(`plan-editor.js`), 2줄 챕터 칩, 새로고침 시 시나리오 자동 선택 제거 및 로그인 세션 모달 단순화
+3. **`🎯 영상 의도` End-to-End 파이프라인 및 친화형 `용어·말투` 드로어 (`src/types.ts`, `scenarioManager.ts`, `narrationService.ts`, `dashboard/`)**:
+   * `BrowsePlan.videoIntent` 추가 및 `browse-plan.json` ↔ `narration.json` 양방향 동기화, 4종 원클릭 목적 칩, `resolveEffectiveVideoIntent` / `buildVideoIntentPromptBlock` 회귀 테스트(`test:narration` Section 6) 구현
+   * `스타일 학습`을 `용어·말투`로 개편해 용어 치환 표·프리셋 칩·접이식 수정 예시 관리 지원
+4. **Tab 3 `녹화 진행 현황` 진행률 중심 모니터 개편 (`render-terminal.js`, `recordRunner.ts`, `dashboard/index.html`, `style.css`)**:
+   * 상단 고정 헤더, 5열 단계 카드(단계별 소요 시간 및 `--skip-narration --skip-slide` 4단계 `건너뜀` 정확 판별), 사용자 친화적 실시간 진행 내역 피드, 완료 결과 요약 카드, 실패 시 자동 펼침/스크롤 상세 로그 드로어 적용 및 `recordRunner.startRecord()` 즉시 `running` SSE 발행
+5. **병합 영상 프레임 정밀 블러 베이킹 (`src/services/slideVideoComposer.ts`)**:
    * `applyMergedBlurRegionsToMp4`에서 `-noaccurate_seek -ss` + `-frames:v` 기반 구간별 프레임 수 검증 및 전체 오디오 1:1 무손실 먹싱(`-map 0:v:0 -map 1:a? -c copy`) 적용으로 2배 재생·블러 길이 오차 해결
-3. **스튜디오 7-Phase 디테일 개선 · 클립 끼워넣기 · 선택 구간 복구 (`videoEditorService.ts`, `dashboard/`)**:
+6. **스튜디오 7-Phase 디테일 개선 · 클립 끼워넣기 · 선택 구간 복구 (`videoEditorService.ts`, `dashboard/`)**:
    * 녹화본 중간에 다른 시나리오 클립(전체/부분)을 끼워넣는 `insert-clip` 및 대본·블러 동반 이식·선택 복구(`test:insert`, `test:cut`) 지원
    * 브라우징 플랜 편집기 내 시나리오별 `recordOptions`(대본/슬라이드 생성 여부) 분리 및 인라인 고정 진행바 적용
+7. **GitHub Actions Windows 릴리스 자동화 & `README.md` 전면 개편 (`.github/workflows/release.yml`, `README.md`)**:
+   * 태그(`v*`) 푸시 시 `bundle:resources` + `verify:package` + `electron-builder --win --publish always`로 Windows NSIS 인스톨러 자동 배포 구성
 
 ## v0.3.1 (2026-12-07~2026-12-14 · v0.3.0 이후 후속 개선)
 

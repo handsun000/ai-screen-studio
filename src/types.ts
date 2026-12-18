@@ -72,6 +72,7 @@ export interface BrowsePlan {
   recordedByEyedropper?: boolean;
   locked?: boolean;
   recordOptions?: RecordOptions;
+  videoIntent?: string;
   cursor?: CursorSettings;
   actions: BrowsePlanAction[];
 }
@@ -253,6 +254,15 @@ export interface NarrationCue {
   effectiveDeltaMs?: number;
 }
 
+export interface SubtitleStyleConfig {
+  verticalPosition?: "top" | "middle" | "bottom";
+  horizontalAlign?: "left" | "center" | "right";
+  fontSize?: number;
+  bgOpacity?: number;
+  textColor?: string;
+  showSafeZone?: boolean;
+}
+
 export interface NarrationFile {
   slug: string;
   voice: string;
@@ -262,6 +272,7 @@ export interface NarrationFile {
   enabled: boolean;
   showSubtitles: boolean;
   showIntroToc?: boolean;
+  subtitleStyle?: SubtitleStyleConfig;
   introToc?: IntroTocConfig;
   siteBrand?: SiteBrandProfile;
   introBakedIntoVideo?: boolean;

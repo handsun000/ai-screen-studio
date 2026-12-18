@@ -389,9 +389,10 @@ export function createBrandTocController(deps) {
     const brandToggleBtn = document.getElementById("btn-toggle-brand-drawer");
     if (brandToggleBtn) {
       brandToggleBtn.classList.toggle("active", isSiteBrandDrawerOpen);
+      brandToggleBtn.title = `사이트 브랜드 (${siteName}) 설정 열기/닫기`;
       brandToggleBtn.innerHTML = `<span class="brand-dot-swatch" style="background:${escapeHtmlAttr(
         primaryColor
-      )};"></span><span>브랜드 (${escapeHtmlAttr(siteName)})</span> <span class="drawer-caret">${isSiteBrandDrawerOpen ? "▴" : "▾"}</span>`;
+      )};"></span><span class="drawer-btn-label">브랜드</span> <span class="drawer-caret">${isSiteBrandDrawerOpen ? "▴" : "▾"}</span>`;
     }
 
     const presetColors = [
@@ -655,7 +656,7 @@ export function createBrandTocController(deps) {
     editorEl.classList.toggle("hidden", !isIntroTocDrawerOpen);
     if (tocDrawerBtn) {
       tocDrawerBtn.classList.toggle("active", isIntroTocDrawerOpen);
-      tocDrawerBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span>오프닝 목차</span> <span class="drawer-caret">${isIntroTocDrawerOpen ? "▴" : "▾"}</span>`;
+      tocDrawerBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span class="drawer-btn-label">오프닝 목차</span> <span class="drawer-caret">${isIntroTocDrawerOpen ? "▴" : "▾"}</span>`;
     }
     const toc = getEffectiveIntroToc(narration);
     narration.introToc = toc;
@@ -942,7 +943,7 @@ export function createBrandTocController(deps) {
     return chapters;
   }
 
-  async function handleRebuildMergedScenario(mergedSlugs) {
+  async function handleRebuildMergedScenario(mergedSlugs, triggerBtn = null) {
     if (!studioState.selectedScenario || !Array.isArray(mergedSlugs) || mergedSlugs.length < 2) return;
     const targetSlug = studioState.selectedScenario;
     const confirmed = await showAppConfirm(
@@ -950,7 +951,7 @@ export function createBrandTocController(deps) {
     );
     if (!confirmed) return;
 
-    const btn = document.getElementById("btn-rebuild-merged-from-chapters");
+    const btn = triggerBtn;
     const origTxt = btn ? btn.textContent : "";
     if (btn) {
       btn.disabled = true;

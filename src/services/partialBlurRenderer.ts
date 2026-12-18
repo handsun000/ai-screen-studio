@@ -131,6 +131,15 @@ export function computeNonBlurSignature(params: {
     cursor: scaledEditPlan.cursor,
     introBakedIntoVideo: Boolean(scaledEditPlan.narration?.introBakedIntoVideo),
     bakedIntroDurationMs: Number(scaledEditPlan.narration?.bakedIntroDurationMs || 0),
+    subtitleStyle: scaledEditPlan.narration?.subtitleStyle
+      ? {
+          verticalPosition: scaledEditPlan.narration.subtitleStyle.verticalPosition || "bottom",
+          horizontalAlign: scaledEditPlan.narration.subtitleStyle.horizontalAlign || "center",
+          fontSize: scaledEditPlan.narration.subtitleStyle.fontSize ?? 25,
+          bgOpacity: scaledEditPlan.narration.subtitleStyle.bgOpacity ?? 0.86,
+          textColor: scaledEditPlan.narration.subtitleStyle.textColor || "#F8FAFC",
+        }
+      : null,
     momentsMetadata: momentsFile?.metadata,
     moments: momentsFile?.moments,
   });

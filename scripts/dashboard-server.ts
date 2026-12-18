@@ -901,7 +901,7 @@ app.get("/api/recorder/stream", (req: Request, res: Response) => {
 
 app.post("/api/recorder/stop", async (req: Request, res: Response) => {
   try {
-    const { customTitleHint, slug, directingStyle } = req.body || {};
+    const { customTitleHint, slug, directingStyle, videoIntent } = req.body || {};
     const targetStopSlug = slug ? String(slug).trim() : "";
     if (targetStopSlug && isScenarioLocked(targetStopSlug)) {
       res.status(423).json({ error: `🔒 '${targetStopSlug}' 시나리오는 잠금 보호 상태라 덮어쓸 수 없습니다. 새 시나리오 ID로 저장해주세요.` });
@@ -915,6 +915,9 @@ app.post("/api/recorder/stop", async (req: Request, res: Response) => {
           return;
         }
         createScenarioSnapshot(result.suggestedSlug, "before_eyedropper");
+        if (typeof videoIntent === "string" && videoIntent.trim()) {
+          result.plan.videoIntent = videoIntent.trim();
+        }
         saveBrowsePlan(result.suggestedSlug, result.plan);
         ensureSessionForSlug(result.suggestedSlug);
       } catch (saveErr: any) {
@@ -1040,6 +1043,9 @@ app.post("/api/scenarios/save", (req: Request, res: Response) => {
     }
 
     const saved = saveBrowsePlan(cleanSlug, plan);
+    if (plan && typeof plan === "object" && "videoIntent" in plan) {
+      syncVideoIntentToNarration(cleanSlug, plan.videoIntent ?? "");
+    }
     try {
       ensureSessionForSlug(cleanSlug);
     } catch {}
@@ -1441,6 +1447,38 @@ app.get("/api/narration/:slug", (req: Request, res: Response) => {
   }
 });
 
+function syncVideoIntentToBrowsePlan(slug: string, intent: unknown): void {
+  if (typeof intent !== "string") return;
+  const bpPath = path.join(DATA_DIR, slug, "browse-plan.json");
+  if (!fs.existsSync(bpPath)) return;
+  try {
+    const bp = JSON.parse(fs.readFileSync(bpPath, "utf-8"));
+    const trimmed = intent.trim();
+    if (trimmed) {
+      bp.videoIntent = trimmed;
+    } else {
+      delete bp.videoIntent;
+    }
+    fs.writeFileSync(bpPath, JSON.stringify(bp, null, 2), "utf-8");
+  } catch {}
+}
+
+function syncVideoIntentToNarration(slug: string, intent: unknown): void {
+  if (typeof intent !== "string") return;
+  const narPath = path.join(DATA_DIR, slug, "narration.json");
+  if (!fs.existsSync(narPath)) return;
+  try {
+    const nar = JSON.parse(fs.readFileSync(narPath, "utf-8"));
+    const trimmed = intent.trim();
+    if (trimmed) {
+      nar.briefHint = trimmed;
+    } else {
+      delete nar.briefHint;
+    }
+    fs.writeFileSync(narPath, JSON.stringify(nar, null, 2), "utf-8");
+  } catch {}
+}
+
 app.get("/api/narration-style", (_req: Request, res: Response) => {
   try {
     res.json({ success: true, guide: getNarrationStyleGuide() });
@@ -1471,6 +1509,9 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
   try {
     const slug = req.params.slug as string;
     const { voice, rate, pitch, style, enabled, showSubtitles, showIntroToc, briefHint } = req.body || {};
+    if (typeof briefHint === "string") {
+      syncVideoIntentToBrowsePlan(slug, briefHint);
+    }
     await ensureRenderedBaseVideo(slug).catch(() => {});
     const narration = await generateNarrationScript(slug, {
       voice,
@@ -1535,6 +1576,9 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
       }
     }
     let saved = saveNarrationFile(slug, narration);
+    if (typeof narration?.briefHint === "string") {
+      syncVideoIntentToBrowsePlan(slug, narration.briefHint);
+    }
     if (synthesize !== false) {
       emitSaveProgress(30, "2/4 Edge-TTS 변경 구간 음성 합성 중...");
       saved = (await synthesizeNarrationAudioAsync(slug, saved.voice, saved.rate, saved.pitch)) || saved;
