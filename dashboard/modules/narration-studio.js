@@ -405,7 +405,7 @@ export function createNarrationStudioController(deps) {
           </div>
         `;
 
-        const isMergedScenario = Array.isArray(narration?.mergedFromSlugs) && narration.mergedFromSlugs.length > 0;
+        const isMergedScenario = isMergedScenarioDetails(details);
         chapterTabsBar.querySelectorAll(".narration-chapter-tab").forEach((tabBtn) => {
           tabBtn.addEventListener("click", () => {
             chapterTabsBar.querySelectorAll(".narration-chapter-tab").forEach((b) => b.classList.remove("active"));

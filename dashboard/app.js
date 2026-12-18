@@ -1,14 +1,10 @@
 import {
   escapeHtmlAttr,
-  formatBytesToMbOrGb,
   initTheme,
-  applyTheme,
-  showFluentDialog,
   showAppAlert,
-  showAppConfirm,
 } from "./modules/dialogs.js";
 import { initAppUpdateWidget } from "./modules/app-update.js";
-import { createBlurEditorController } from "./modules/blur-editor.js?v=20261209_v1";
+import { createBlurEditorController } from "./modules/blur-editor.js";
 import {
   loadStorageStats,
   updateSelectedStorageReclaimUI,
@@ -17,22 +13,15 @@ import {
 } from "./modules/storage-optimizer.js";
 
 import {
-  SCENARIO_LABEL_PRESETS,
-  STYLE_RECOMMENDED_PITCH,
   studioState,
   bindStudioStateAccessors,
   uiIcon,
   markLocalScenarioMutation,
-  getScenarioLabelTheme,
-  getScenarioLabelStyle,
   formatTimecode,
 } from "./modules/studio-state.js";
 import {
   isMergedScenarioDetails,
   playerSecToRawSec,
-  computeTimeRegionsAndSyncCuesJS,
-  videoTimeMsToCompTimeMs,
-  compTimeMsToVideoTimeMs,
 } from "./modules/timeline-adapter.js";
 import { createSettingsAiController } from "./modules/settings-ai-modal.js";
 import { createScenarioListController } from "./modules/scenario-list.js";
@@ -78,8 +67,6 @@ const {
   initBlurEditor,
   loadBlurRegionsForScenario,
   updateLiveVideoBlurOverlay,
-  renderBlurRegionsList,
-  handleAutoSuggestBlurs,
   isBlurEditingBusy,
   getLastAutoSaveAt,
 } = blurEditor;
@@ -254,16 +241,6 @@ const videoCutEditor = createVideoCutEditorController({
   getCurrentRawVideoTimeSec: () => getCurrentRawVideoTimeSec(),
   syncScenarioTimelineInMemory: (details) => syncScenarioTimelineInMemory(details),
   loadBlurRegionsForScenario: (slug, blurs) => loadBlurRegionsForScenario(slug, blurs),
-  isBlurEditingBusy: () => isBlurEditingBusy(),
-  clearNarrationUnapplied: () => clearNarrationUnapplied(),
-  setVideoMode: (mode, details) => setVideoMode(mode, details),
-  renderTimelineVisual: (details) => renderTimelineVisual(details),
-  renderMomentsStepList: (details) => renderMomentsStepList(details),
-  updateVideoPlaybackSync: () => updateVideoPlaybackSync(),
-  updateJsonViewer: (tab) => updateJsonViewer(tab),
-  collectNarrationFromUI: (opts) => collectNarrationFromUI(opts),
-  saveNarrationTimingQuick: () => saveNarrationTimingQuick(),
-  loadBlurRegionsForScenario: (slug, blurs) => loadBlurRegionsForScenario(slug, blurs),
   updateRenderUI: (force) => updateRenderUI(force),
   setVideoMode: (mode, details) => setVideoMode(mode, details),
   stopRealtimeHoldAndAudio: (keep) => stopRealtimeHoldAndAudio(keep),
@@ -277,7 +254,6 @@ const videoCutEditor = createVideoCutEditorController({
   updateJsonViewer: (tab) => updateJsonViewer(tab),
   fetchScenarios: () => fetchScenarios(),
   switchStudioSubtab: (id) => switchStudioSubtab(id),
-  handleStopVideoMerge: () => handleStopVideoMerge(),
   setProgrammaticSeek: (v) => { realtimeHoldState.isProgrammaticSeek = v; },
   setProgrammaticResume: (v) => { realtimeHoldState.isProgrammaticResume = v; },
 });
@@ -319,10 +295,18 @@ const renderTimelineVisual = (details) => timelinePlayer.renderTimelineVisual(de
 const renderMomentsStepList = (details) => timelinePlayer.renderMomentsStepList(details);
 
 const brandToc = createBrandTocController({
-  markNarrationUnapplied: (dirty, reason, needsSlideBake) =>
-    markNarrationUnapplied(dirty, reason, needsSlideBake),
-  handleApplyUnappliedNarration: () => handleApplyUnappliedNarration(),
+  isBlurEditingBusy: () => isBlurEditingBusy(),
+  loadBlurRegionsForScenario: (slug, blurs) => loadBlurRegionsForScenario(slug, blurs),
+  markNarrationUnapplied: (reason, options) => markNarrationUnapplied(reason, options),
+  clearNarrationUnapplied: () => clearNarrationUnapplied(),
+  setVideoMode: (mode, details) => setVideoMode(mode, details),
   renderNarrationStudio: (details, focusIdx) => renderNarrationStudio(details, focusIdx),
+  renderTimelineVisual: (details) => renderTimelineVisual(details),
+  renderMomentsStepList: (details) => renderMomentsStepList(details),
+  updateVideoPlaybackSync: () => updateVideoPlaybackSync(),
+  updateJsonViewer: (tab) => updateJsonViewer(tab),
+  collectNarrationFromUI: (opts) => collectNarrationFromUI(opts),
+  saveNarrationTimingQuick: () => saveNarrationTimingQuick(),
   syncScenarioTimelineInMemory: (details) => syncScenarioTimelineInMemory(details),
   fetchScenarios: () => fetchScenarios(),
   selectScenario: (slug, mode) => selectScenario(slug, mode),
@@ -336,9 +320,6 @@ const brandToc = createBrandTocController({
 });
 const getOpeningTemplateByStyle = (style) => brandToc.getOpeningTemplateByStyle(style);
 const deriveDefaultIntroToc = (narration) => brandToc.deriveDefaultIntroToc(narration);
-const getEffectiveIntroToc = (narration) => brandToc.getEffectiveIntroToc(narration);
-const renderLiveIntroTocOverlay = (overlayEl, narration) =>
-  brandToc.renderLiveIntroTocOverlay(overlayEl, narration);
 const renderSiteBrandBar = (details, narration) => brandToc.renderSiteBrandBar(details, narration);
 const renderIntroTocEditor = (details, narration) => brandToc.renderIntroTocEditor(details, narration);
 const extractDynamicMergedChapters = (details, narration) =>
@@ -346,17 +327,13 @@ const extractDynamicMergedChapters = (details, narration) =>
 const handleRebuildMergedScenario = (mergedSlugs) => brandToc.handleRebuildMergedScenario(mergedSlugs);
 
 const narrationStudio = createNarrationStudioController({
-  autoFitStudioLeftWidth: () => window.__autoFitStudioLeftWidth?.(),
   loadBlurRegionsForScenario: (slug, blurs) => loadBlurRegionsForScenario(slug, blurs),
   isBlurEditingBusy: () => isBlurEditingBusy(),
   getCurrentRawVideoTimeSec: () => getCurrentRawVideoTimeSec(),
   syncScenarioTimelineInMemory: (details) => syncScenarioTimelineInMemory(details),
   setVideoMode: (mode, details, rInfo) => setVideoMode(mode, details, rInfo),
-  markNarrationUnapplied: (dirty, reason, needsSlideBake) =>
-    markNarrationUnapplied(dirty, reason, needsSlideBake),
+  markNarrationUnapplied: (reason, options) => markNarrationUnapplied(reason, options),
   clearNarrationUnapplied: () => clearNarrationUnapplied(),
-  handleApplyUnappliedNarration: () => handleApplyUnappliedNarration(),
-  updatePlayerStatusAndModeBadges: (d, rInfo) => updatePlayerStatusAndModeBadges(d, rInfo),
   renderTimelineVisual: (details) => renderTimelineVisual(details),
   renderMomentsStepList: (details) => renderMomentsStepList(details),
   updateJsonViewer: (tab) => updateJsonViewer(tab),
@@ -380,7 +357,6 @@ const renderNarrationStudio = (details, focusIndex = null) =>
   narrationStudio.renderNarrationStudio(details, focusIndex);
 const collectNarrationFromUI = (options = {}) => narrationStudio.collectNarrationFromUI(options);
 const saveNarrationTimingQuick = () => narrationStudio.saveNarrationTimingQuick();
-const renderNarrationLintBanner = (report) => narrationStudio.renderNarrationLintBanner(report);
 
 const planEditor = createPlanEditorController({
   appendTerminalLog: (msg, cls) => appendTerminalLog(msg, cls),
@@ -413,7 +389,6 @@ const renderTerminal = createRenderTerminalController({
   updateStudioInlineProgress: (jobType, percent, stage, done) =>
     updateStudioInlineProgress(jobType, percent, stage, done),
 });
-const handleRenderVideo = (targetSlug = null) => renderTerminal.handleRenderVideo(targetSlug);
 const updateRenderUI = (forceRebuildCards = false) => renderTerminal.updateRenderUI(forceRebuildCards);
 const initSSE = () => renderTerminal.initSSE();
 const appendTerminalLog = (text, className = "") => renderTerminal.appendTerminalLog(text, className);
