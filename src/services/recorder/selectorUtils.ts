@@ -110,7 +110,7 @@ export function parseTargetHtmlFingerprint(
   const ignoredDataAttrRegex =
     /^data-(?:toggle|dismiss|backdrop|keyboard|spy|ride|slide|placement|original-title|qtip|tooltip|placeholder|i18n|bind|reactid|v-)/i;
   const attrs: Record<string, string> = {};
-  for (const attrKey of ["name", "title", "type", "value", "role", "placeholder", "for"]) {
+  for (const attrKey of ["name", "title", "aria-label", "type", "value", "role", "placeholder", "for"]) {
     const m = rawAttrs.match(new RegExp(`(?:^|\\s)${attrKey}=["']([^"']+)["']`, "i"));
     if (m && m[1].trim()) {
       attrs[attrKey] = m[1].trim();
@@ -166,18 +166,25 @@ export function parseTargetHtmlFingerprint(
   return { tag, id, attrs, classes, childHooks, childDataAttrs, text, compactText };
 }
 
+export interface ClickCoordsHint {
+  clickCoords?: { x: number; y: number };
+  recordedViewport?: { width: number; height: number };
+}
+
 export async function evaluateVisibleCandidatesByTargetHtml(
   loc: Locator,
   visibleIndices: number[],
   fp: TargetHtmlFingerprint,
-  preferNewEntityIdOverOldDemoId: boolean = false
+  preferNewEntityIdOverOldDemoId: boolean = false,
+  coordsHint?: ClickCoordsHint
 ): Promise<{ locator: Locator; isUniqueWinner: boolean }> {
   if (visibleIndices.length <= 1) {
     return { locator: loc.nth(visibleIndices[0] ?? 0), isUniqueWinner: true };
   }
   try {
     const evalRes = await loc.evaluateAll(
-      (els, { fp, indices, preferNewEntityIdOverOldDemoId }) => {
+      (els, { fp, indices, preferNewEntityIdOverOldDemoId, coordsHint }) => {
+        const scored: Array<{ idx: number; score: number }> = [];
         let bestIdx = indices[0];
         let bestScore = -9999;
         let bestScoreCount = 0;
@@ -208,7 +215,7 @@ export async function evaluateVisibleCandidatesByTargetHtml(
             } else if (k === "name" || k === "for" || k === "value") {
               if (actual === v) score += 240;
               else if (actual) score -= 180;
-            } else if (k === "title" || k === "placeholder") {
+            } else if (k === "title" || k === "placeholder" || k === "aria-label") {
               const oldTitle = (el.getAttribute("data-original-title") || el.getAttribute("oldtitle") || "").trim();
               if (actual === v || oldTitle === v) score += 200;
               else if (actual && actual !== v) score -= 150;
@@ -250,6 +257,7 @@ export async function evaluateVisibleCandidatesByTargetHtml(
             }
           }
 
+          scored.push({ idx, score });
           if (score > bestScore) {
             bestScore = score;
             bestIdx = idx;
@@ -258,12 +266,51 @@ export async function evaluateVisibleCandidatesByTargetHtml(
             bestScoreCount++;
           }
         }
+
+        // Coordinate tie-breaker: when multiple visible elements have identical semantic scores
+        // (e.g. repeating "없음" dropdown buttons across workflow rows), pick the one closest to recorded clickCoords.
+        // Keep isUniqueWinner=false so caller can still prefer a later explicit 1-of-1 selector.
+        if (
+          bestScoreCount > 1 &&
+          coordsHint?.clickCoords &&
+          (coordsHint.clickCoords.x > 0 || coordsHint.clickCoords.y > 0)
+        ) {
+          const isTopFrame = window === window.top;
+          const recW = isTopFrame ? (coordsHint.recordedViewport?.width || 0) : 0;
+          const recH = isTopFrame ? (coordsHint.recordedViewport?.height || 0) : 0;
+          const scaleX = recW > 0 && window.innerWidth > 0 ? window.innerWidth / recW : 1;
+          const scaleY = recH > 0 && window.innerHeight > 0 ? window.innerHeight / recH : 1;
+          const tx = coordsHint.clickCoords.x * scaleX;
+          const ty = coordsHint.clickCoords.y * scaleY;
+
+          let minEdgeDist = Infinity;
+          let minCenterDist = Infinity;
+          for (const item of scored) {
+            if (item.score !== bestScore) continue;
+            const el = els[item.idx] as HTMLElement | undefined;
+            if (!el || !el.getBoundingClientRect) continue;
+            const r = el.getBoundingClientRect();
+            const dxEdge = Math.max(r.left - tx, 0, tx - r.right);
+            const dyEdge = Math.max(r.top - ty, 0, ty - r.bottom);
+            const edgeDist = Math.hypot(dxEdge, dyEdge);
+            const centerDist = Math.hypot((r.left + r.right) / 2 - tx, (r.top + r.bottom) / 2 - ty);
+            if (
+              edgeDist < minEdgeDist - 0.5 ||
+              (Math.abs(edgeDist - minEdgeDist) <= 0.5 && centerDist < minCenterDist)
+            ) {
+              minEdgeDist = edgeDist;
+              minCenterDist = centerDist;
+              bestIdx = item.idx;
+            }
+          }
+        }
+
         return {
           bestIdx,
           isUniqueWinner: bestScore > 0 && bestScoreCount === 1,
         };
       },
-      { fp, indices: visibleIndices, preferNewEntityIdOverOldDemoId }
+      { fp, indices: visibleIndices, preferNewEntityIdOverOldDemoId, coordsHint }
     );
     return {
       locator: loc.nth(typeof evalRes?.bestIdx === "number" ? evalRes.bestIdx : visibleIndices[0]),

@@ -553,8 +553,16 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
       }
 
       let rawParts = splitSelectorCandidates(workingSel);
-      const hasModalScope = rawParts.some((p) => p.startsWith(".ui-dialog"));
-      const modalPrefix = hasModalScope ? ".ui-dialog:visible " : "";
+      const modalPrefix = rawParts.some((p) => p.startsWith(".ui-dialog"))
+        ? ".ui-dialog:visible "
+        : rawParts.some((p) => p.startsWith(".modal"))
+          ? ".modal:visible "
+          : rawParts.some((p) => p.startsWith(".layer_pop"))
+            ? ".layer_pop:visible "
+            : rawParts.some((p) => p.startsWith("[role='dialog']"))
+              ? "[role='dialog']:visible "
+              : "";
+      const hasModalScope = Boolean(modalPrefix);
 
       // (a) If target is a .dynatree-title node, place :text-is('...') and :has-text('...') FIRST,
       // and ALWAYS pair [title='...'] with :has-text('...') so a department path title (e.g. title='유니슨 그룹>유니슨>테스트 부서' on user test002)
@@ -655,9 +663,11 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
           .trim();
 
         const rawIdContainerMatch = workingSel.match(
-          /(?:^|,\s*)(?:\.ui-dialog:visible\s+)?([a-zA-Z0-9]*#[a-zA-Z0-9_-]+)\s+(?:>\s*)?[a-zA-Z0-9_.\[#]/
+          /(?:^|,\s*)(?:(?:\.ui-dialog|\.modal|\.layer_pop|\[role='dialog'\]):visible\s+)?([a-zA-Z0-9]*#[a-zA-Z0-9_-]+)\s+(?:>\s*)?[a-zA-Z0-9_.\[#]/
         );
-        const matchedContainerToken = rawIdContainerMatch ? rawIdContainerMatch[1].replace(/^\.ui-dialog:visible\s+/, "") : "";
+        const matchedContainerToken = rawIdContainerMatch
+          ? rawIdContainerMatch[1].replace(/^(?:\.ui-dialog|\.modal|\.layer_pop|\[role='dialog'\]):visible\s+/, "")
+          : "";
         const idContainerPrefix =
           matchedContainerToken && !/#th\d+$/i.test(matchedContainerToken)
             ? `${modalPrefix}${matchedContainerToken} `
@@ -741,7 +751,10 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
                     p === `${tagName}#${bId}:visible` ||
                     p === `${tagName}#${bId}` ||
                     p === `.ui-dialog:visible #${bId}:visible` ||
-                    p === `.ui-dialog:visible ${tagName}#${bId}:visible`
+                    p === `.ui-dialog:visible ${tagName}#${bId}:visible` ||
+                    (modalPrefix &&
+                      (p === `${modalPrefix}#${bId}:visible` ||
+                        p === `${modalPrefix}${tagName}#${bId}:visible`))
                   ) {
                     return false;
                   }
@@ -754,18 +767,34 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
           }
         }
 
-        // Extract outer for="..." attribute on <label> (e.g. <label for="rb2">제목</label> in ul.drop_menu or form controls)
+        // Extract outer for="..." attribute on <label> (skipping UUIDs, long mixed hex, and ephemeral entity IDs!)
+        const isUnstableForValue = (val: string): boolean => {
+          if (!val || val.length < 2 || val.length > 64) return true;
+          if (/^(ui-id-|jqg|ext-gen|select2-|mceu_|cke_|tinymce|mentiony-|th\d+$|dp\d+$|ADRGR\d+$|[0-9]+$)/i.test(val)) return true;
+          if (/[0-9a-f]{8}-[0-9a-f]{4}/i.test(val)) return true;
+          if (/[0-9a-f]{12,}/i.test(val) && /[a-f]/i.test(val) && /[0-9]/.test(val)) return true;
+          if (/(?:^|_)(?:TA|TB|TG|TT|TY|ATCL|DOC|WKS|BRD|EML|NOT|SCD|TSK|WBB|WBP|SS)[0-9a-z]{10,}/i.test(val)) return true;
+          return false;
+        };
         if (tagName === "label") {
           const forAttrMatch = openTagAttrs.match(/(?:^|\s)for=["']([^"']+)["']/i);
           const outerForVal = forAttrMatch ? forAttrMatch[1].replace(/'/g, "").trim() : "";
-          if (outerForVal && outerForVal.length >= 2 && outerForVal.length <= 64 && !/^(th\d+|[0-9]+)$/i.test(outerForVal)) {
-            const currentParts = splitSelectorCandidates(workingSel);
+          const currentParts = splitSelectorCandidates(workingSel);
+          const cleanedForParts = currentParts.filter((p) => {
+            const fm = p.match(/\[for=['"]([^'"]+)['"]\]/i);
+            if (fm && isUnstableForValue(fm[1].trim())) return false;
+            return true;
+          });
+          const effectiveParts = cleanedForParts.length > 0 ? cleanedForParts : currentParts;
+          if (outerForVal && !isUnstableForValue(outerForVal)) {
             const forCands: string[] = [];
             if (idContainerPrefix !== modalPrefix) {
               forCands.push(`${idContainerPrefix}label[for='${outerForVal}']:visible`);
             }
             forCands.push(`${modalPrefix}label[for='${outerForVal}']:visible`);
-            workingSel = Array.from(new Set([...forCands, ...currentParts])).join(", ");
+            workingSel = Array.from(new Set([...forCands, ...effectiveParts])).join(", ");
+          } else {
+            workingSel = effectiveParts.join(", ");
           }
         }
 
@@ -829,7 +858,8 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
           const currentParts = splitSelectorCandidates(workingSel);
           const alreadyHasTitleSel = currentParts.some((p) => p.includes(`[title='${outerTitleVal}']`));
           const hasStructuralNthAncestor = currentParts.some((p) =>
-            /(?:div|li|tr|ul|dl|dd|td)[^,>]*:nth-of-type\(\d+\)\s*>/i.test(p)
+            /[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>/i.test(p) ||
+            /[a-z0-9_-]+[^,]*:(?:has-text|text-is)\(['"][^'"]+['"]\)\s+/i.test(p)
           );
           const clsAttrForTitle = openTagAttrs.match(/\bclass=["']([^"']+)["']/i);
           const semClsForTitle = clsAttrForTitle
@@ -856,7 +886,7 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
               // Never prepend generic shared-title selectors (e.g. [title='설정'], [title='복원'], [title='할일 추가']) ahead of structural :nth-of-type(n) or row-scoped candidates!
               const specificFirst = currentParts.filter(
                 (p) =>
-                  /(?:div|li|tr|ul|dl|dd|td)[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) ||
+                  /[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) ||
                   !p.includes(`[title='${outerTitleVal}']`)
               );
               const genericTitleRest = currentParts.filter((p) => !specificFirst.includes(p));
@@ -865,6 +895,33 @@ export function sanitizeBrowsePlan(plan: BrowsePlan): { plan: BrowsePlan; report
               workingSel = Array.from(new Set([...titleCandidates, ...currentParts])).join(", ");
             }
           }
+        }
+
+        // Preserve outer aria-label="..." for modern icon/accessibility controls when not generic
+        const ariaLabelAttrMatch = openTagAttrs.match(/(?:^|\s)aria-label=["']([^"']+)["']/i);
+        const outerAriaLabelVal = ariaLabelAttrMatch
+          ? decodeEntities(ariaLabelAttrMatch[1]).replace(/'/g, "").replace(/\s+/g, " ").trim()
+          : "";
+        if (
+          outerAriaLabelVal &&
+          outerAriaLabelVal.length >= 2 &&
+          outerAriaLabelVal.length <= 35 &&
+          !/^(선택|체크)$/i.test(outerAriaLabelVal) &&
+          tagName !== "input"
+        ) {
+          const isGenericAria = /^(선택|체크|검색|닫기|확인|취소|메뉴|더보기|설정|삭제|수정|추가)$/i.test(outerAriaLabelVal);
+          const currentParts = splitSelectorCandidates(workingSel);
+          const ariaCands = [
+            ...(idContainerPrefix !== modalPrefix ? [`${idContainerPrefix}${tagName}[aria-label='${outerAriaLabelVal}']:visible`] : []),
+            `${modalPrefix}${tagName}[aria-label='${outerAriaLabelVal}']:visible`,
+          ];
+          const hasSpecificExisting = currentParts.some(
+            (p) => /[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>|[a-z0-9_-]+[^,]*:(?:has-text|text-is)\(['"][^'"]+['"]\)\s+/i.test(p)
+          );
+          workingSel =
+            isGenericAria || hasSpecificExisting
+              ? Array.from(new Set([...currentParts, ...ariaCands])).join(", ")
+              : Array.from(new Set([...ariaCands, ...currentParts])).join(", ");
         }
 
         // Strip any previously poisoned onclick*='if(' or checkedEditMode candidates

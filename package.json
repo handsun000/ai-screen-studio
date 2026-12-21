@@ -30,6 +30,7 @@
     "test:narration": "tsx scripts/test-narration-quality.ts",
     "test:cut": "tsx scripts/test-selective-cut-restore.ts",
     "test:insert": "tsx scripts/test-insert-clip.ts",
+    "test:selectors": "tsx scripts/test-universal-selectors.ts",
     "build:exe": "tsx scripts/bundle-resources.ts && tsx scripts/verify-packaged-pipeline.ts && electron-builder --win"
   },
   "dependencies": {

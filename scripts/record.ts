@@ -56,6 +56,8 @@ const runtimeEntityIdMap = new Map<string, string>();
 // Tracks entity titles/names typed during the current recording session so that if both an old
 // leftover demo item and a newly created item with the same title exist on screen, the newly created one is preferred.
 const runtimeCreatedTitles = new Set<string>();
+// Stores the active plan's recorded viewport dimensions so coordinate tie-breaking scales cleanly
+let activePlanViewport: { width: number; height: number } | undefined;
 
 async function getLocatorWithWait(page: Page, action: BrowsePlanAction, isFastCheck: boolean = false): Promise<Locator | null> {
   // Ensure newly opened popup windows or navigating frames have reached DOM readiness before querying
@@ -116,6 +118,15 @@ async function getLocator(
   const desc = (action.description || "").toLowerCase();
   const rawOriginalSelector = (action.selector || "").trim();
   const targetHtmlFp = parseTargetHtmlFingerprint(action.targetHtml, runtimeEntityIdMap);
+  const coordsHint =
+    action.recordedByEyedropper &&
+    action.clickCoords &&
+    (action.clickCoords.x > 0 || action.clickCoords.y > 0)
+      ? {
+          clickCoords: action.clickCoords,
+          recordedViewport: activePlanViewport,
+        }
+      : undefined;
 
   // 1. Syntax Auto-Fixer (Heals common user input syntax errors like button:btn_svc_open -> button.btn_svc_open)
   let selector = rawOriginalSelector;
@@ -308,18 +319,19 @@ async function getLocator(
     }
   }
   const hasStructuralNthInExpanded = expandedCandidates.some((p) =>
-    /(?:div|li|tr|ul|dl|dd|td)[^,>]*:nth-of-type\(\d+\)\s*>/i.test(p)
+    /[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>/i.test(p) ||
+    /[a-z0-9_-]+[^,]*:(?:has-text|text-is)\(['"][^'"]+['"]\)\s+/i.test(p)
   );
   const cleanedCandidates = hasStructuralNthInExpanded
     ? [
         ...expandedCandidates.filter(
           (p) =>
-            /(?:div|li|tr|ul|dl|dd|td)[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) ||
+            /[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) ||
             !/\[title=['"][^'"]+['"]\]/i.test(p)
         ),
         ...expandedCandidates.filter(
           (p) =>
-            !/(?:div|li|tr|ul|dl|dd|td)[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) &&
+            !/[a-z0-9_-]+[^,>]*:nth-of-type\(\d+\)\s*>|:(?:has-text|text-is)\(/i.test(p) &&
             /\[title=['"][^'"]+['"]\]/i.test(p)
         ),
       ]
@@ -478,6 +490,7 @@ async function getLocator(
           .replace(/^\.ui-dialog:visible\s*/, "")
           .replace(/^\.modal:visible\s*/, "")
           .replace(/^\.layer_pop:visible\s*/, "")
+          .replace(/^\[role='dialog'\]:visible\s*/, "")
           .trim();
         cleanSel = cleanSel.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
         if (!cleanSel) continue;
@@ -498,7 +511,7 @@ async function getLocator(
               }
             }
             const visIndices: number[] = [];
-            for (let ci = 0; ci < Math.min(cCount, 15); ci++) {
+            for (let ci = 0; ci < Math.min(cCount, 60); ci++) {
               if (await candLoc.nth(ci).isVisible().catch(() => false)) {
                 visIndices.push(ci);
               }
@@ -513,7 +526,8 @@ async function getLocator(
                   candLoc,
                   visIndices,
                   targetHtmlFp,
-                  targetsNewlyCreatedEntityInRun
+                  targetsNewlyCreatedEntityInRun,
+                  coordsHint
                 );
                 if (evalRes.isUniqueWinner) {
                   console.log(`  [🎯 최상단 모달 요소 감지] 활성 팝업(z-index 우선) 내부에서 '${cleanSel}' 요소를 우선 선택합니다.`);
@@ -543,6 +557,8 @@ async function getLocator(
       const cleanS = s
         .replace(/^\.ui-dialog:visible\s*/, "")
         .replace(/^\.modal:visible\s*/, "")
+        .replace(/^\.layer_pop:visible\s*/, "")
+        .replace(/^\[role='dialog'\]:visible\s*/, "")
         .replace(/:first\b/g, "")
         .replace(/:last\b/g, "")
         .trim();
@@ -563,7 +579,7 @@ async function getLocator(
       let multiMatchDirectModalFallback: Locator | null = null;
       for (const baseObj of candidateBases) {
         for (const s of dialogSelectors) {
-          if (s.includes(".ui-dialog") || s.includes(".modal") || s.includes("layer")) {
+          if (s.includes(".ui-dialog") || s.includes(".modal") || s.includes("layer") || s.includes("[role='dialog']")) {
             const isLast = s.endsWith(":last") || s.includes(":last");
             let cleanS = s.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
             if (!cleanS) continue;
@@ -576,7 +592,7 @@ async function getLocator(
                   if (await lastCand.isVisible().catch(() => false)) return await learnRuntimeEntityIdIfChanged(lastCand);
                 }
                 const visIndices: number[] = [];
-                for (let di = 0; di < Math.min(dCount, 15); di++) {
+                for (let di = 0; di < Math.min(dCount, 60); di++) {
                   if (await directLoc.nth(di).isVisible().catch(() => false)) {
                     visIndices.push(di);
                   }
@@ -590,7 +606,8 @@ async function getLocator(
                       directLoc,
                       visIndices,
                       targetHtmlFp,
-                      targetsNewlyCreatedEntityInRun
+                      targetsNewlyCreatedEntityInRun,
+                      coordsHint
                     );
                     if (evalRes.isUniqueWinner) {
                       return await learnRuntimeEntityIdIfChanged(evalRes.locator);
@@ -661,7 +678,7 @@ async function getLocator(
               if (await lastCand.isVisible().catch(() => false)) return await learnRuntimeEntityIdIfChanged(lastCand);
             }
             const visIndices: number[] = [];
-            for (let i = 0; i < Math.min(count, 15); i++) {
+            for (let i = 0; i < Math.min(count, 60); i++) {
               if (await loc.nth(i).isVisible().catch(() => false)) {
                 visIndices.push(i);
               }
@@ -675,7 +692,8 @@ async function getLocator(
                   loc,
                   visIndices,
                   targetHtmlFp,
-                  targetsNewlyCreatedEntityInRun
+                  targetsNewlyCreatedEntityInRun,
+                  coordsHint
                 );
                 if (evalRes.isUniqueWinner) {
                   return await learnRuntimeEntityIdIfChanged(evalRes.locator);
@@ -903,10 +921,12 @@ async function getLocator(
           if (tCount > 0 && tCount <= 120) {
             const matchedIdx = await tagLoc
               .evaluateAll(
-                (els, fp) => {
+                (els, { fp, coordsHint }) => {
                   const dataAttrEntries = Object.entries(fp.attrs).filter(([k]) => k.startsWith("data-"));
+                  const scored: Array<{ idx: number; score: number }> = [];
                   let bestIdx = -1;
                   let bestScore = 179; // Require at least 180 points (exact id, data-*, title, child hook, or class+text)
+                  let bestScoreCount = 0;
                   for (let i = 0; i < els.length; i++) {
                     const el = els[i] as HTMLElement | undefined;
                     if (!el) continue;
@@ -942,7 +962,7 @@ async function getLocator(
                       } else if (k === "name" || k === "for" || k === "value") {
                         if (actual === v) score += 240;
                         else if (actual) score -= 220;
-                      } else if (k === "title" || k === "placeholder") {
+                      } else if (k === "title" || k === "placeholder" || k === "aria-label") {
                         const oldTitle = (el.getAttribute("data-original-title") || el.getAttribute("oldtitle") || "").trim();
                         if (actual === v || oldTitle === v) score += 200;
                         else if (actual && actual !== v) score -= 180;
@@ -982,14 +1002,54 @@ async function getLocator(
                       }
                     }
 
+                    scored.push({ idx: i, score });
                     if (score > bestScore) {
                       bestScore = score;
                       bestIdx = i;
+                      bestScoreCount = 1;
+                    } else if (score === bestScore) {
+                      bestScoreCount++;
+                    }
+                  }
+
+                  if (
+                    bestIdx >= 0 &&
+                    bestScoreCount > 1 &&
+                    coordsHint?.clickCoords &&
+                    (coordsHint.clickCoords.x > 0 || coordsHint.clickCoords.y > 0)
+                  ) {
+                    const isTopFrame = window === window.top;
+                    const recW = isTopFrame ? (coordsHint.recordedViewport?.width || 0) : 0;
+                    const recH = isTopFrame ? (coordsHint.recordedViewport?.height || 0) : 0;
+                    const scaleX = recW > 0 && window.innerWidth > 0 ? window.innerWidth / recW : 1;
+                    const scaleY = recH > 0 && window.innerHeight > 0 ? window.innerHeight / recH : 1;
+                    const tx = coordsHint.clickCoords.x * scaleX;
+                    const ty = coordsHint.clickCoords.y * scaleY;
+
+                    let minEdgeDist = Infinity;
+                    let minCenterDist = Infinity;
+                    for (const item of scored) {
+                      if (item.score !== bestScore) continue;
+                      const el = els[item.idx] as HTMLElement | undefined;
+                      if (!el || !el.getBoundingClientRect) continue;
+                      const r = el.getBoundingClientRect();
+                      const dxEdge = Math.max(r.left - tx, 0, tx - r.right);
+                      const dyEdge = Math.max(r.top - ty, 0, ty - r.bottom);
+                      const edgeDist = Math.hypot(dxEdge, dyEdge);
+                      const centerDist = Math.hypot((r.left + r.right) / 2 - tx, (r.top + r.bottom) / 2 - ty);
+                      if (
+                        edgeDist < minEdgeDist - 0.5 ||
+                        (Math.abs(edgeDist - minEdgeDist) <= 0.5 && centerDist < minCenterDist)
+                      ) {
+                        minEdgeDist = edgeDist;
+                        minCenterDist = centerDist;
+                        bestIdx = item.idx;
+                      }
                     }
                   }
                   return bestIdx;
                 },
-                targetHtmlFp
+                { fp: targetHtmlFp, coordsHint }
               )
               .catch(() => -1);
 
@@ -1972,6 +2032,7 @@ async function main() {
     height: Math.max(600, Math.round(rawVh / 2) * 2),
   };
   plan.viewport = effectiveViewport;
+  activePlanViewport = effectiveViewport;
   const wb = plan.windowBounds;
 
   let browser: Browser;

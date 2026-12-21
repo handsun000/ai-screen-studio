@@ -322,21 +322,31 @@ export async function extractLiveCandidates(
           el.classList.contains("disabled") ||
           undefined;
 
-        // Context checks
-        const modalContainer = el.closest(".ui-dialog, .modal, [role='dialog'], .layer_wrap");
+        // Context checks — derive exact scope prefix from real DOM elements (never invent #snb/#header/.ui-dialog)
+        const modalContainer = el.closest(".ui-dialog, .modal, [role='dialog'], .layer_wrap, .layer_pop");
         const inModal = modalContainer ? activeDialogTitle || true : false;
         const inSidebar = !!el.closest("#snb, .snb, .aside, .left_menu, aside");
         const inHeader = !!el.closest("header, #header, .gnb, .top_menu, #gnb_menu, nav");
 
         let scopePrefix = "";
-        if (inModal) {
-          scopePrefix = ".ui-dialog:visible ";
-        } else if (inSidebar) {
+        if (modalContainer) {
+          if (modalContainer.classList.contains("ui-dialog")) scopePrefix = ".ui-dialog:visible ";
+          else if (modalContainer.classList.contains("modal")) scopePrefix = ".modal:visible ";
+          else if (modalContainer.classList.contains("layer_pop")) scopePrefix = ".layer_pop:visible ";
+          else if (modalContainer.classList.contains("layer_wrap")) scopePrefix = ".layer_wrap:visible ";
+          else if (modalContainer.getAttribute("role") === "dialog") scopePrefix = "[role='dialog']:visible ";
+        } else if (el.closest("#snb")) {
           scopePrefix = "#snb ";
         } else if (el.closest("#gnb_menu")) {
           scopePrefix = "div#gnb_menu ";
-        } else if (inHeader) {
+        } else if (el.closest("#header")) {
           scopePrefix = "#header ";
+        } else if (el.closest("aside")) {
+          scopePrefix = "aside ";
+        } else if (el.closest("header")) {
+          scopePrefix = "header ";
+        } else if (el.closest("nav")) {
+          scopePrefix = "nav ";
         }
 
         const firstMeaningfulClass = className
@@ -350,6 +360,8 @@ export async function extractLiveCandidates(
           suggestedSelector = `${scopePrefix}${tag}#${id}`;
         } else if (firstMeaningfulClass && title && !title.includes("'")) {
           suggestedSelector = `${scopePrefix}${tag}.${firstMeaningfulClass}[title='${title}']`;
+        } else if (ariaLabel && !ariaLabel.includes("'")) {
+          suggestedSelector = `${scopePrefix}${tag}[aria-label='${ariaLabel}']`;
         } else if (onclick && !onclick.includes("'") && !/^(javascript:|return\s)/i.test(onclick)) {
           const fnToken = onclick.split(";")[0].trim().slice(0, 30);
           suggestedSelector = `${scopePrefix}${tag}[onclick*='${fnToken}']`;
@@ -506,9 +518,17 @@ export async function extractLiveCandidates(
                 const title = (el as HTMLElement).title || undefined;
                 const rawOnclick = el.getAttribute("onclick") ? el.getAttribute("onclick")!.trim() : "";
                 const onclick = rawOnclick ? rawOnclick.slice(0, 60) : undefined;
+                const ariaLabel = el.getAttribute("aria-label") || undefined;
                 const modalContainer = el.closest(".ui-dialog, .modal, [role='dialog'], .layer_wrap, .layer_pop, #alert_lyr, #confirm_lyr");
                 const inModal = modalContainer ? frameTopDialogTitle || true : false;
-                const scopePrefix = inModal ? ".ui-dialog:visible " : "";
+                let scopePrefix = "";
+                if (modalContainer) {
+                  if (modalContainer.classList.contains("ui-dialog")) scopePrefix = ".ui-dialog:visible ";
+                  else if (modalContainer.classList.contains("modal")) scopePrefix = ".modal:visible ";
+                  else if (modalContainer.classList.contains("layer_pop")) scopePrefix = ".layer_pop:visible ";
+                  else if (modalContainer.classList.contains("layer_wrap")) scopePrefix = ".layer_wrap:visible ";
+                  else if (modalContainer.getAttribute("role") === "dialog") scopePrefix = "[role='dialog']:visible ";
+                }
                 const firstMeaningfulClass = className
                   ? className
                       .split(/\s+/)
@@ -520,6 +540,8 @@ export async function extractLiveCandidates(
                   suggestedSelector = `${scopePrefix}${tag}#${id}`;
                 } else if (firstMeaningfulClass && title && !title.includes("'")) {
                   suggestedSelector = `${scopePrefix}${tag}.${firstMeaningfulClass}[title='${title}']`;
+                } else if (ariaLabel && !ariaLabel.includes("'")) {
+                  suggestedSelector = `${scopePrefix}${tag}[aria-label='${ariaLabel}']`;
                 } else if (onclick && !onclick.includes("'") && !/^(javascript:|return\s)/i.test(onclick)) {
                   const fnToken = onclick.split(";")[0].trim().slice(0, 30);
                   suggestedSelector = `${scopePrefix}${tag}[onclick*='${fnToken}']`;
@@ -549,6 +571,7 @@ export async function extractLiveCandidates(
                   placeholder,
                   title,
                   onclick,
+                  ariaLabel,
                   rect: {
                     x: Math.round(rect.x),
                     y: Math.round(rect.y),

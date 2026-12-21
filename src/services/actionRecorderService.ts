@@ -1121,7 +1121,7 @@ export function getInjectedEyedropperScript(): string {
             if (nt) parts.push(nt);
           } else if (node.nodeType === 1) {
             const ch = node;
-            if (ch.classList && (ch.classList.contains("hide") || ch.classList.contains("blind") || ch.classList.contains("sr_only"))) {
+            if (ch.classList && (ch.classList.contains("hide") || ch.classList.contains("blind") || ch.classList.contains("sr_only") || ch.classList.contains("sr-only") || ch.classList.contains("visually-hidden") || ch.classList.contains("screen-reader-text"))) {
               continue;
             }
             const cst = window.getComputedStyle(ch);
@@ -1305,16 +1305,149 @@ export function getInjectedEyedropperScript(): string {
     return filtered.slice(0, maxCount || 3);
   }
 
-  // Build exact DOM structural path from nearest stable #id ancestor (or modal root) down to el
-  function buildExactDomPathSelector(el, modalEl) {
+  // Return a modal scope prefix matching the actual modal container class/role instead of hardcoding jQuery UI .ui-dialog
+  function getModalScopePrefix(modalEl) {
+    if (!modalEl || !modalEl.classList) return "";
+    if (modalEl.classList.contains("ui-dialog")) return ".ui-dialog:visible ";
+    if (modalEl.classList.contains("modal")) return ".modal:visible ";
+    if (modalEl.classList.contains("layer_pop")) return ".layer_pop:visible ";
+    if (modalEl.getAttribute && modalEl.getAttribute("role") === "dialog") return "[role='dialog']:visible ";
+    return "";
+  }
+
+  function stripLeadingModalScopePrefix(sel) {
+    if (!sel) return "";
+    return sel
+      .replace(/^\\.ui-dialog:visible\\s+/, "")
+      .replace(/^\\.modal:visible\\s+/, "")
+      .replace(/^\\.layer_pop:visible\\s+/, "")
+      .replace(/^\\[role='dialog'\\]:visible\\s+/, "")
+      .trim();
+  }
+
+  // Reusable live-DOM evaluator for a single candidate selector against the exact clicked element
+  function evaluateCandidateInLiveDom(cand, el, modalEl) {
+    if (!cand || !el) return { status: "unverified", matchIdx: -1, visibleCount: 0 };
+
+    function isNodeVisible(node) {
+      if (!node || !node.getBoundingClientRect) return false;
+      if (node === el) return true;
+      const r = node.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      try {
+        const st = window.getComputedStyle(node);
+        if (st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0")) return false;
+      } catch (e) {}
+      return true;
+    }
+
+    function matchesTextFilter(node, mode, val) {
+      if (!mode) return true;
+      const nClean = getCleanText(node);
+      const nRaw = ((node.innerText || node.textContent || "") + "").replace(/\\s+/g, " ").trim();
+      const nVis = getVisibleDomText(node);
+      if (mode === "text-is") {
+        return nClean === val || nRaw === val || nVis === val;
+      }
+      return nClean.indexOf(val) !== -1 || nRaw.indexOf(val) !== -1 || nVis.indexOf(val) !== -1;
+    }
+
+    let queryStr = cand.trim();
+    let searchRoot = document;
+    const stripped = stripLeadingModalScopePrefix(queryStr);
+    if (stripped !== queryStr) {
+      queryStr = stripped;
+      if (modalEl) searchRoot = modalEl;
+    }
+    if (queryStr.slice(-8) === ":visible") {
+      queryStr = queryStr.slice(0, -8).trim();
+    }
+
+    // Reject internal :visible or :has(...:has-text/text-is(...)) which querySelectorAll cannot directly evaluate
+    const hasUnsupportedPseudo =
+      queryStr.indexOf(":visible") !== -1 ||
+      /:has\\([^)]*:(?:has-text|text-is)\\(/.test(queryStr);
+    if (hasUnsupportedPseudo) {
+      return { status: "unverified", matchIdx: -1, visibleCount: 0 };
+    }
+
+    // Support compound ancestor text + optional descendant text pseudo:
+    // e.g. div.flow_block.flow_node:has-text('접수 검토') div.link_style button.select_code:text-is('없음')
+    const dualTextMatch = queryStr.match(
+      /^(.+?):(has-text|text-is)\\(['"]([^'"]+)['"]\\)\\s+(.+?)(?::(has-text|text-is)\\(['"]([^'"]+)['"]\\))?$/
+    );
+    const tailTextMatch = !dualTextMatch
+      ? queryStr.match(/^(.*):(has-text|text-is)\\(['"]([^'"]+)['"]\\)$/)
+      : null;
+
+    try {
+      let visibleNodes = [];
+      if (dualTextMatch) {
+        const ancCss = dualTextMatch[1].trim() || "*";
+        const ancMode = dualTextMatch[2];
+        const ancVal = dualTextMatch[3];
+        const descCss = dualTextMatch[4].trim();
+        const descMode = dualTextMatch[5] || "";
+        const descVal = dualTextMatch[6] || "";
+
+        // Ensure ancCss does not itself contain another unsupported Playwright text pseudo
+        if (/:(?:has-text|text-is)\\(/.test(ancCss) || /:(?:has-text|text-is)\\(/.test(descCss)) {
+          return { status: "unverified", matchIdx: -1, visibleCount: 0 };
+        }
+
+        const ancNodes = Array.from(searchRoot.querySelectorAll(ancCss)).filter(function(aNode) {
+          return isNodeVisible(aNode) && matchesTextFilter(aNode, ancMode, ancVal);
+        });
+        for (let ai = 0; ai < ancNodes.length; ai++) {
+          const isChildCombinator = descCss.indexOf(">") === 0;
+          const descQuery = isChildCombinator ? ":scope " + descCss : descCss;
+          const descNodes = Array.from(ancNodes[ai].querySelectorAll(descQuery));
+          for (let di = 0; di < descNodes.length; di++) {
+            const dn = descNodes[di];
+            if (isNodeVisible(dn) && matchesTextFilter(dn, descMode, descVal) && visibleNodes.indexOf(dn) === -1) {
+              visibleNodes.push(dn);
+            }
+          }
+        }
+      } else {
+        const baseCss = tailTextMatch ? (tailTextMatch[1].trim() || "*") : queryStr;
+        const textMode = tailTextMatch ? tailTextMatch[2] : "";
+        const textVal = tailTextMatch ? tailTextMatch[3] : "";
+        if (/:(?:has-text|text-is)\\(/.test(baseCss)) {
+          return { status: "unverified", matchIdx: -1, visibleCount: 0 };
+        }
+        const rawNodes = Array.from(searchRoot.querySelectorAll(baseCss));
+        visibleNodes = rawNodes.filter(function(n) {
+          return isNodeVisible(n) && matchesTextFilter(n, textMode, textVal);
+        });
+      }
+
+      const matchIdx = visibleNodes.indexOf(el);
+      if (matchIdx === 0 && visibleNodes.length === 1) {
+        return { status: "unique", matchIdx: 0, visibleCount: 1 };
+      }
+      if (matchIdx === 0 && visibleNodes.length > 1) {
+        return { status: "first", matchIdx: 0, visibleCount: visibleNodes.length };
+      }
+      return { status: "mismatch", matchIdx: matchIdx, visibleCount: visibleNodes.length };
+    } catch (err) {
+      return { status: "unverified", matchIdx: -1, visibleCount: 0 };
+    }
+  }
+
+  // Build exact DOM structural path from nearest stable #id ancestor (or modal root) down to el.
+  // Dynamically climbs beyond depth 6 (up to maxDepth=16) until the selector uniquely matches 1-of-1 in live DOM!
+  function buildExactDomPathSelector(el, modalEl, forcePureNth) {
     if (!el || !el.tagName || el === document.body || el === document.documentElement) return "";
 
     const parts = [];
     let cur = el;
     let depth = 0;
+    const maxDepth = 16;
     let anchoredById = false;
+    const modalPrefix = getModalScopePrefix(modalEl);
 
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < 6) {
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < maxDepth) {
       const curTag = cur.tagName.toLowerCase();
       const curId = cur.getAttribute("id") || "";
 
@@ -1377,7 +1510,7 @@ export function getInjectedEyedropperScript(): string {
           : curTag === "li"
             ? cur.querySelector("strong.tit, .tit, .name")
             : null;
-        const nodeTxt = titleNode ? getCleanText(titleNode).slice(0, 20).replace(/'/g, "") : "";
+        const nodeTxt = !forcePureNth && titleNode ? getCleanText(titleNode).slice(0, 20).replace(/'/g, "") : "";
         if ((isDynatreeNode || (curTag === "li" && sameTagSiblings.length > 1)) && nodeTxt) {
           step += ":has-text('" + nodeTxt + "')";
         } else if (sameTagSiblings.length > 1) {
@@ -1391,11 +1524,199 @@ export function getInjectedEyedropperScript(): string {
       parts.unshift(step);
       cur = parent;
       depth++;
+
+      // Early exit once the path built so far uniquely identifies el (1-of-1) in live DOM
+      if (depth >= 4 && parts.length >= 2) {
+        const prefixCheck = modalEl && cur === modalEl ? modalPrefix : "";
+        const candSoFar = prefixCheck + parts.join(" > ") + ":visible";
+        const evalRes = evaluateCandidateInLiveDom(candSoFar, el, modalEl);
+        if (evalRes.status === "unique") {
+          break;
+        }
+      }
     }
 
     if (parts.length === 0) return "";
-    const prefix = modalEl && !anchoredById ? ".ui-dialog:visible " : "";
+    const prefix = modalEl && !anchoredById ? modalPrefix : "";
     return prefix + parts.join(" > ") + ":visible";
+  }
+
+  // Tag-agnostic repeating row/card scoping: finds the nearest repeating ancestor (div/section/article/li/tr/etc. with >=2 same-tag siblings)
+  // and scopes the target element by a distinguishing visible row label verified as 1-of-1 in the live DOM!
+  function buildRepeatingRowScopedSelectors(el, modalEl, scopePrefix) {
+    const verified = [];
+    if (!el || !el.parentElement) return verified;
+
+    const leafTag = el.tagName.toLowerCase();
+    const leafCls = getMeaningfulClasses(el, 2);
+    const leafTagCls = leafTag + (leafCls.length > 0 ? "." + leafCls.join(".") : "");
+    const leafText =
+      leafTag !== "input" && leafTag !== "textarea" && leafTag !== "select" && !el.isContentEditable
+        ? getVisibleDomText(el).replace(/['"\\\\]/g, "").trim()
+        : "";
+    const leafTextPseudo =
+      leafText && leafText.length >= 1 && leafText.length <= 24
+        ? (leafText.length <= 4 ? ":text-is('" + leafText + "')" : ":has-text('" + leafText + "')")
+        : "";
+
+    function isNodeVis(node) {
+      if (!node || !node.getBoundingClientRect) return false;
+      const r = node.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      try {
+        const st = window.getComputedStyle(node);
+        return !st || (st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0");
+      } catch (e) {
+        return true;
+      }
+    }
+
+    function getNonMenuText(container) {
+      const chunks = [];
+      try {
+        const nodes = container.querySelectorAll("*");
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (n.closest && n.closest(".drop_menu, .dropdown-menu, [role='menu'], [role='listbox']")) continue;
+          if (!isNodeVis(n)) continue;
+          for (let ci = 0; ci < n.childNodes.length; ci++) {
+            const ch = n.childNodes[ci];
+            if (ch.nodeType === 3) {
+              const tv = (ch.nodeValue || "").replace(/\\s+/g, " ").trim();
+              if (tv) chunks.push(tv);
+            }
+          }
+        }
+      } catch (e) {}
+      return chunks.join(" ");
+    }
+
+    function buildRelativePathFromAncestor(anc, target) {
+      const segs = [];
+      let cur = target;
+      let d = 0;
+      while (cur && cur !== anc && d < 7) {
+        const t = cur.tagName.toLowerCase();
+        const c = getMeaningfulClasses(cur, 2);
+        let seg = t + (c.length > 0 ? "." + c.join(".") : "");
+        const p = cur.parentElement;
+        if (p && p !== anc) {
+          const sibs = Array.from(p.children).filter(function(ch) { return ch.tagName === cur.tagName; });
+          if (sibs.length > 1) {
+            const nth = sibs.indexOf(cur) + 1;
+            if (nth > 0) seg += ":nth-of-type(" + nth + ")";
+          }
+        } else if (p === anc) {
+          const sibs = Array.from(anc.children).filter(function(ch) { return ch.tagName === cur.tagName; });
+          if (sibs.length > 1) {
+            const nth = sibs.indexOf(cur) + 1;
+            if (nth > 0) seg += ":nth-of-type(" + nth + ")";
+          }
+        }
+        segs.unshift(seg);
+        cur = p;
+        d++;
+      }
+      if (cur !== anc) return "";
+      return segs.join(" > ");
+    }
+
+    const elRect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0 };
+    let anc = el.parentElement;
+    let ancDepth = 0;
+
+    while (anc && anc !== document.body && anc !== document.documentElement && anc !== modalEl && ancDepth < 10) {
+      const ancTag = anc.tagName.toLowerCase();
+      if (
+        ancTag !== "form" &&
+        ancTag !== "main" &&
+        ancTag !== "table" &&
+        ancTag !== "tbody" &&
+        !(anc.classList && (anc.classList.contains("drop_menu") || anc.classList.contains("dropdown-menu"))) &&
+        !(anc.getAttribute && (anc.getAttribute("role") === "menu" || anc.getAttribute("role") === "listbox"))
+      ) {
+        const parent = anc.parentElement;
+        const ancRect = anc.getBoundingClientRect ? anc.getBoundingClientRect() : { height: 0 };
+        if (parent && ancRect.height > 0 && ancRect.height < (window.innerHeight || 900) * 0.75) {
+          const ancCls = getMeaningfulClasses(anc, 2);
+          const sameTagSibs = Array.from(parent.children).filter(function(ch) {
+            return ch.tagName === anc.tagName && isNodeVis(ch);
+          });
+          const matchingSibs = ancCls.length > 0
+            ? sameTagSibs.filter(function(ch) { return ch.classList && ch.classList.contains(ancCls[0]); })
+            : sameTagSibs;
+          const repeatingSibs = matchingSibs.length >= 2 ? matchingSibs : sameTagSibs;
+
+          if (repeatingSibs.length >= 2) {
+            const sibTexts = repeatingSibs
+              .filter(function(s) { return s !== anc; })
+              .map(function(s) { return getNonMenuText(s); });
+
+            // Collect short, visible, distinguishing label texts inside this repeating row/card
+            const labelScores = [];
+            const seenLabels = {};
+            const descNodes = anc.querySelectorAll("button, a, th, td, h1, h2, h3, h4, h5, strong, label, span, p, div");
+            for (let di = 0; di < Math.min(descNodes.length, 60); di++) {
+              const dn = descNodes[di];
+              if (dn === el || el.contains(dn) || dn.contains(el)) continue;
+              if (dn.closest && dn.closest(".drop_menu, .dropdown-menu, [role='menu'], [role='listbox']")) continue;
+              if (!isNodeVis(dn)) continue;
+              if (dn.children && dn.children.length > 2) continue;
+
+              const txt = getVisibleDomText(dn).replace(/['"\\\\]/g, "").trim();
+              if (!txt || txt.length < 2 || txt.length > 26) continue;
+              if (leafText && txt === leafText) continue;
+              if (seenLabels[txt]) continue;
+              if (/^(?:없음|선택|닫기|확인|취소|추가|삭제|수정|보기|설정|더보기)$/.test(txt)) continue;
+              seenLabels[txt] = true;
+
+              const r = dn.getBoundingClientRect();
+              const isUniqueAmongSibs = sibTexts.every(function(st) { return st.indexOf(txt) === -1; });
+              let score = isUniqueAmongSibs ? 200 : 20;
+              if (r.right <= elRect.left + 12) score += 60; // Left-hand row label (very common in tables/cards/lists)
+              if (r.bottom <= elRect.top + 8) score += 30;  // Header above the control
+              const dTag = dn.tagName.toLowerCase();
+              if (dTag === "th" || dTag === "h3" || dTag === "h4" || dTag === "strong" || dTag === "label" || dTag === "button") score += 20;
+              labelScores.push({ txt: txt, score: score });
+            }
+
+            labelScores.sort(function(a, b) { return b.score - a.score; });
+
+            if (labelScores.length > 0) {
+              const ancToken = ancTag + (ancCls.length > 0 ? "." + ancCls.join(".") : "");
+              const relPath = buildRelativePathFromAncestor(anc, el);
+              const maxTry = Math.min(3, labelScores.length);
+              for (let li = 0; li < maxTry; li++) {
+                const lbl = labelScores[li].txt;
+                const trials = [];
+                if (relPath && leafTextPseudo) {
+                  trials.push(scopePrefix + ancToken + ":has-text('" + lbl + "') " + relPath + leafTextPseudo + ":visible");
+                }
+                if (relPath) {
+                  trials.push(scopePrefix + ancToken + ":has-text('" + lbl + "') " + relPath + ":visible");
+                }
+                if (leafTextPseudo) {
+                  trials.push(scopePrefix + ancToken + ":has-text('" + lbl + "') " + leafTagCls + leafTextPseudo + ":visible");
+                }
+                for (let ti = 0; ti < trials.length; ti++) {
+                  const res = evaluateCandidateInLiveDom(trials[ti], el, modalEl);
+                  if (res.status === "unique" && verified.indexOf(trials[ti]) === -1) {
+                    verified.push(trials[ti]);
+                  }
+                }
+              }
+              if (verified.length > 0) {
+                return verified;
+              }
+            }
+          }
+        }
+      }
+      anc = anc.parentElement;
+      ancDepth++;
+    }
+
+    return verified;
   }
 
   // Extract HTML attribute-based selector directly from the element's HTML attributes
@@ -1429,7 +1750,7 @@ export function getInjectedEyedropperScript(): string {
           !/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(attrVal) &&
           !/['"\\\\=]|\\s{2,}/.test(attrVal)
         ) {
-          const isTier1 = /^data-(?:.*name|subject|title|menu-id|tab|search-type|app-type-se|app-type-ordr)$/i.test(attrName);
+          const isTier1 = /^data-(?:testid|test|cy|.*name|subject|title|menu-id|tab|search-type|app-type-se|app-type-ordr)$/i.test(attrName);
           const needsMenuTxt =
             /^data-(?:menu-id|menu-name)$/i.test(attrName) &&
             elCleanTxt.length >= 2 &&
@@ -1504,7 +1825,7 @@ export function getInjectedEyedropperScript(): string {
             try {
               const matchesInAncestor = ancestorIdEl.querySelectorAll(tag + "." + cls);
               if (matchesInAncestor.length === 1 && matchesInAncestor[0] === el) {
-                results.push((modalRoot ? ".ui-dialog:visible " : "") + ancestorIdPrefix + tag + "." + cls + ":visible");
+                results.push(getModalScopePrefix(modalRoot) + ancestorIdPrefix + tag + "." + cls + ":visible");
               }
             } catch (e) {}
           }
@@ -1558,7 +1879,7 @@ export function getInjectedEyedropperScript(): string {
                   try {
                     const mAnc = ancestorIdEl.querySelectorAll(tag + ":has(." + cCls + ")");
                     if (mAnc.length === 1 && mAnc[0] === el) {
-                      results.push((modalRoot ? ".ui-dialog:visible " : "") + ancestorIdPrefix + tag + ":has(." + cCls + "):visible");
+                      results.push(getModalScopePrefix(modalRoot) + ancestorIdPrefix + tag + ":has(." + cCls + "):visible");
                     }
                   } catch (e) {}
                 }
@@ -1579,7 +1900,7 @@ export function getInjectedEyedropperScript(): string {
           if (pTxt && pTxt.length >= 2 && pTxt.length <= 25) {
             const rowCls = elClsQual || "";
             if (ancestorIdEl && ancestorIdPrefix) {
-              results.push((modalRoot ? ".ui-dialog:visible " : "") + ancestorIdPrefix + tag + rowCls + ":has-text('" + pTxt + "'):visible");
+              results.push(getModalScopePrefix(modalRoot) + ancestorIdPrefix + tag + rowCls + ":has-text('" + pTxt + "'):visible");
             }
             results.push(scopePrefix + tag + rowCls + ":has-text('" + pTxt + "'):visible");
           }
@@ -1620,6 +1941,20 @@ export function getInjectedEyedropperScript(): string {
       results.push(scopePrefix + tag + "[title='" + titleAttr + "']:visible");
     }
 
+    const ariaLabelAttr = (el.getAttribute("aria-label") || "").trim();
+    if (
+      ariaLabelAttr &&
+      ariaLabelAttr.length >= 2 &&
+      ariaLabelAttr.length <= 35 &&
+      !/['"\\\\]/.test(ariaLabelAttr) &&
+      !/^(선택|체크)$/i.test(ariaLabelAttr)
+    ) {
+      if (primaryBtnCls) {
+        results.push(scopePrefix + tag + "." + primaryBtnCls + "[aria-label='" + ariaLabelAttr + "']:visible");
+      }
+      results.push(scopePrefix + tag + "[aria-label='" + ariaLabelAttr + "']:visible");
+    }
+
     const onclickAttr = (el.getAttribute("onclick") || "").trim();
     if (onclickAttr) {
       const scrMatch = onclickAttr.match(/(\\/ekp\\/(?:scr|view)\\/[a-zA-Z0-9_\\/?=&.-]+)/i);
@@ -1656,111 +1991,39 @@ export function getInjectedEyedropperScript(): string {
   // Verify candidate selectors against the live browser DOM at capture time so any selector whose .first()
   // would match a different visible element is discarded, and 1-of-1 unique matches are ranked first!
   function verifyAndRankCandidatesInLiveDom(candidates, el, modalEl) {
-    if (!candidates || candidates.length <= 1 || !el) return candidates;
+    if (!candidates || !el) return candidates;
     const uniqueMatches = [];
     const unverifiedSpecific = [];
     const firstMatches = [];
 
-    function isNodeVisible(node) {
-      if (!node || !node.getBoundingClientRect) return false;
-      if (node === el) return true;
-      const r = node.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return false;
-      try {
-        const st = window.getComputedStyle(node);
-        if (st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0")) return false;
-      } catch (e) {}
-      return true;
-    }
-
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i];
       if (!cand) continue;
-      let queryStr = cand.trim();
-      let searchRoot = document;
-      if (queryStr.indexOf(".ui-dialog:visible ") === 0) {
-        queryStr = queryStr.slice(".ui-dialog:visible ".length).trim();
-        if (modalEl) searchRoot = modalEl;
-      }
-      if (queryStr.slice(-8) === ":visible") {
-        queryStr = queryStr.slice(0, -8).trim();
-      }
-
-      // Check if queryStr contains Playwright pseudo-selectors (:has-text, :text-is, or internal :visible)
-      const hasNestedPlaywrightPseudo =
-        queryStr.indexOf(":visible") !== -1 ||
-        (queryStr.match(/:(?:has-text|text-is)\\(/g) || []).length > 1 ||
-        /:has\\([^)]*:(?:has-text|text-is)\\(/.test(queryStr);
-
-      if (hasNestedPlaywrightPseudo) {
-        unverifiedSpecific.push(cand);
-        continue;
-      }
-
-      let baseCss = queryStr;
-      let textFilterMode = "";
-      let textFilterVal = "";
-      const textPseudoMatch = queryStr.match(/^(.*):((?:has-text|text-is))\\(['"]([^'"]+)['"]\\)$/);
-      const ancTextPseudoMatch = !textPseudoMatch
-        ? queryStr.match(/^([^:]+):((?:has-text|text-is))\\(['"]([^'"]+)['"]\\)\\s+(.+)$/)
-        : null;
-      if (textPseudoMatch) {
-        baseCss = textPseudoMatch[1].trim() || "*";
-        textFilterMode = textPseudoMatch[2];
-        textFilterVal = textPseudoMatch[3];
-      }
-
-      try {
-        let visibleNodes = [];
-        if (ancTextPseudoMatch) {
-          const ancCss = ancTextPseudoMatch[1].trim() || "*";
-          const ancMode = ancTextPseudoMatch[2];
-          const ancVal = ancTextPseudoMatch[3];
-          const descCss = ancTextPseudoMatch[4].trim();
-          const ancNodes = Array.from(searchRoot.querySelectorAll(ancCss)).filter(function(aNode) {
-            if (!isNodeVisible(aNode)) return false;
-            const aClean = getCleanText(aNode);
-            const aRaw = ((aNode.innerText || aNode.textContent || "") + "").replace(/\\s+/g, " ").trim();
-            return ancMode === "text-is"
-              ? aClean === ancVal || aRaw === ancVal
-              : aClean.indexOf(ancVal) !== -1 || aRaw.indexOf(ancVal) !== -1;
-          });
-          for (let ai = 0; ai < ancNodes.length; ai++) {
-            const descNodes = Array.from(ancNodes[ai].querySelectorAll(descCss));
-            for (let di = 0; di < descNodes.length; di++) {
-              if (isNodeVisible(descNodes[di]) && visibleNodes.indexOf(descNodes[di]) === -1) {
-                visibleNodes.push(descNodes[di]);
-              }
-            }
-          }
-        } else {
-          const rawNodes = Array.from(searchRoot.querySelectorAll(baseCss));
-          visibleNodes = rawNodes.filter(function(n) {
-            if (!isNodeVisible(n)) return false;
-            if (!textFilterMode) return true;
-            const nClean = getCleanText(n);
-            const nRaw = ((n.innerText || n.textContent || "") + "").replace(/\\s+/g, " ").trim();
-            if (textFilterMode === "text-is") {
-              return nClean === textFilterVal || nRaw === textFilterVal;
-            }
-            return nClean.indexOf(textFilterVal) !== -1 || nRaw.indexOf(textFilterVal) !== -1;
-          });
-        }
-
-        const matchIdx = visibleNodes.indexOf(el);
-        if (matchIdx === 0 && visibleNodes.length === 1) {
-          uniqueMatches.push(cand);
-        } else if (matchIdx === 0 && visibleNodes.length > 1) {
-          firstMatches.push(cand);
-        }
-        // If matchIdx > 0 or matchIdx === -1, discard! Because Playwright's .first() would click visibleNodes[0] !== el!
-      } catch (err) {
+      const res = evaluateCandidateInLiveDom(cand, el, modalEl);
+      if (res.status === "unique") {
+        uniqueMatches.push(cand);
+      } else if (res.status === "first") {
+        firstMatches.push(cand);
+      } else if (res.status === "unverified") {
         unverifiedSpecific.push(cand);
       }
+      // If status === "mismatch", discard! Because Playwright's .first() would click visibleNodes[0] !== el!
     }
 
     const combined = uniqueMatches.concat(unverifiedSpecific).concat(firstMatches);
-    return combined.length > 0 ? combined : candidates;
+    if (combined.length > 0) {
+      return combined;
+    }
+
+    // Never revive discarded wrong candidates! Synthesize a full pure-DOM 1-of-1 path instead.
+    const fullUniquePath = buildExactDomPathSelector(el, modalEl, true);
+    if (fullUniquePath) {
+      const checkFull = evaluateCandidateInLiveDom(fullUniquePath, el, modalEl);
+      if (checkFull.status === "unique") {
+        return [fullUniquePath];
+      }
+    }
+    return fullUniquePath ? [fullUniquePath] : candidates;
   }
 
   // Build a rock-solid Playwright selector for an element prioritizing actual HTML attributes & DOM structural path
@@ -1780,7 +2043,7 @@ export function getInjectedEyedropperScript(): string {
       : getVisibleDomText(el);
 
     const modalEl = el.closest(".ui-dialog, .modal, .layer_pop, [role='dialog']");
-    const scopePrefix = modalEl ? ".ui-dialog:visible " : "";
+    const scopePrefix = getModalScopePrefix(modalEl);
 
     const candidates = [];
 
@@ -1791,7 +2054,7 @@ export function getInjectedEyedropperScript(): string {
 
     // 1. Stable HTML ID (Highest priority)
     if (isStableId(id)) {
-      candidates.push((modalEl ? ".ui-dialog:visible " : "") + tag + "#" + id + ":visible");
+      candidates.push(scopePrefix + tag + "#" + id + ":visible");
       if (!modalEl) {
         candidates.push("#" + id + ":visible");
       }
@@ -1816,7 +2079,7 @@ export function getInjectedEyedropperScript(): string {
       const childWithId = el.querySelector("[id]");
       const childId = childWithId ? childWithId.getAttribute("id") || "" : "";
       if (childId && isStableId(childId)) {
-        candidates.push((modalEl ? ".ui-dialog:visible " : "") + baseCls + ":has(#" + childId + "):visible");
+        candidates.push(scopePrefix + baseCls + ":has(#" + childId + "):visible");
       }
       const childInput = el.querySelector("input");
       const childName = childInput ? (childInput.getAttribute("name") || "").replace(/'/g, "").trim() : "";
@@ -1842,7 +2105,7 @@ export function getInjectedEyedropperScript(): string {
       if (childVal && childVal.length <= 35 && !/^(on|true|false|y|n|1|0)$/i.test(childVal)) {
         if (childName) {
           candidates.push(
-            (modalEl ? ".ui-dialog:visible " : "") +
+            scopePrefix +
               baseCls +
               ":has(input[name='" +
               childName +
@@ -1851,7 +2114,7 @@ export function getInjectedEyedropperScript(): string {
               "']):visible"
           );
         }
-        candidates.push((modalEl ? ".ui-dialog:visible " : "") + baseCls + ":has(input[value='" + childVal + "']):visible");
+        candidates.push(scopePrefix + baseCls + ":has(input[value='" + childVal + "']):visible");
       }
       const childDataEl = el.querySelector("[data-search-type], [data-chat-room-id], [data-task-subject], [data-emp-id], [data-trgt-id], [data-res-id], [data-dept-id]");
       if (childDataEl && childDataEl.getAttribute) {
@@ -1859,7 +2122,7 @@ export function getInjectedEyedropperScript(): string {
         for (let ci = 0; ci < cAttrs.length; ci++) {
           const cVal = (childDataEl.getAttribute(cAttrs[ci]) || "").replace(/'/g, "").trim();
           if (cVal && cVal.toLowerCase() !== "empty" && cVal.length <= 35) {
-            candidates.unshift((modalEl ? ".ui-dialog:visible " : "") + baseCls + ":has([" + cAttrs[ci] + "='" + cVal + "']):visible");
+            candidates.unshift(scopePrefix + baseCls + ":has([" + cAttrs[ci] + "='" + cVal + "']):visible");
             break;
           }
         }
@@ -1870,7 +2133,7 @@ export function getInjectedEyedropperScript(): string {
           return /^(?:scvr\d+|plt_\d+|_ai[a-zA-Z0-9_]+)$/i.test(c);
         });
         if (distCls) {
-          candidates.push((modalEl ? ".ui-dialog:visible " : "") + baseCls + ":has(." + distCls + "):visible");
+          candidates.push(scopePrefix + baseCls + ":has(." + distCls + "):visible");
         }
       }
     }
@@ -1952,7 +2215,7 @@ export function getInjectedEyedropperScript(): string {
       while (anc && anc !== document.body && ancDepth < 5) {
         const ancId = anc.getAttribute && anc.getAttribute("id");
         if (ancId && isStableId(ancId) && !/^(body|wrap|layout|content|container|main)$/i.test(ancId)) {
-          nearestIdContainerPrefix = (modalEl ? ".ui-dialog:visible " : "") + anc.tagName.toLowerCase() + "#" + ancId + " ";
+          nearestIdContainerPrefix = scopePrefix + anc.tagName.toLowerCase() + "#" + ancId + " ";
           nearestIdContainerEl = anc;
           break;
         }
@@ -2008,6 +2271,15 @@ export function getInjectedEyedropperScript(): string {
           }
         }
       } catch (err) {}
+    }
+
+    if (!id || !isStableId(id)) {
+      const repeatingRowCands = buildRepeatingRowScopedSelectors(el, modalEl, scopePrefix);
+      for (let rci = 0; rci < repeatingRowCands.length; rci++) {
+        if (!candidates.includes(repeatingRowCands[rci])) {
+          candidates.push(repeatingRowCands[rci]);
+        }
+      }
     }
 
     if (isDuplicateTextInScope && domPathSel && !rowThText) {
@@ -2113,19 +2385,25 @@ export function getInjectedEyedropperScript(): string {
         ctxEl = ctxEl.parentElement;
         pClasses = getMeaningfulClasses(ctxEl, 2);
       }
-      if (pClasses.length > 0) {
+      if (pClasses.length > 0 && ctxEl !== modalEl) {
         listCtxPrefix = ctxEl.tagName.toLowerCase() + "." + pClasses.join(".") + " ";
-        if (text && ctxEl.querySelectorAll) {
-          try {
-            const listTagEls = Array.from(ctxEl.querySelectorAll(tag));
-            let listSameCount = 0;
-            for (let m = 0; m < listTagEls.length; m++) {
-              if (getCleanText(listTagEls[m]) === text) {
-                listSameCount++;
-              }
+        // Check uniqueness against the ENTIRE searchRoot (modalEl or document), NOT just ctxEl!
+        // Repeated sibling wrappers like div.combobox contain 1 button each but duplicate across rows.
+        try {
+          const globalSearchRoot = modalEl || document;
+          const globalCtxMatches = Array.from(globalSearchRoot.querySelectorAll(listCtxPrefix + tag));
+          let globalVisCount = 0;
+          for (let m = 0; m < globalCtxMatches.length; m++) {
+            const gn = globalCtxMatches[m];
+            const gr = gn.getBoundingClientRect ? gn.getBoundingClientRect() : { width: 0, height: 0 };
+            if (gr.width <= 0 || gr.height <= 0) continue;
+            if (!text || getCleanText(gn) === text) {
+              globalVisCount++;
             }
-            isDuplicateTextInListCtx = listSameCount > 1;
-          } catch (err) {}
+          }
+          isDuplicateTextInListCtx = globalVisCount > 1;
+        } catch (err) {
+          isDuplicateTextInListCtx = true;
         }
       }
     }
