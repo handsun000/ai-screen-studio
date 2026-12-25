@@ -1012,6 +1012,10 @@ export function createSettingsAiController(deps) {
             studioState.latestAiStatusData = {
               ...studioState.latestAiStatusData,
               ...sc,
+              geminiApiKeySet: Boolean(sc.hasGeminiKey),
+              openaiApiKeySet: Boolean(sc.hasOpenaiKey),
+              anthropicApiKeySet: Boolean(sc.hasAnthropicKey),
+              customApiKeySet: Boolean(sc.hasCustomKey),
               ...(dataSave.modelCatalog ? { modelCatalog: dataSave.modelCatalog } : {}),
               ...(Array.isArray(dataSave.availableClis) ? { availableClis: dataSave.availableClis } : {}),
             };

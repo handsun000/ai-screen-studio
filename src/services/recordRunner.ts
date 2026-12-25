@@ -180,7 +180,7 @@ class RecordRunner extends EventEmitter {
         if (process.platform === "win32") {
           try {
             // Forcefully terminate the entire process tree on Windows (/T = tree, /F = forceful)
-            spawnSync("taskkill", ["/pid", pid.toString(), "/T", "/F"], { stdio: "ignore" });
+            spawnSync("taskkill", ["/pid", pid.toString(), "/T", "/F"], { stdio: "ignore", windowsHide: true });
           } catch (e) {
             console.error("taskkill error:", e);
           }

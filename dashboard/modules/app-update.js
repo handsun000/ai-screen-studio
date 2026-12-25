@@ -1,9 +1,9 @@
 // Antigravity Style In-App Auto-Update Widget & Modal Logic
-import { escapeHtmlAttr } from "./dialogs.js";
+import { escapeHtmlAttr, showFluentDialog } from "./dialogs.js";
 
 let appUpdateState = {
   status: "idle", // "idle" | "checking" | "available" | "downloading" | "downloaded" | "error"
-  currentVersion: "0.2.0",
+  currentVersion: "",
   latestVersion: null,
   updateAvailable: false,
   releaseName: "",
@@ -48,8 +48,8 @@ function renderAppUpdateModalContent() {
 
   const { status, latestVersion, currentVersion, publishedAt, releaseNotes, downloadProgress, isSimulation } = appUpdateState;
 
-  if (tagEl) tagEl.textContent = latestVersion ? `v${latestVersion}` : "v0.2.0";
-  if (curVerEl) curVerEl.textContent = `현재 버전: v${currentVersion || "0.2.0"}${isSimulation ? " (🧪 시뮬레이션 모드)" : ""}`;
+  if (tagEl) tagEl.textContent = latestVersion ? `v${latestVersion}` : (currentVersion ? `v${currentVersion}` : "-");
+  if (curVerEl) curVerEl.textContent = `현재 버전: ${currentVersion ? `v${currentVersion}` : "확인 중"}${isSimulation ? " (🧪 시뮬레이션 모드)" : ""}`;
   if (dateEl) {
     dateEl.textContent = publishedAt ? new Date(publishedAt).toLocaleDateString() : "";
   }
@@ -250,7 +250,7 @@ async function handleAppUpdateAction() {
     if (isDesktop && !isSimulation) {
       window.electronAPI.appUpdate.quitAndInstall();
     } else {
-      alert("🎉 [시뮬레이션 완료] 실제 패키징된 데스크톱 앱에서는 지금 즉시 재시작되며 최신 버전으로 자동 설치가 완료됩니다!");
+      await showFluentDialog("🎉 [시뮬레이션 완료] 실제 패키징된 데스크톱 앱에서는 지금 즉시 재시작되며 최신 버전으로 자동 설치가 완료됩니다!", { title: "업데이트 시뮬레이션 완료" });
       closeAppUpdateModal();
       try {
         await fetch("/api/app-update/reset", { method: "POST" });
@@ -274,16 +274,16 @@ async function handleAppUpdateAction() {
   }
 }
 
-async function triggerSimulationTest(targetVer = "0.2.0") {
+async function triggerSimulationTest(targetVer = "") {
   try {
     const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
     if (isDesktop) {
-      window.electronAPI.appUpdate.simulateTest({ version: targetVer });
+      window.electronAPI.appUpdate.simulateTest(targetVer ? { version: targetVer } : {});
     }
     const res = await fetch("/api/app-update/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetVersion: targetVer }),
+      body: JSON.stringify(targetVer ? { targetVersion: targetVer } : {}),
     });
     if (res.ok) {
       const data = await res.json();
@@ -325,7 +325,7 @@ export function initAppUpdateWidget() {
   btnUpdate.addEventListener("click", openAppUpdateModal);
   btnUpdate.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    triggerSimulationTest("0.2.0");
+    triggerSimulationTest();
   });
 
   if (btnCloseModal) btnCloseModal.addEventListener("click", closeAppUpdateModal);
@@ -336,5 +336,5 @@ export function initAppUpdateWidget() {
     });
   }
   if (btnAction) btnAction.addEventListener("click", handleAppUpdateAction);
-  if (btnSimulate) btnSimulate.addEventListener("click", () => triggerSimulationTest("0.2.0"));
+  if (btnSimulate) btnSimulate.addEventListener("click", () => triggerSimulationTest());
 }

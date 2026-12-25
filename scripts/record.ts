@@ -4608,12 +4608,19 @@ async function main() {
             await dispatchCommitEvents();
           };
 
+          const isPasswordTarget =
+            Boolean((action as any).isPassword) ||
+            /type\s*=\s*['"]?password['"]?/i.test(`${action.selector || ""} ${action.targetHtml || ""}`) ||
+            (await el
+              .evaluate((node) => String((node as HTMLInputElement).type || "").toLowerCase() === "password")
+              .catch(() => false));
+
           const isReadOnlyInput = await el
             .evaluate((node) => Boolean((node as HTMLInputElement).readOnly))
             .catch(() => false);
 
           if (isReadOnlyInput) {
-            console.log(`  [📅 읽기전용/Datepicker 입력 보정] readonly 속성이 설정된 입력 필드에 값('${text}')을 직접 반영합니다.`);
+            console.log(`  [📅 읽기전용/Datepicker 입력 보정] readonly 속성이 설정된 입력 필드에 값('${isPasswordTarget && text ? "••••••••" : text}')을 직접 반영합니다.`);
             await el
               .evaluate((node, val) => {
                 const inp = node as HTMLInputElement;
@@ -4669,7 +4676,7 @@ async function main() {
 
             if (!text) {
               // Explicit Backspace / Clear action recorded by user
-              console.log(`  [⌫ 백스페이스 입력 초기화] 기존 입력 내용("${existingVal}")을 백스페이스로 지웁니다.`);
+              console.log(`  [⌫ 백스페이스 입력 초기화] 기존 입력 내용("${isPasswordTarget && existingVal ? "••••••••" : existingVal}")을 백스페이스로 지웁니다.`);
               try {
                 if (existingVal && existingVal.length > 0 && existingVal.length <= 15) {
                   await el.press("End").catch(() => {});

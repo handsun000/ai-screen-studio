@@ -758,6 +758,31 @@ export function buildSlideHtmlDocument(options: {
 </html>`;
 }
 
+const HEADLESS_LAUNCH_ARGS = [
+  "--disable-gpu",
+  "--no-sandbox",
+  "--disable-dev-shm-usage",
+];
+
+async function launchHeadlessChromiumWithRetry(label: string) {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await chromium.launch({
+        headless: true,
+        args: HEADLESS_LAUNCH_ARGS,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        console.warn(`[SlideComposer] ${label} Chromium 실행 재시도 (${attempt}/2):`, (err as any)?.message || err);
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export async function renderSlideHtmlToPng(
   html: string,
   outPngPath: string,
@@ -765,7 +790,7 @@ export async function renderSlideHtmlToPng(
   height: number = 1080
 ): Promise<void> {
   fs.mkdirSync(path.dirname(outPngPath), { recursive: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchHeadlessChromiumWithRetry("renderSlideHtmlToPng");
   try {
     const context = await browser.newContext({
       viewport: { width, height },
@@ -880,6 +905,22 @@ export function encodeSlidePngToMp4Async(options: EncodeSlideMp4Options): Promis
       }
     });
   });
+}
+
+let cachedFilterComplexFileFlag: "-/filter_complex" | "-filter_complex_script" | null = null;
+
+function getFilterComplexFileFlag(): "-/filter_complex" | "-filter_complex_script" {
+  if (cachedFilterComplexFileFlag) return cachedFilterComplexFileFlag;
+  try {
+    const res = spawnSync("ffmpeg", ["-version"], { encoding: "utf-8" });
+    const firstLine = String(res.stdout || "").split(/\r?\n/)[0] || "";
+    const m = firstLine.match(/ffmpeg version\s+(\d+)\./i);
+    const major = m ? parseInt(m[1], 10) : 7;
+    cachedFilterComplexFileFlag = major >= 7 ? "-/filter_complex" : "-filter_complex_script";
+  } catch {
+    cachedFilterComplexFileFlag = "-/filter_complex";
+  }
+  return cachedFilterComplexFileFlag;
 }
 
 function probeVideoMetaQuick(mp4Path: string): {
@@ -1651,7 +1692,8 @@ async function renderSubtitleStripsBatch(
   outDir: string,
   width: number = 1920,
   stripHeight: number = SUBTITLE_STRIP_HEIGHT,
-  subtitleStyle?: SubtitleStyleConfig
+  subtitleStyle?: SubtitleStyleConfig,
+  filePrefix: string = "_sub_strip_"
 ): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (cues.length === 0) return result;
@@ -1679,7 +1721,7 @@ async function renderSubtitleStripsBatch(
   const boxShadow = bgOpacity > 0.08 ? "0 12px 32px rgba(0, 0, 0, 0.45)" : "none";
   const textShadow = bgOpacity < 0.35 ? "0 2px 8px rgba(0, 0, 0, 0.92)" : "none";
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchHeadlessChromiumWithRetry("renderSubtitleStripsBatch");
   try {
     const context = await browser.newContext({
       viewport: { width, height: stripHeight },
@@ -1737,7 +1779,7 @@ async function renderSubtitleStripsBatch(
 
     const maxAvailHeight = Math.max(120, stripHeight - 44);
     for (const item of cues) {
-      const pngPath = path.join(outDir, `_sub_strip_${item.index}.png`);
+      const pngPath = path.join(outDir, `${filePrefix}${item.index}.png`);
       await page.evaluate(
         `(() => {
           document.documentElement.classList.toggle("mask-existing", Boolean(${Boolean(item.maskExisting)}));
@@ -2731,7 +2773,7 @@ async function fastApplyMergedScenarioNarration(
 export async function fastApplyNarrationToRenderedMp4(
   slug: string,
   options?: { onProgress?: (ratio: number) => void }
-): Promise<{ updated: boolean; durationSec?: number; filePath?: string }> {
+): Promise<{ updated: boolean; durationSec?: number; filePath?: string; error?: string }> {
   const sDir = path.join(DATA_DIR, slug);
   const narrationPath = path.join(sDir, "narration.json");
   const bpPath = path.join(sDir, "browse-plan.json");
@@ -2790,28 +2832,51 @@ export async function fastApplyNarrationToRenderedMp4(
     narration.showIntroToc !== false &&
     narration.introToc?.enabled !== false &&
     Boolean(narration.introToc);
+  let effectiveSlidePngPath = slidePngPath;
   if (hasIntroSlide && narration.introToc) {
-    const siteBrand = narration.siteBrand || (await ensureSiteBrandForScenario(slug));
-    const slideHtml = buildSlideHtmlDocument({
-      toc: narration.introToc,
-      siteBrand,
-      width: W,
-      height: H,
-    });
-    await renderSlideHtmlToPng(slideHtml, slidePngPath, W, H);
+    try {
+      const siteBrand = narration.siteBrand || (await ensureSiteBrandForScenario(slug));
+      const slideHtml = buildSlideHtmlDocument({
+        toc: narration.introToc,
+        siteBrand,
+        width: W,
+        height: H,
+      });
+      await renderSlideHtmlToPng(slideHtml, slidePngPath, W, H);
+    } catch (slideErr: any) {
+      const fallbackSlidePng = path.join(sDir, "intro-slide.png");
+      if (fs.existsSync(fallbackSlidePng)) {
+        console.warn(
+          `[FastRenderUpdate] 오프닝 슬라이드 재렌더 실패 — 기존 intro-slide.png 폴백 사용:`,
+          slideErr?.message || slideErr
+        );
+        effectiveSlidePngPath = fallbackSlidePng;
+      } else if (
+        Math.abs(oldIntroSec - Number(((narration.bakedIntroDurationMs || 0) / 1000).toFixed(3))) < 0.08
+      ) {
+        console.warn(
+          `[FastRenderUpdate] 오프닝 슬라이드 재렌더 실패 — 베이스 내장 오프닝 유지:`,
+          slideErr?.message || slideErr
+        );
+        effectiveSlidePngPath = "";
+      } else {
+        throw slideErr;
+      }
+    }
   }
   const newIntroSec = hasIntroSlide
     ? Math.max(0, Number(((narration.bakedIntroDurationMs || 0) / 1000).toFixed(3)))
     : 0;
 
   const tempFiles: string[] = [];
+  const runTag = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   try {
     const inputArgs: string[] = ["-y", "-v", "error", "-i", baseMp4Path];
     let nextInputIdx = 1;
     let slideInputIdx = -1;
 
-    if (newIntroSec > 0.5 && fs.existsSync(slidePngPath)) {
-      inputArgs.push("-loop", "1", "-t", newIntroSec.toFixed(3), "-i", slidePngPath);
+    if (newIntroSec > 0.5 && effectiveSlidePngPath && fs.existsSync(effectiveSlidePngPath)) {
+      inputArgs.push("-loop", "1", "-t", newIntroSec.toFixed(3), "-i", effectiveSlidePngPath);
       slideInputIdx = nextInputIdx++;
     }
 
@@ -2835,7 +2900,8 @@ export async function fastApplyNarrationToRenderedMp4(
         sDir,
         W,
         stripHeight,
-        narration.subtitleStyle
+        narration.subtitleStyle,
+        `_sub_strip_${runTag}_`
       );
 
       for (const c of cuesToRender) {
@@ -3015,8 +3081,14 @@ export async function fastApplyNarrationToRenderedMp4(
       filterParts.push(`[v_intro][v_body]concat=n=2:v=1:a=0[v_tl]`);
       currentVideoLabel = "[v_tl]";
     } else {
+      const keepBakedIntro =
+        hasIntroSlide &&
+        newIntroSec > 0.5 &&
+        slideInputIdx < 0 &&
+        Math.abs(oldIntroSec - newIntroSec) < 0.08;
+      const bodyTrimStartSec = keepBakedIntro ? 0 : oldIntroSec;
       filterParts.push(
-        `[0:v]trim=start=${oldIntroSec.toFixed(3)},setpts=PTS-STARTPTS,fps=${fps},scale=${W}:${H},format=yuv420p[v_tl]`
+        `[0:v]trim=start=${bodyTrimStartSec.toFixed(3)},setpts=PTS-STARTPTS,fps=${fps},scale=${W}:${H},format=yuv420p[v_tl]`
       );
       currentVideoLabel = "[v_tl]";
     }
@@ -3062,13 +3134,24 @@ export async function fastApplyNarrationToRenderedMp4(
     }
 
     fs.mkdirSync(path.dirname(outMp4Path), { recursive: true });
-    const tmpOutPath = path.join(ROOT_DIR, "output", `${slug}_fast_tmp.mp4`);
+    const tmpOutPath = path.join(ROOT_DIR, "output", `${slug}_fast_tmp_${runTag}.mp4`);
     tempFiles.push(tmpOutPath);
+
+    const filterGraphStr = filterParts.join(";");
+    let filterArgFlag = "-filter_complex";
+    let filterArgValue = filterGraphStr;
+    if (filterGraphStr.length > 4000) {
+      const filterScriptPath = path.join(sDir, `.ff_filter_${runTag}.txt`);
+      fs.writeFileSync(filterScriptPath, filterGraphStr, "utf-8");
+      tempFiles.push(filterScriptPath);
+      filterArgFlag = getFilterComplexFileFlag();
+      filterArgValue = filterScriptPath;
+    }
 
     const ffArgs = [
       ...inputArgs,
-      "-filter_complex",
-      filterParts.join(";"),
+      filterArgFlag,
+      filterArgValue,
       "-map",
       currentVideoLabel,
       "-map",
@@ -3096,16 +3179,21 @@ export async function fastApplyNarrationToRenderedMp4(
         onProgress: options?.onProgress,
       });
     } catch (ffErr: any) {
-      console.error(`[FastRenderUpdate] FFmpeg 오류 (${slug}):`, ffErr?.message || ffErr);
-      return { updated: false };
+      const errMsg = ffErr?.message || String(ffErr);
+      console.error(`[FastRenderUpdate] FFmpeg 오류 (${slug}):`, errMsg);
+      return { updated: false, error: `FFmpeg 자막·음성 합성 실패: ${errMsg}` };
     }
     if (!fs.existsSync(tmpOutPath)) {
-      return { updated: false };
+      return { updated: false, error: "FFmpeg 합성 출력 파일이 생성되지 않았습니다." };
     }
 
     try {
       replaceFileSafeWithNewInode(tmpOutPath, outMp4Path);
-    } catch {}
+    } catch (replaceErr: any) {
+      const errMsg = replaceErr?.message || String(replaceErr);
+      console.error(`[FastRenderUpdate] 최종 MP4 교체 오류 (${slug}):`, errMsg);
+      return { updated: false, error: `최종 MP4 파일 교체 실패: ${errMsg}` };
+    }
 
     try {
       const updatedMeta: RenderedBaseMeta = {
@@ -3344,7 +3432,11 @@ export async function fastApplyPartialBlurToOutputMp4(params: {
       workDir: path.join(workDir, "concat"),
     });
 
-    const tmpFinalOut = path.join(ROOT_DIR, "output", `${slug}_fast_tmp.mp4`);
+    const tmpFinalOut = path.join(
+      ROOT_DIR,
+      "output",
+      `${slug}_fast_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`
+    );
     tempFiles.push(tmpFinalOut);
     await runFfmpegAsync([
       "-y",

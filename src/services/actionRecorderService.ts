@@ -25,6 +25,7 @@ export interface RecordedRawEvent {
   tagName: string;
   label: string;
   text?: string;
+  isPassword?: boolean;
   inputMode?: "type" | "paste";
   filePath?: string;
   pressEnter?: boolean;
@@ -53,6 +54,14 @@ export interface RecorderSessionStatus {
   eventsCount: number;
   events: RecordedRawEvent[];
   statusMessage: string;
+}
+
+function isPasswordEvent(
+  evt: Pick<RecordedRawEvent, "isPassword" | "selector" | "targetHtml">
+): boolean {
+  if (evt.isPassword) return true;
+  const combined = `${evt.selector || ""} ${evt.targetHtml || ""}`;
+  return /type\s*=\s*['"]?password['"]?/i.test(combined);
 }
 
 export class ActionRecorderService {
@@ -109,7 +118,9 @@ export class ActionRecorderService {
       finishedByBrowserHud: this.finishedByBrowserHud,
       targetUrl: this.targetUrl,
       eventsCount: this.events.length,
-      events: [...this.events],
+      events: this.events.map((e) =>
+        isPasswordEvent(e) && e.text ? { ...e, isPassword: true, text: "••••••••" } : e
+      ),
       statusMessage: this.statusMessage,
     };
   }
@@ -140,15 +151,16 @@ export class ActionRecorderService {
         : evt.kind === "closePopup"
         ? "🪟 팝업 닫기"
         : "🖱️ 동작";
+    const maskedText = isPasswordEvent(evt) && evt.text ? "••••••••" : evt.text;
     const typeSuffix =
       evt.kind === "type"
-        ? ` (${evt.text ? `'${evt.text.replace(/\n/g, "↵")}'` : "⌫ 내용 지우기"}${evt.pressEnter ? " + ⏎엔터" : ""})`
+        ? ` (${maskedText ? `'${maskedText.replace(/\n/g, "↵")}'` : "⌫ 내용 지우기"}${evt.pressEnter ? " + ⏎엔터" : ""})`
         : evt.kind === "upload"
         ? evt.text && !evt.label.includes(evt.text)
           ? ` ('${evt.text}')`
           : ""
-        : evt.text
-        ? ` ('${evt.text}')`
+        : maskedText
+        ? ` ('${maskedText}')`
         : "";
     return `${icon} #${evt.seq}: ${evt.label}${typeSuffix}`;
   }
@@ -156,8 +168,9 @@ export class ActionRecorderService {
   private async syncHudLastStepOnActivePages() {
     if (!this.context) return;
     const last = this.events[this.events.length - 1];
+    const safeLastText = last && isPasswordEvent(last) && last.text ? "••••••••" : last?.text;
     const displayText = last
-      ? `#${last.seq} ${last.label}${last.text ? ` ('${last.text.slice(0, 18)}')` : ""}`
+      ? `#${last.seq} ${last.label}${safeLastText ? ` ('${safeLastText.slice(0, 18)}')` : ""}`
       : "원하는 버튼 클릭·타이핑·드래그를 진행하세요";
     for (const p of this.context.pages()) {
       if (p.isClosed()) continue;
@@ -499,6 +512,24 @@ export class ActionRecorderService {
     this.browser = await chromium.launch({
       headless: isHeadless,
       args: ["--start-maximized", "--disable-blink-features=AutomationControlled"],
+    });
+    this.browser.on("disconnected", () => {
+      if (this.active && !this.stopInFlightPromise) {
+        console.log("[Live Action Recorder] 브라우저 연결이 종료되어 세션을 정리합니다.");
+        const hasCaptured = this.events.length > 0;
+        this.active = false;
+        this.browser = null;
+        this.context = null;
+        this.mainPage = null;
+        this.recordedPageStack = [];
+        if (hasCaptured) {
+          this.finishedByBrowserHud = true;
+          this.statusMessage = `브라우저가 종료되어 ${this.events.length}개 동작을 보존한 채 세션을 마쳤습니다.`;
+        } else {
+          this.statusMessage = "브라우저 연결이 종료되었습니다.";
+        }
+        this.notifyListeners();
+      }
     });
 
     // Use viewport: null so the headed browser uses the real window dimensions (respecting OS DPI scaling & taskbar)
@@ -2924,11 +2955,17 @@ export function getInjectedEyedropperScript(): string {
     const iframe = getCurrentIframeSelector();
     const inModal = Boolean(el.closest && el.closest(".ui-dialog, .modal, .layer_pop"));
 
+    const isPasswordField = Boolean(
+      tag === "input" &&
+        (String(el.type || "").toLowerCase() === "password" ||
+          /password/i.test(String((el.getAttribute && el.getAttribute("autocomplete")) || "")))
+    );
+
     try {
       const topDoc = window.top.document;
       const hudStep = topDoc.getElementById("__sd_hud_last_step");
       if (hudStep) {
-        const previewVal = val ? ("'" + val.replace(/\\n/g, "↵").slice(0, 20) + "'") : "내용 지우기(⌫ 백스페이스)";
+        const previewVal = val ? (isPasswordField ? "'••••••••'" : ("'" + val.replace(/\\n/g, "↵").slice(0, 20) + "'")) : "내용 지우기(⌫ 백스페이스)";
         hudStep.textContent = "최근 감지: ⌨️ " + label + " ➔ " + previewVal + (hadPressEnter ? " + ⏎엔터" : "");
       }
     } catch (err) {}
@@ -2942,6 +2979,7 @@ export function getInjectedEyedropperScript(): string {
         tagName: tag,
         label,
         text: val,
+        isPassword: isPasswordField || undefined,
         inputMode: wasInputMode === "paste" ? "paste" : undefined,
         pressEnter: hadPressEnter || undefined,
         editorParaIndex,

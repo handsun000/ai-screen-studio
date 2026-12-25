@@ -2,6 +2,13 @@
 import { escapeHtmlAttr, showAppAlert, showAppConfirm, showFluentDialog } from "./dialogs.js";
 import { studioState, uiIcon, markLocalScenarioMutation } from "./studio-state.js";
 
+function isPasswordAction(act) {
+  if (!act || act.type !== "type") return false;
+  if (act.isPassword) return true;
+  const combined = `${act.selector || ""} ${act.targetHtml || ""} ${act.description || ""}`;
+  return /type\s*=\s*['"]?password['"]?/i.test(combined);
+}
+
 export function createPlanEditorController(deps) {
   let recorderEventSource = null;
   let recorderFinishing = false;
@@ -139,7 +146,7 @@ export function createPlanEditorController(deps) {
     const listEl = document.getElementById("snapshot-list-container");
     if (!overlay || !listEl) return;
 
-    if (titleEl) titleEl.textContent = `🕒 '${slug}' 이전 버전 스냅샷 복원`;
+    if (titleEl) titleEl.textContent = `'${slug}' 이전 버전 스냅샷 복원`;
     listEl.innerHTML = `<div style="padding:16px; color:var(--text-muted);">스냅샷 목록을 불러오는 중...</div>`;
     overlay.classList.remove("hidden");
 
@@ -770,11 +777,14 @@ export function createPlanEditorController(deps) {
       let inlineValueHtml = "";
       if (act.type === "type") {
         const displayVal = (act.text || "").replace(/\n/g, " ↵ ");
-        const tagLabel = act.pressEnter ? "입력+엔터" : act.text === "" ? "지우기" : "입력값";
+        const isPwd = isPasswordAction(act);
+        const inputType = isPwd ? "password" : "text";
+        const tagLabel = isPwd ? "비밀번호" : act.pressEnter ? "입력+엔터" : act.text === "" ? "지우기" : "입력값";
         inlineValueHtml = `
           <div class="storyboard-inline-field storyboard-type-field">
             <span class="storyboard-field-tag">${tagLabel}</span>
-            <input type="text" class="storyboard-inline-input" placeholder="비워두면 기존 내용 지우기 (백스페이스)" value="${escapeHtmlAttr(displayVal)}" data-field="text">
+            <input type="${inputType}" class="storyboard-inline-input" placeholder="비워두면 기존 내용 지우기 (백스페이스)" value="${escapeHtmlAttr(displayVal)}" data-field="text">
+            ${isPwd ? `<button type="button" class="btn-pwd-toggle" title="비밀번호 표시/숨기기" style="background:none;border:none;cursor:pointer;padding:0 4px;font-size:12px;color:var(--text-3);flex-shrink:0;">👁</button>` : ""}
           </div>
         `;
       } else if (act.type === "wait") {
@@ -944,8 +954,9 @@ export function createPlanEditorController(deps) {
             card.classList.remove("needs-selector");
           } else if (field === "text") {
             act.text = input.value.replace(/\s*↵\s*/g, "\n");
+            const safeDescVal = isPasswordAction(act) && input.value ? "••••••••" : input.value;
             if (act.description && /\('[^']*'\)$/.test(act.description)) {
-              act.description = act.description.replace(/\('[^']*'\)$/, `('${input.value}')`);
+              act.description = act.description.replace(/\('[^']*'\)$/, `('${safeDescVal}')`);
               if (descInputEl) descInputEl.value = act.description;
             }
           } else if (field === "filePath") {
@@ -997,6 +1008,17 @@ export function createPlanEditorController(deps) {
             const sec = parseFloat(input.value);
             act.ms = !isNaN(sec) && sec > 0 ? Math.round(sec * 1000) : 2000;
           }
+        });
+      });
+
+      card.querySelectorAll(".btn-pwd-toggle").forEach((pwdBtn) => {
+        pwdBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const pwdInput = pwdBtn.closest(".storyboard-type-field")?.querySelector('input[data-field="text"]');
+          if (!pwdInput) return;
+          const willShow = pwdInput.type === "password";
+          pwdInput.type = willShow ? "text" : "password";
+          pwdBtn.textContent = willShow ? "🙈" : "👁";
         });
       });
 
@@ -1181,10 +1203,16 @@ export function createPlanEditorController(deps) {
     }
 
     try {
+      const cleanPlan = {
+        ...studioState.currentPlan,
+        actions: Array.isArray(studioState.currentPlan?.actions)
+          ? studioState.currentPlan.actions.map(({ _lastHumanTarget, ...rest }) => rest)
+          : [],
+      };
       const res = await fetch("/api/scenarios/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug, plan: studioState.currentPlan }),
+        body: JSON.stringify({ slug, plan: cleanPlan }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -1508,9 +1536,9 @@ export function createPlanEditorController(deps) {
       document.getElementById("btn-toggle-compact-waits").addEventListener("click", () => {
         studioState.compactWaitsEnabled = !studioState.compactWaitsEnabled;
         document.getElementById("btn-toggle-compact-waits").classList.toggle("active-toggle", studioState.compactWaitsEnabled);
-        document.getElementById("btn-toggle-compact-waits").textContent = studioState.compactWaitsEnabled
-          ? "⏳ 대기(WAIT) 간소화"
-          : "⏳ 대기(WAIT) 전체 펼침";
+        document.getElementById("btn-toggle-compact-waits").innerHTML = studioState.compactWaitsEnabled
+          ? '<svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>대기 간소화</span>'
+          : '<svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>대기 전체 펼침</span>';
         renderActionCards();
       });
     }

@@ -174,7 +174,16 @@ ipcMain.on("desktop:app-update-quit-and-install", () => {
 // 테스트 및 시뮬레이션용 IPC 핸들러
 ipcMain.on("desktop:app-update-simulate", (_event, options) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const targetVer = options?.version || "0.2.0";
+  const targetVer =
+    options?.version ||
+    (() => {
+      const parts = String(app.getVersion() || "0.4.0")
+        .split(".")
+        .map((n) => parseInt(n, 10) || 0);
+      parts[1] = (parts[1] || 0) + 1;
+      parts[2] = 0;
+      return parts.slice(0, 3).join(".");
+    })();
 
   // 1. Available 알림
   mainWindow.webContents.send("app-update-event", "available", {

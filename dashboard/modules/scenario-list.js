@@ -725,7 +725,7 @@ export function createScenarioListController(deps) {
     if (!slug) return;
     const summary = studioState.allScenariosList.find((x) => x.slug === slug);
     if (summary?.locked) {
-      alert(`🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 먼저 잠금을 해제한 뒤 삭제해주세요.`);
+      showAppAlert(`🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 먼저 잠금을 해제한 뒤 삭제해주세요.`);
       return;
     }
     const confirmed = await showAppConfirm(
@@ -782,7 +782,7 @@ export function createScenarioListController(deps) {
       }
     } catch (err) {
       deps.restoreVideoFileLockIfReleased?.();
-      alert(`❌ 시나리오 삭제 실패: ${err.message}`);
+      showAppAlert(`❌ 시나리오 삭제 실패: ${err.message}`);
     }
   }
 
@@ -817,7 +817,7 @@ export function createScenarioListController(deps) {
         }
       }
     } catch (err) {
-      alert(`시나리오 불러오기 실패: ${err.message}`);
+      showAppAlert(`시나리오 불러오기 실패: ${err.message}`);
     }
   }
 

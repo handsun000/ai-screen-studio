@@ -382,7 +382,13 @@ export function getCameraStateAtCompTime(compTimeMs, editPlan, canvasW, canvasH,
     .map((s) => {
       const compStart = videoFrameToCompFrame(s.startFrame, editPlan);
       const compEnd = Math.max(compStart + 1, videoFrameToCompFrame(s.endFrame, editPlan));
-      return { ...s, startFrame: compStart, endFrame: compEnd };
+      return {
+        ...s,
+        rawStartFrame: s.startFrame,
+        rawEndFrame: s.endFrame,
+        startFrame: compStart,
+        endFrame: compEnd,
+      };
     });
   if (zoomSegments.length === 0) return defaultState;
 
@@ -406,8 +412,12 @@ export function getCameraStateAtCompTime(compTimeMs, editPlan, canvasW, canvasH,
       translateY: Math.max(-maxTy, Math.min(maxTy, rawDy * zoom * 0.35)),
     };
   };
-  const shouldGlideBetween = (prev, next) =>
-    Boolean(prev?.zoomTarget && next?.zoomTarget && prev.zoom > 1 && next.zoom > 1 && Math.max(0, next.startFrame - prev.endFrame) / fps <= 10.0);
+  const shouldGlideBetween = (prev, next) => {
+    if (!prev?.zoomTarget || !next?.zoomTarget || prev.zoom <= 1 || next.zoom <= 1) return false;
+    const compGapSec = Math.max(0, next.startFrame - prev.endFrame) / fps;
+    const rawGapSec = Math.max(0, (next.rawStartFrame ?? next.startFrame) - (prev.rawEndFrame ?? prev.endFrame)) / fps;
+    return compGapSec <= 10.0 || rawGapSec <= 10.0;
+  };
   const getPanWindow = (prev, next) => {
     const preArrivalFrames = Math.max(1, Math.round(0.06 * fps));
     const panEnd = Math.max(prev.startFrame + 2, next.startFrame - preArrivalFrames);

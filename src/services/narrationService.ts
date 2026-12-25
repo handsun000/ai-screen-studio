@@ -139,6 +139,14 @@ function extractCleanDomSummary(action?: BrowsePlanAction): string | undefined {
  *  4: 입력창 클릭~타이핑 및 연속 폼 필드/옵션 설정, 5: 입력/선택 직후 검색·로그인·등록·저장 등 실행 버튼 클릭,
  *  6: 직후 알림/확인 팝업 닫기)을 기준으로 의미 단위 내레이션 구간(Window)을 구성합니다.
  */
+/**
+ * 클립 끼워넣기(insertVideoClip) 시 moment.description 앞에 붙는 내부 태그('[삽입:<slug>] ')를 제거해
+ * AI 대본 생성 프롬프트와 구간 그룹핑이 원본 동작과 동일하게 처리되도록 합니다.
+ */
+export function stripInsertedMomentPrefix(desc?: string): string {
+  return String(desc || "").replace(/^\[삽입:[^\]]+\]\s*/, "").trim();
+}
+
 export function buildNarrationWindows(
   momentsFile: MomentsFile,
   browsePlan?: BrowsePlan | null,
@@ -180,15 +188,16 @@ export function buildNarrationWindows(
 
   for (let i = 0; i < meaningful.length; i++) {
     const m = meaningful[i];
+    const cleanDesc = stripInsertedMomentPrefix(m.description);
     let matchedPlanAction: BrowsePlanAction | undefined;
     for (let j = planCursor; j < planMeaningful.length; j++) {
-      if (planMeaningful[j].description === m.description && planMeaningful[j].type === m.type) {
+      if (planMeaningful[j].description === cleanDesc && planMeaningful[j].type === m.type) {
         matchedPlanAction = planMeaningful[j];
         planCursor = j + 1;
         break;
       }
     }
-    if (!matchedPlanAction && planMeaningful[i]?.description === m.description) {
+    if (!matchedPlanAction && planMeaningful[i]?.description === cleanDesc) {
       matchedPlanAction = planMeaningful[i];
     }
 
@@ -197,7 +206,7 @@ export function buildNarrationWindows(
       stepNumber: i + 1,
       timestampSec: Number((m.timestamp / 1000).toFixed(2)),
       type: m.type,
-      description: (m.description || "").trim(),
+      description: cleanDesc,
       inputValue,
       domSummary: extractCleanDomSummary(matchedPlanAction),
     });
@@ -282,9 +291,9 @@ export function buildNarrationWindows(
     const sinceGroupStart = m.timestamp - groupStart;
     const sincePrev = m.timestamp - prevM.timestamp;
 
-    const firstDesc = (currentGroup[0].description || "").trim();
-    const prevDesc = (prevM.description || "").trim();
-    const currDesc = (m.description || "").trim();
+    const firstDesc = stripInsertedMomentPrefix(currentGroup[0].description);
+    const prevDesc = stripInsertedMomentPrefix(prevM.description);
+    const currDesc = stripInsertedMomentPrefix(m.description);
 
     const firstDom = rawContextMap.get(currentGroup[0])?.domSummary;
     const prevDom = rawContextMap.get(prevM)?.domSummary;
@@ -358,7 +367,7 @@ export function buildNarrationWindows(
     // 6. 입력/검색/옵션 지정 직후 이를 실행·반영하는 트리거 버튼 클릭 병합
     //    (예: 아이디·비밀번호 입력 -> 'Login' 클릭, 검색어 입력 -> '검색' 클릭 -> 양식 '[작성]' 클릭, 의견 입력 -> '등록' 클릭)
     const groupHasInputOrSearch = currentGroup.some(
-      (gm) => gm.type === "type" || /검색|조회|로그인|Login/i.test(gm.description || "")
+      (gm) => gm.type === "type" || /검색|조회|로그인|Login/i.test(stripInsertedMomentPrefix(gm.description))
     );
     const isInputThenTriggerOrSubmit =
       groupHasInputOrSearch &&
@@ -408,7 +417,7 @@ export function buildNarrationWindows(
   for (let i = groups.length - 1; i >= 1; i--) {
     const grp = groups[i];
     if (grp.length === 1) {
-      const desc = (grp[0].description || "").trim();
+      const desc = stripInsertedMomentPrefix(grp[0].description);
       const dom = rawContextMap.get(grp[0])?.domSummary;
       const prevGrp = groups[i - 1];
       const prevLast = prevGrp[prevGrp.length - 1];
@@ -433,7 +442,7 @@ export function buildNarrationWindows(
     const grpSpanMs = nextGrp[0].timestamp - grp[0].timestamp;
     if (grp.length === 1 && grpSpanMs < 2400) {
       const m0 = grp[0];
-      const desc0 = (m0.description || "").trim();
+      const desc0 = stripInsertedMomentPrefix(m0.description);
       const dom0 = rawContextMap.get(m0)?.domSummary;
       const prevSpanWithCurr = prevGrp ? nextGrp[0].timestamp - prevGrp[0].timestamp : Infinity;
       const nextSpanWithCurr = (afterNextGrp ? afterNextGrp[0].timestamp : totalMs) - grp[0].timestamp;
@@ -443,7 +452,7 @@ export function buildNarrationWindows(
         prevGrp &&
         isFormOrInputStep(m0, desc0, dom0) &&
         prevSpanWithCurr <= 10500 &&
-        prevGrp.some((pm) => pm.type === "type" || isDateAction(pm.description || ""))
+        prevGrp.some((pm) => pm.type === "type" || isDateAction(stripInsertedMomentPrefix(pm.description)))
       ) {
         prevGrp.push(m0);
         groups.splice(i, 1);
@@ -487,7 +496,7 @@ export function buildNarrationWindows(
     const notes: string[] = [];
     for (const am of auxMoments) {
       if (am.timestamp >= startMs && am.timestamp <= endMs) {
-        const d = (am.description || "").trim();
+        const d = stripInsertedMomentPrefix(am.description);
         if (d && !/^마우스|^스크롤\s*\(/i.test(d)) {
           notes.push(`[${(am.timestamp / 1000).toFixed(1)}s ${am.type}] ${d}`);
         }

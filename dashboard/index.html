@@ -141,7 +141,7 @@
       </button>
       <button class="tab-btn" data-tab="tab-terminal">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-        녹화 진행 현황
+        작업 진행 현황
         <span class="console-indicator" id="console-live-badge">LIVE</span>
       </button>
     </nav>
@@ -242,7 +242,7 @@
                     <span class="merge-mode-sub">(각 챕터 슬라이드 유지 · 대목차 생성)</span>
                   </label>
                 </div>
-                <input type="text" id="merge-output-slug-input" class="merge-slug-input" placeholder="합친 영상 ID (예: full-manual, 비워두면 자동 생성)" title="병합 후 생성될 시나리오/파일 ID" />
+                <input type="text" id="merge-output-slug-input" class="merge-slug-input" placeholder="병합 ID (비우면 자동 생성)" title="병합 후 생성될 시나리오/파일 ID" />
                 <div class="merge-drawer-btn-row">
                   <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-clear-merge-queue">초기화</button>
                   <button type="button" class="btn btn-sm btn-primary btn-glow btn-inline-icon" id="btn-execute-video-merge"><svg class="ui-icon-sm"><use href="#ico-link"></use></svg><span>순서대로 하나로 합치기</span></button>
@@ -266,7 +266,7 @@
             <div class="scenario-search-bar">
               <div class="scenario-search-input-wrap">
                 <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="scenario-search-input" placeholder="시연 주제, 라벨, 동작 또는 ID 검색 (예: 위키, 4차시, 결재)..." autocomplete="off">
+                <input type="text" id="scenario-search-input" placeholder="주제, 라벨, 동작, ID 검색 (예: 위키, 결재)" autocomplete="off">
               </div>
               <div class="scenario-filter-chips" id="scenario-filter-chips">
                 <button type="button" class="scenario-filter-chip active" data-filter="all">전체</button>
@@ -334,7 +334,7 @@
             <div class="record-options-popover hidden" id="record-options-popover">
               <div class="compact-options-grid" id="project-config-section">
                 <div class="compact-option-col flex-2">
-                  <label for="target-base-url" class="btn-inline-icon"><svg class="ui-icon-xs"><use href="#ico-globe"></use></svg><span>타겟 그룹웨어 접속 URL</span></label>
+                  <label for="target-base-url" class="btn-inline-icon"><svg class="ui-icon-xs"><use href="#ico-globe"></use></svg><span>타겟 서비스 접속 URL</span></label>
                   <div class="input-with-action">
                     <input type="text" id="target-base-url" placeholder="시연 대상 웹사이트 접속 URL (예: https://example.com)">
                     <button class="btn btn-sm btn-primary btn-inline-icon" id="btn-validate-project"><svg class="ui-icon-xs"><use href="#ico-save"></use></svg><span>URL 저장</span></button>
@@ -1100,10 +1100,10 @@
               <div class="studio-subtab-pane" id="subtab-json">
                 <div class="json-inspector-section">
                   <div class="json-tabs">
-                    <button class="json-tab-btn active" data-json="browse">browse-plan.json</button>
-                    <button class="json-tab-btn" data-json="edit">edit-plan.json</button>
-                    <button class="json-tab-btn" data-json="moments">moments.json</button>
-                    <button class="json-tab-btn" data-json="narration">narration.json</button>
+                    <button class="json-tab-btn active" data-json="browse" title="browse-plan.json">browse</button>
+                    <button class="json-tab-btn" data-json="edit" title="edit-plan.json">edit</button>
+                    <button class="json-tab-btn" data-json="moments" title="moments.json">moments</button>
+                    <button class="json-tab-btn" data-json="narration" title="narration.json">narration</button>
                     <button type="button" class="btn-copy-json btn-inline-icon" id="btn-copy-json" title="현재 JSON 내용을 클립보드에 복사합니다"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>JSON 복사</span></button>
                   </div>
                   <pre class="json-viewer" id="json-viewer-content">JSON 데이터 없음</pre>
@@ -1115,9 +1115,26 @@
           </div>
       </section>
 
-      <!-- ================= TAB 3: RECORDING PROGRESS MONITOR ================= -->
+      <!-- ================= TAB 3: UNIFIED JOB PROGRESS MONITOR (RECORD + RENDER) ================= -->
       <section class="tab-pane" id="tab-terminal">
         <div class="card terminal-card">
+          <div class="terminal-mode-bar" id="terminal-mode-switcher">
+            <div class="terminal-mode-pills" role="tablist" aria-label="작업 모니터링 전환">
+              <button type="button" class="terminal-mode-pill active" id="btn-mode-record" data-monitor-mode="record" role="tab" aria-selected="true">
+                <span class="mode-live-dot hidden" id="mode-dot-record"></span>
+                <span>시나리오 녹화</span>
+                <span class="mode-pill-badge hidden" id="mode-badge-record"></span>
+              </button>
+              <button type="button" class="terminal-mode-pill" id="btn-mode-render" data-monitor-mode="render" role="tab" aria-selected="false">
+                <span class="mode-live-dot hidden" id="mode-dot-render"></span>
+                <span>MP4 렌더링</span>
+                <span class="mode-pill-badge hidden" id="mode-badge-render"></span>
+              </button>
+            </div>
+            <span class="terminal-mode-hint" id="terminal-mode-hint">녹화와 백그라운드 렌더링을 동시에 모니터링할 수 있습니다</span>
+          </div>
+
+          <div class="terminal-mode-panel" id="terminal-record-panel">
           <!-- Idle Empty State (Only shown when no active/finished run & no logs) -->
           <div class="terminal-empty-state" id="terminal-empty-state">
             <div class="terminal-empty-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg></div>
@@ -1306,6 +1323,170 @@
               </div>
             </div>
           </div>
+          </div>
+
+          <!-- Isolated MP4 Render Monitor Panel -->
+          <div class="terminal-mode-panel hidden" id="terminal-render-panel">
+            <div class="terminal-empty-state" id="render-monitor-empty">
+              <div class="terminal-empty-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 8 6 4-6 4Z"/></svg></div>
+              <h3>실행 중인 MP4 렌더링 작업이 없습니다</h3>
+              <p>스튜디오에서 <strong>[MP4 렌더링]</strong>을 실행하면 번들 준비, 프레임 렌더링,<br>자막·음성 합성 단계와 상세 로그가 이곳에 표시됩니다.</p>
+              <div class="terminal-empty-actions">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-render-empty-goto-studio">영상 스튜디오로 이동</button>
+              </div>
+            </div>
+
+            <div class="rec-active-view hidden" id="render-monitor-active">
+              <div class="rec-pinned-header">
+                <div class="terminal-title-group">
+                  <h2 id="render-monitor-title">MP4 렌더링 현황</h2>
+                  <span class="live-pulse hidden" id="render-monitor-live-pulse"></span>
+                  <span class="terminal-status-text" id="render-monitor-status-text">대기 중</span>
+                  <span class="render-dock-fps-badge" id="render-monitor-fps-badge">60fps</span>
+                  <span class="terminal-elapsed-badge hidden" id="render-monitor-elapsed">00:00</span>
+                </div>
+                <div class="terminal-actions">
+                  <button type="button" class="btn btn-sm btn-primary hidden" id="btn-render-monitor-open-studio">영상 보기 ↗</button>
+                  <a class="btn btn-sm btn-download btn-inline-icon hidden" id="btn-render-monitor-download" download><svg class="ui-icon-xs"><use href="#ico-download"></use></svg><span>다운로드</span></a>
+                  <button type="button" class="btn btn-sm btn-tier-danger-subtle btn-inline-icon" id="btn-render-monitor-stop" disabled><svg class="ui-icon-xs"><use href="#ico-square"></use></svg><span>렌더링 중단</span></button>
+                </div>
+              </div>
+
+              <div class="rec-hero-card">
+                <div class="rec-hero-top">
+                  <div class="rec-hero-headline" id="render-monitor-headline">렌더링을 준비하고 있습니다...</div>
+                  <div class="terminal-metrics">
+                    <span class="terminal-metric-pill" id="render-metric-frames">프레임 -</span>
+                    <span class="terminal-metric-pill" id="render-metric-mode">모드 -</span>
+                    <span class="terminal-metric-pill" id="render-metric-queue">대기 0</span>
+                  </div>
+                </div>
+                <div class="rec-progress-row">
+                  <div class="rec-progress-track">
+                    <div class="rec-progress-fill" id="render-monitor-progress-fill" style="width: 0%;"></div>
+                  </div>
+                  <span class="rec-progress-pct" id="render-monitor-progress-pct">0%</span>
+                </div>
+              </div>
+
+              <div class="render-queue-bar hidden" id="render-monitor-queue-bar">
+                <span class="render-queue-label">대기열</span>
+                <div class="render-queue-chips" id="render-monitor-queue-chips"></div>
+              </div>
+
+              <div class="rec-steps-grid" id="render-monitor-stepper">
+                <div class="terminal-step" data-rstage="prepare">
+                  <div class="step-card-head">
+                    <span class="step-dot">1</span>
+                    <span class="step-name">번들·에셋 준비</span>
+                    <span class="step-duration" id="rstep-time-prepare">-</span>
+                  </div>
+                  <span class="step-detail" id="rstep-detail-prepare">번들 캐시·오디오 확인</span>
+                </div>
+                <div class="terminal-step" data-rstage="render">
+                  <div class="step-card-head">
+                    <span class="step-dot">2</span>
+                    <span class="step-name">영상 렌더링</span>
+                    <span class="step-duration" id="rstep-time-render">-</span>
+                  </div>
+                  <span class="step-detail" id="rstep-detail-render">프레임 인코딩 진행</span>
+                </div>
+                <div class="terminal-step" data-rstage="merge">
+                  <div class="step-card-head">
+                    <span class="step-dot">3</span>
+                    <span class="step-name">구간 병합</span>
+                    <span class="step-duration" id="rstep-time-merge">-</span>
+                  </div>
+                  <span class="step-detail" id="rstep-detail-merge">부분 블러 GOP 병합</span>
+                </div>
+                <div class="terminal-step" data-rstage="compose">
+                  <div class="step-card-head">
+                    <span class="step-dot">4</span>
+                    <span class="step-name">자막·음성 합성</span>
+                    <span class="step-duration" id="rstep-time-compose">-</span>
+                  </div>
+                  <span class="step-detail" id="rstep-detail-compose">FFmpeg 레이어 합성</span>
+                </div>
+                <div class="terminal-step" data-rstage="done">
+                  <div class="step-card-head">
+                    <span class="step-dot">5</span>
+                    <span class="step-name">완료</span>
+                    <span class="step-duration" id="rstep-time-done">-</span>
+                  </div>
+                  <span class="step-detail" id="rstep-detail-done">최종 MP4 확인</span>
+                </div>
+              </div>
+
+              <div class="rec-summary-area" id="render-monitor-summary-area">
+                <div class="rec-panel-card" id="render-activity-card">
+                  <div class="rec-panel-head">
+                    <div class="rec-panel-title-wrap">
+                      <span class="rec-panel-title">실시간 렌더링 진행 내역</span>
+                      <span class="rec-panel-subtitle">번들 준비·프레임 인코딩·자막·음성 합성 주요 단계를 표시합니다</span>
+                    </div>
+                    <span class="terminal-metric-pill" id="render-activity-count">0건</span>
+                  </div>
+                  <div class="rec-activity-list" id="render-activity-list">
+                    <div class="rec-activity-empty" id="render-activity-empty">렌더링이 시작되면 단계별 내역이 순서대로 표시됩니다...</div>
+                  </div>
+                </div>
+
+                <div class="rec-panel-card rec-result-card hidden" id="render-result-summary-card">
+                  <div class="rec-result-banner">
+                    <div class="rec-result-banner-left">
+                      <span class="rec-result-check">✓</span>
+                      <div>
+                        <div class="rec-result-title" id="render-result-title">최종 MP4 렌더링이 완료되었습니다</div>
+                        <div class="rec-result-slug" id="render-result-slug">-</div>
+                      </div>
+                    </div>
+                    <span class="rec-result-badge" id="render-result-badge">완료</span>
+                  </div>
+                  <div class="rec-result-kpis">
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">총 소요 시간</span>
+                      <strong class="rec-kpi-value" id="render-kpi-elapsed">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">출력 파일 크기</span>
+                      <strong class="rec-kpi-value" id="render-kpi-size">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">프레임 · FPS</span>
+                      <strong class="rec-kpi-value" id="render-kpi-frames">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">렌더링 방식</span>
+                      <strong class="rec-kpi-value" id="render-kpi-mode">-</strong>
+                    </div>
+                  </div>
+                  <div class="rec-result-actions">
+                    <button type="button" class="btn btn-sm btn-primary" id="btn-render-summary-open-studio">스튜디오에서 최종 MP4 보기 ↗</button>
+                    <a class="btn btn-sm btn-download btn-inline-icon" id="btn-render-summary-download" download><svg class="ui-icon-xs"><use href="#ico-download"></use></svg><span>다운로드</span></a>
+                    <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-render-summary-open-logs">상세 로그 펼치기</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="terminal-logs-drawer" id="render-logs-drawer">
+                <button type="button" class="terminal-logs-summary" id="btn-toggle-render-logs" aria-expanded="false">
+                  <span class="terminal-logs-summary-left"><span id="render-logs-caret">▾</span> <span>렌더링 상세 로그 보기</span></span>
+                  <span class="terminal-logs-summary-meta" id="render-log-summary-meta">0줄</span>
+                </button>
+                <div class="terminal-logs-body hidden" id="render-logs-body">
+                  <div class="terminal-log-toolbar">
+                    <div class="terminal-log-utils" style="margin-left: auto;">
+                      <button type="button" class="btn btn-sm btn-inspector-subtle active-toggle" id="btn-render-autoscroll" title="새 로그가 들어오면 자동으로 맨 아래로 스크롤">자동 스크롤</button>
+                      <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-copy-render-logs" title="렌더링 로그를 클립보드에 복사"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>복사</span></button>
+                    </div>
+                  </div>
+                  <div class="terminal-viewport-wrap">
+                    <div class="terminal-window" id="render-log-output" tabindex="0"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1431,7 +1612,7 @@
 
   <!-- Non-Intrusive Background Render Status Dock (Isolated from Recording/Editing) -->
   <div class="background-render-dock hidden" id="background-render-dock" role="status" aria-live="polite">
-    <div class="render-dock-header">
+    <div class="render-dock-header" id="render-dock-header" title="클릭하여 작업 진행 현황 탭에서 상세 보기">
       <div class="render-dock-title-wrap">
         <span class="render-dock-spinner" id="render-dock-spinner"></span>
         <span class="render-dock-title" id="render-dock-title">백그라운드 렌더링 진행 중</span>
@@ -1449,6 +1630,7 @@
     <div class="render-dock-footer">
       <span class="render-dock-detail" id="render-dock-detail">준비 중... (다른 시나리오 녹화·편집 가능)</span>
       <div class="render-dock-actions">
+        <button type="button" class="btn btn-sm btn-inspector-subtle render-dock-btn" id="btn-open-render-monitor-dock" title="작업 진행 현황 탭에서 렌더링 상세 단계와 로그 보기">상세</button>
         <button type="button" class="btn btn-sm btn-inspector-ghost render-dock-btn btn-inline-icon" id="btn-stop-render-dock" title="현재 백그라운드 렌더링 중단">
           <svg class="ui-icon-xs"><use href="#ico-square"></use></svg><span>취소</span>
         </button>

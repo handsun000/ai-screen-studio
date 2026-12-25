@@ -2,6 +2,10 @@
 import { formatBytesToMbOrGb, showFluentDialog } from "./dialogs.js";
 
 let latestStorageStats = null;
+let storageStatsPromise = null;
+let lastStorageStatsLoadedAt = 0;
+let storageStatsReqSeq = 0;
+const STORAGE_STATS_FRESH_MS = 15000;
 
 export function updateSelectedStorageReclaimUI() {
   if (!latestStorageStats) return;
@@ -36,59 +40,77 @@ export function updateSelectedStorageReclaimUI() {
   }
 }
 
-export async function loadStorageStats() {
+export async function loadStorageStats(force = false) {
+  if (!force && storageStatsPromise) {
+    return storageStatsPromise;
+  }
+
+  const reqId = ++storageStatsReqSeq;
   const summaryEl = document.getElementById("storage-stats-summary");
   const badgeEl = document.getElementById("storage-reclaim-badge");
-  try {
-    if (badgeEl) badgeEl.textContent = "분석 중...";
-    const res = await fetch("/api/storage/stats");
-    if (!res.ok) throw new Error("용량 조회 실패");
-    const data = await res.json();
-    const stats = data.stats;
-    if (!stats) return;
-    latestStorageStats = stats;
 
-    const r = stats.reclaimable || {};
-    const hlSizeEl = document.getElementById("storage-size-hardlinks");
-    const tmpSizeEl = document.getElementById("storage-size-temp");
-    const orpSizeEl = document.getElementById("storage-size-orphan");
-    const undoSizeEl = document.getElementById("storage-size-undo");
-    const toggleBtn = document.getElementById("btn-toggle-storage-drawer");
+  const task = (async () => {
+    try {
+      if (badgeEl) badgeEl.textContent = "분석 중...";
+      const res = await fetch("/api/storage/stats");
+      if (!res.ok) throw new Error("용량 조회 실패");
+      const data = await res.json();
+      if (reqId !== storageStatsReqSeq) return;
+      const stats = data.stats;
+      if (!stats) return;
+      latestStorageStats = stats;
+      lastStorageStatsLoadedAt = Date.now();
 
-    if (hlSizeEl) {
-      hlSizeEl.textContent = `${formatBytesToMbOrGb(r.deduplicateHardlinks?.bytes || 0)} (${r.deduplicateHardlinks?.count || 0}개)`;
-    }
-    if (tmpSizeEl) {
-      tmpSizeEl.textContent = `${formatBytesToMbOrGb(r.tempCacheFiles?.bytes || 0)} (${r.tempCacheFiles?.count || 0}개)`;
-    }
-    if (orpSizeEl) {
-      orpSizeEl.textContent = `${formatBytesToMbOrGb(r.orphanOutputs?.bytes || 0)} (${r.orphanOutputs?.count || 0}개)`;
-    }
-    if (undoSizeEl) {
-      undoSizeEl.textContent = `${formatBytesToMbOrGb(r.undoBackups?.bytes || 0)} (${r.undoBackups?.count || 0}개)`;
-    }
+      const r = stats.reclaimable || {};
+      const hlSizeEl = document.getElementById("storage-size-hardlinks");
+      const tmpSizeEl = document.getElementById("storage-size-temp");
+      const orpSizeEl = document.getElementById("storage-size-orphan");
+      const undoSizeEl = document.getElementById("storage-size-undo");
+      const toggleBtn = document.getElementById("btn-toggle-storage-drawer");
 
-    if (summaryEl) {
-      const savedText =
-        stats.hardlinkSavedBytes > 1024 * 1024
-          ? ` · 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
-          : "";
-      summaryEl.innerHTML = `실제 디스크 점유: <strong>${formatBytesToMbOrGb(stats.physicalTotalBytes)}</strong> <span style="opacity:0.8">(논리 합계: ${formatBytesToMbOrGb(stats.logicalTotalBytes)})</span>${savedText}`;
-    }
+      if (hlSizeEl) {
+        hlSizeEl.textContent = `${formatBytesToMbOrGb(r.deduplicateHardlinks?.bytes || 0)} (${r.deduplicateHardlinks?.count || 0}개)`;
+      }
+      if (tmpSizeEl) {
+        tmpSizeEl.textContent = `${formatBytesToMbOrGb(r.tempCacheFiles?.bytes || 0)} (${r.tempCacheFiles?.count || 0}개)`;
+      }
+      if (orpSizeEl) {
+        orpSizeEl.textContent = `${formatBytesToMbOrGb(r.orphanOutputs?.bytes || 0)} (${r.orphanOutputs?.count || 0}개)`;
+      }
+      if (undoSizeEl) {
+        undoSizeEl.textContent = `${formatBytesToMbOrGb(r.undoBackups?.bytes || 0)} (${r.undoBackups?.count || 0}개)`;
+      }
 
-    if (toggleBtn) {
-      const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
-      const label = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `용량 (-${safeReclaimMb}MB)` : "용량";
-      toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-hard-drive"></use></svg><span>${label}</span>`;
-    }
+      if (summaryEl) {
+        const savedText =
+          stats.hardlinkSavedBytes > 1024 * 1024
+            ? ` · 하드링크 절감 중: <strong>${formatBytesToMbOrGb(stats.hardlinkSavedBytes)}</strong>`
+            : "";
+        summaryEl.innerHTML = `실제 디스크 점유: <strong>${formatBytesToMbOrGb(stats.physicalTotalBytes)}</strong> <span style="opacity:0.8">(논리 합계: ${formatBytesToMbOrGb(stats.logicalTotalBytes)})</span>${savedText}`;
+      }
 
-    updateSelectedStorageReclaimUI();
-  } catch (err) {
-    if (badgeEl) badgeEl.textContent = "분석 실패";
-    if (summaryEl) {
-      summaryEl.textContent = `용량 분석 실패: ${err.message}`;
+      if (toggleBtn) {
+        const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
+        const label = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `용량 (-${safeReclaimMb}MB)` : "용량";
+        toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-hard-drive"></use></svg><span>${label}</span>`;
+      }
+
+      updateSelectedStorageReclaimUI();
+    } catch (err) {
+      if (reqId !== storageStatsReqSeq) return;
+      if (badgeEl) badgeEl.textContent = "분석 실패";
+      if (summaryEl) {
+        summaryEl.textContent = `용량 분석 실패: ${err.message}`;
+      }
+    } finally {
+      if (reqId === storageStatsReqSeq) {
+        storageStatsPromise = null;
+      }
     }
-  }
+  })();
+
+  storageStatsPromise = task;
+  return task;
 }
 
 export function toggleStorageDrawer(forceOpen = null) {
@@ -99,7 +121,11 @@ export function toggleStorageDrawer(forceOpen = null) {
   drawer.classList.toggle("hidden", !shouldOpen);
   if (btn) btn.classList.toggle("active", shouldOpen);
   if (shouldOpen) {
-    loadStorageStats();
+    if (latestStorageStats && Date.now() - lastStorageStatsLoadedAt < STORAGE_STATS_FRESH_MS) {
+      updateSelectedStorageReclaimUI();
+    } else {
+      loadStorageStats(false);
+    }
   }
 }
 
@@ -141,7 +167,7 @@ export async function handleExecuteStorageCleanup() {
       resultEl.classList.remove("hidden");
     }
 
-    await loadStorageStats();
+    await loadStorageStats(true);
   } catch (err) {
     void showFluentDialog(`디스크 용량 최적화 오류: ${err.message}`, { title: "용량 최적화 오류" });
   } finally {

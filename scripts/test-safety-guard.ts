@@ -15,6 +15,7 @@ import {
   setScenarioLocked,
   saveBrowsePlan,
 } from "../src/services/scenarioManager";
+import { getSafeConfig } from "../src/services/configManager";
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -42,7 +43,7 @@ async function run() {
     fs.writeFileSync(path.join(tmpDir, "audio", "cue-01.mp3"), "ORIGINAL_MP3");
 
     // 1. Snapshot creation & overwrite survival
-    console.log("[1/4] Testing NTFS hardlink snapshot & full restore...");
+    console.log("[1/5] Testing NTFS hardlink snapshot & full restore...");
     const snap = createScenarioSnapshot(tmpSlug, "before_eyedropper");
     assert(Boolean(snap) && snap!.files.includes("browse-plan.json") && snap!.files.includes("recording.mp4"), "Snapshot created with plan and recording");
 
@@ -65,7 +66,7 @@ async function run() {
     assert(restoredPlan.actions.length === 1 && restoredPlan.actions[0].description === "원본 액션", "Restored browse-plan.json matches original");
 
     // 2. Snapshot pruning (max 5)
-    console.log("\n[2/4] Testing max-5 snapshot rotation...");
+    console.log("\n[2/5] Testing max-5 snapshot rotation...");
     for (let i = 0; i < 6; i++) {
       createScenarioSnapshot(tmpSlug, "manual");
       await new Promise((r) => setTimeout(r, 15));
@@ -75,7 +76,7 @@ async function run() {
     assert(deleteScenarioSnapshot(tmpSlug, afterPrune[0].id) === true, "deleteScenarioSnapshot removes target snapshot");
 
     // 3. Scenario Lock
-    console.log("\n[3/4] Testing scenario lock & preservation across saveBrowsePlan...");
+    console.log("\n[3/5] Testing scenario lock & preservation across saveBrowsePlan...");
     assert(isScenarioLocked(tmpSlug) === false, "Initially unlocked");
     setScenarioLocked(tmpSlug, true);
     assert(isScenarioLocked(tmpSlug) === true, "setScenarioLocked(true) locks scenario");
@@ -85,7 +86,7 @@ async function run() {
     assert(isScenarioLocked(tmpSlug) === false, "setScenarioLocked(false) unlocks scenario");
 
     // 4. Cross-file UI & Server API alignment
-    console.log("\n[4/4] Checking cross-file DOM IDs and server 423 guards...");
+    console.log("\n[4/5] Checking cross-file DOM IDs and server 423 guards...");
     const serverSrc = fs.readFileSync(path.resolve("scripts/dashboard-server.ts"), "utf-8");
     const indexHtml = fs.readFileSync(path.resolve("dashboard/index.html"), "utf-8");
     const modsDir = path.resolve("dashboard/modules");
@@ -109,8 +110,15 @@ async function run() {
       "Dashboard HTML & app.js bind snapshot restore and eyedropper overwrite guard modals"
     );
 
+    console.log("\n[5/5] Checking getSafeConfig() strips all raw API keys...");
+    const safeCfg = getSafeConfig() as unknown as Record<string, unknown>;
+    for (const secretField of ["geminiApiKey", "openaiApiKey", "anthropicApiKey", "customApiKey"]) {
+      assert(!(secretField in safeCfg), `getSafeConfig() must NOT expose raw '${secretField}'`);
+    }
+    assert("geminiApiKeyPreview" in safeCfg && "hasGeminiKey" in safeCfg, "getSafeConfig() preserves masked preview & boolean flags");
+
     console.log("\n=======================================================");
-    console.log("🎉 All 4 Overwrite Protection checks passed! (0 errors)");
+    console.log("🎉 All 5 Safety & Overwrite Protection checks passed! (0 errors)");
     console.log("=======================================================\n");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

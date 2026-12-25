@@ -753,9 +753,11 @@ export function createBlurEditorController(deps) {
     }
     const fpsSelectEl = document.getElementById("render-fps-select");
     const targetFps = fpsSelectEl && fpsSelectEl.value === "60" ? 60 : 30;
+    let releasedFileLock = false;
     try {
       if (applyRender && !silent && getVideoMode() === "rendered" && typeof window.releaseVideoFileLock === "function") {
         await window.releaseVideoFileLock();
+        releasedFileLock = true;
       }
       const res = await fetch(`/api/scenarios/${targetSlug}/blurs`, {
         method: "POST",
@@ -813,6 +815,9 @@ export function createBlurEditorController(deps) {
         showFluentDialog(`블러 저장 중 오류가 발생했습니다: ${err.message}`, { title: "오류" });
       }
     } finally {
+      if (releasedFileLock && typeof window.restoreVideoFileLockIfReleased === "function") {
+        window.restoreVideoFileLockIfReleased();
+      }
       if (silent) {
         isAutoSavingBlurs = false;
       } else {

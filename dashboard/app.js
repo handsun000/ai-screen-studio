@@ -466,6 +466,7 @@ function switchTab(tabId) {
       selectScenario(targetStudioSlug);
     }
   }
+  renderTerminal.onTabChanged?.(tabId);
 }
 
 const directingStyleSelect = document.getElementById("directing-style-select");
@@ -725,7 +726,7 @@ async function handleApplyUnappliedNarration() {
     updateJsonViewer("narration");
     fetchScenarios();
   } catch (err) {
-    alert(`변경 사항 영상 반영 오류: ${err.message}`);
+    showAppAlert(`변경 사항 영상 반영 오류: ${err.message}`);
   } finally {
     restoreVideoFileLockIfReleased();
     if (applyBtn) {
@@ -964,7 +965,31 @@ function updateJsonViewer(type) {
   else if (type === "moments") data = details.moments;
   else if (type === "narration") data = details.narration || details.editPlan?.narration || null;
 
-  jsonViewerContent.textContent = data ? JSON.stringify(data, null, 2) : "데이터가 없습니다.";
+  jsonViewerContent.textContent = formatSafeJsonForViewer(data);
+}
+
+function formatSafeJsonForViewer(data) {
+  if (!data) return "데이터가 없습니다.";
+  return JSON.stringify(
+    data,
+    (key, value) => {
+      if (key === "_lastHumanTarget") return undefined;
+      if (
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        value.type === "type" &&
+        typeof value.text === "string" &&
+        value.text.length > 0 &&
+        (value.isPassword ||
+          /type\s*=\s*['"]?password['"]?/i.test(`${value.selector || ""} ${value.targetHtml || ""}`))
+      ) {
+        return { ...value, text: "••••••••" };
+      }
+      return value;
+    },
+    2
+  );
 }
 
 // 8.5 AI Narration Script & Edge Neural TTS Studio
@@ -1037,7 +1062,7 @@ function bindEvents() {
 
   const btnRefreshStorageStats = document.getElementById("btn-refresh-storage-stats");
   if (btnRefreshStorageStats) {
-    btnRefreshStorageStats.addEventListener("click", () => loadStorageStats());
+    btnRefreshStorageStats.addEventListener("click", () => loadStorageStats(true));
   }
 
   const btnExecuteStorageCleanup = document.getElementById("btn-execute-storage-cleanup");

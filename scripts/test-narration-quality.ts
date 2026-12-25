@@ -7,6 +7,7 @@ import {
   getNarration,
   resolveEffectiveVideoIntent,
   saveNarrationFile,
+  stripInsertedMomentPrefix,
 } from "../src/services/narrationService";
 import {
   buildStyleGuidePromptBlock,
@@ -205,6 +206,24 @@ function run() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
+
+  console.log("\n[7] Testing inserted clip moment prefix stripping...");
+  assert.strictEqual(
+    stripInsertedMomentPrefix("[삽입:smwcreateform] '저장' 버튼 클릭"),
+    "'저장' 버튼 클릭",
+    "must strip [삽입:<slug>] prefix cleanly"
+  );
+  assert.strictEqual(
+    stripInsertedMomentPrefix("[삽입:smwcreateform]"),
+    "",
+    "prefix-only inserted marker must become empty string"
+  );
+  assert.strictEqual(
+    stripInsertedMomentPrefix("'업무 흐름' 탭 클릭"),
+    "'업무 흐름' 탭 클릭",
+    "native moment description must remain unchanged"
+  );
+  console.log("  ✓ Inserted clip moment prefix stripping verified");
 
   console.log("\nALL NARRATION QUALITY TESTS PASSED!");
 }

@@ -16,6 +16,7 @@ import {
 } from "./partialBlurRenderer";
 import {
   applyMergedBlurRegionsToMp4,
+  computeOutputNarrationSignature,
   fastApplyNarrationToRenderedMp4,
   fastApplyPartialBlurToOutputMp4,
   type RenderedBaseMeta,
@@ -263,14 +264,41 @@ class RenderRunner extends EventEmitter {
         if (!isOutdated) {
           try {
             const baseJsonPath = path.join(rootDir, "data", slug, "rendered.base.json");
+            const baseMp4Path = path.join(rootDir, "data", slug, "rendered.base.mp4");
             const editPlanPath = path.join(rootDir, "data", slug, "edit-plan.json");
             if (fs.existsSync(baseJsonPath) && fs.existsSync(editPlanPath)) {
               const baseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+              const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
               if (Array.isArray(baseMeta?.blurRegionsSnapshot)) {
-                const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
                 if (!areBlurRegionsVisuallyEqual(baseMeta.blurRegionsSnapshot, ep?.blurRegions)) {
                   isOutdated = true;
                   outdatedReason = "블러 영역이 변경되어 최종 MP4 재적용이 필요합니다.";
+                }
+              }
+              if (!isOutdated && fs.existsSync(narrationPath)) {
+                const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+                const narActive =
+                  nar &&
+                  Array.isArray(nar.cues) &&
+                  nar.cues.length > 0 &&
+                  (nar.enabled !== false || nar.showSubtitles !== false);
+                if (narActive) {
+                  if (
+                    typeof baseMeta?.outputNarrationSignature === "string" &&
+                    baseMeta.outputNarrationSignature.length > 0
+                  ) {
+                    const currentSig = computeOutputNarrationSignature(nar, ep, baseMeta.fps || 30);
+                    if (currentSig !== baseMeta.outputNarrationSignature) {
+                      isOutdated = true;
+                      outdatedReason = "대본·자막·브랜드 설정이 최종 MP4와 일치하지 않습니다.";
+                    }
+                  } else if (fs.existsSync(baseMp4Path)) {
+                    const baseStat = fs.statSync(baseMp4Path);
+                    if (baseStat.size === stat.size && Math.abs(stat.mtimeMs - baseStat.mtimeMs) < 5000) {
+                      isOutdated = true;
+                      outdatedReason = "최종 MP4에 대본·자막 합성이 누락되어 재합성이 필요합니다.";
+                    }
+                  }
                 }
               }
             }
@@ -700,8 +728,33 @@ class RenderRunner extends EventEmitter {
         }
       };
 
-      const finalizeOutputFromBase = async (allowPartialOutputPatch = false) => {
+      const checkRequiresNarrationCompose = (): boolean => {
+        const narPath = path.join(dataDir, "narration.json");
+        if (!fs.existsSync(narPath)) return false;
+        try {
+          const nar = JSON.parse(fs.readFileSync(narPath, "utf-8"));
+          const cues = Array.isArray(nar?.cues) ? nar.cues : [];
+          const hasAudio = nar?.enabled !== false && cues.some((c: any) => Boolean(c?.audioFile));
+          const hasSubtitles =
+            nar?.showSubtitles !== false &&
+            cues.some((c: any) => String(c?.text || "").trim().length > 0);
+          const hasIntro =
+            nar?.introBakedIntoVideo !== false &&
+            nar?.showIntroToc !== false &&
+            nar?.introToc?.enabled !== false &&
+            Boolean(nar?.introToc) &&
+            Number(nar?.bakedIntroDurationMs || 0) > 500;
+          return hasAudio || hasSubtitles || hasIntro;
+        } catch {
+          return false;
+        }
+      };
+
+      const finalizeOutputFromBase = async (
+        allowPartialOutputPatch = false
+      ): Promise<{ ok: boolean; error?: string }> => {
         saveRenderedBaseMeta(allowPartialOutputPatch);
+        const requiresNarration = checkRequiresNarrationCompose();
         try {
           if (allowPartialOutputPatch && partialPlan.dirtyRanges.length > 0) {
             this.logForTask(
@@ -715,7 +768,7 @@ class RenderRunner extends EventEmitter {
             });
             if (patchRes.updated) {
               this.logForTask(task, `  ✅ 최종 MP4 키프레임 초고속 패치 완료 (무재인코딩 -c copy)`);
-              return;
+              return { ok: true };
             }
           }
 
@@ -730,12 +783,27 @@ class RenderRunner extends EventEmitter {
               }
             },
           });
-          if (!fastRes.updated) {
-            linkOrCopyFileSync(baseMp4Path, outputFilePath);
+          if (fastRes.updated) {
+            this.logForTask(task, `  ✅ 자막·음성 고속 레이어 합성 완료`);
+            return { ok: true };
           }
-        } catch (composeErr) {
-          console.warn(`[RenderRunner] 자막·음성 합성 폴백 복사:`, composeErr);
-          linkOrCopyFileSync(baseMp4Path, outputFilePath);
+          if (!requiresNarration) {
+            linkOrCopyFileSync(baseMp4Path, outputFilePath);
+            return { ok: true };
+          }
+          const errMsg = fastRes.error || "자막·음성 레이어 합성이 완료되지 않았습니다.";
+          this.logForTask(task, `❌ [자막·음성 합성 실패] ${errMsg}`);
+          return { ok: false, error: errMsg };
+        } catch (composeErr: any) {
+          const errMsg = composeErr?.message || String(composeErr);
+          if (!requiresNarration) {
+            console.warn(`[RenderRunner] 무대본 베이스 복사 폴백:`, errMsg);
+            linkOrCopyFileSync(baseMp4Path, outputFilePath);
+            return { ok: true };
+          }
+          console.error(`[RenderRunner] 자막·음성 합성 치명 오류:`, composeErr);
+          this.logForTask(task, `❌ [자막·음성 합성 오류] ${errMsg}`);
+          return { ok: false, error: `자막·음성 합성 오류: ${errMsg}` };
         }
       };
 
@@ -746,11 +814,11 @@ class RenderRunner extends EventEmitter {
         task.progressPercent = 60;
         this.emit("progress", task);
 
-        await finalizeOutputFromBase(false);
+        const finalizeRes = await finalizeOutputFromBase(false);
 
         task.endTime = Date.now();
         const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
-        if (fs.existsSync(outputFilePath)) {
+        if (finalizeRes.ok && fs.existsSync(outputFilePath)) {
           const stat = fs.statSync(outputFilePath);
           const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
           task.status = "completed";
@@ -765,8 +833,8 @@ class RenderRunner extends EventEmitter {
           );
         } else {
           task.status = "failed";
-          task.error = "고속 재합성 출력 파일 생성 실패";
-          this.logForTask(task, `❌ [렌더링 실패] '${slug}' 고속 재합성에 실패했습니다.`);
+          task.error = finalizeRes.error || "고속 재합성 출력 파일 생성 실패";
+          this.logForTask(task, `❌ [렌더링 실패] '${slug}' 고속 재합성에 실패했습니다: ${task.error}`);
         }
         this.emit("status", task);
         return;
@@ -1023,14 +1091,15 @@ class RenderRunner extends EventEmitter {
         return;
       }
 
+      let finalizeRes: { ok: boolean; error?: string } = { ok: false };
       if (baseReady && fs.existsSync(baseMp4Path)) {
-        await finalizeOutputFromBase(partialSucceeded);
+        finalizeRes = await finalizeOutputFromBase(partialSucceeded);
       }
 
       task.endTime = Date.now();
       const elapsed = ((task.endTime - task.startTime) / 1000).toFixed(1);
 
-      if (baseReady && fs.existsSync(outputFilePath)) {
+      if (baseReady && finalizeRes.ok && fs.existsSync(outputFilePath)) {
         const stat = fs.statSync(outputFilePath);
         const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
         task.status = "completed";
@@ -1047,10 +1116,10 @@ class RenderRunner extends EventEmitter {
         );
       } else {
         task.status = "failed";
-        task.error = `종료 코드: ${renderExitCode}`;
+        task.error = finalizeRes.error || `종료 코드: ${renderExitCode}`;
         this.logForTask(
           task,
-          `❌ [렌더링 실패] '${slug}' 프로세스가 비정상 종료되었습니다 (코드 ${renderExitCode}, 소요 시간: ${elapsed}초)`
+          `❌ [렌더링 실패] '${slug}' 처리에 실패했습니다 (${task.error}, 소요 시간: ${elapsed}초)`
         );
       }
 
@@ -1299,7 +1368,7 @@ class RenderRunner extends EventEmitter {
       if (pid) {
         if (process.platform === "win32") {
           try {
-            spawnSync("taskkill", ["/pid", pid.toString(), "/T", "/F"], { stdio: "ignore" });
+            spawnSync("taskkill", ["/pid", pid.toString(), "/T", "/F"], { stdio: "ignore", windowsHide: true });
           } catch (e) {
             console.error("taskkill error:", e);
           }

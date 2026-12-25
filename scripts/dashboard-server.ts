@@ -416,40 +416,54 @@ app.post("/api/ai-mode/test", async (req: Request, res: Response) => {
       aiCustomBaseUrl,
     } = req.body || {};
 
-    if (aiApiKey && typeof aiApiKey === "string" && aiApiKey.trim()) {
-      const cleanKey = aiApiKey.trim();
-      const prov = aiApiProvider || "gemini";
-      if (prov === "openai") process.env.OPENAI_API_KEY = cleanKey;
-      else if (prov === "anthropic") process.env.ANTHROPIC_API_KEY = cleanKey;
-      else if (prov === "custom") {
-        process.env.CUSTOM_API_KEY = cleanKey;
-        if (aiCustomBaseUrl) process.env.CUSTOM_BASE_URL = aiCustomBaseUrl.trim();
-      } else {
-        process.env.GEMINI_API_KEY = cleanKey;
+    const envBackup: Array<[string, string | undefined]> = [];
+    const setTempEnv = (key: string, val: string) => {
+      envBackup.push([key, process.env[key]]);
+      process.env[key] = val;
+    };
+
+    try {
+      if (aiApiKey && typeof aiApiKey === "string" && aiApiKey.trim()) {
+        const cleanKey = aiApiKey.trim();
+        const prov = aiApiProvider || "gemini";
+        if (prov === "openai") setTempEnv("OPENAI_API_KEY", cleanKey);
+        else if (prov === "anthropic") setTempEnv("ANTHROPIC_API_KEY", cleanKey);
+        else if (prov === "custom") {
+          setTempEnv("CUSTOM_API_KEY", cleanKey);
+          if (aiCustomBaseUrl) setTempEnv("CUSTOM_BASE_URL", aiCustomBaseUrl.trim());
+        } else {
+          setTempEnv("GEMINI_API_KEY", cleanKey);
+        }
+      }
+
+      const startMs = Date.now();
+      const result = await generateAiContent({
+        feature: "AI 연결 테스트",
+        prompt: 'Respond with ONLY this JSON object: {"status":"ok","engine":"ready"}',
+        temperature: 0,
+        jsonMode: true,
+        forceMode: aiMode,
+        cliProviderOverride: aiCliProvider,
+        cliModelOverride: aiCliModel,
+        apiProviderOverride: aiApiProvider,
+        apiModelOverride: aiApiModel,
+        disableCliFallback: true,
+        timeoutMs: 30_000,
+      });
+      res.json({
+        success: true,
+        elapsedMs: Date.now() - startMs,
+        mode: result.mode,
+        modelUsed: result.modelUsed,
+        responseText: result.text,
+      });
+    } finally {
+      for (let i = envBackup.length - 1; i >= 0; i--) {
+        const [k, prev] = envBackup[i];
+        if (prev === undefined) delete process.env[k];
+        else process.env[k] = prev;
       }
     }
-
-    const startMs = Date.now();
-    const result = await generateAiContent({
-      feature: "AI 연결 테스트",
-      prompt: 'Respond with ONLY this JSON object: {"status":"ok","engine":"ready"}',
-      temperature: 0,
-      jsonMode: true,
-      forceMode: aiMode,
-      cliProviderOverride: aiCliProvider,
-      cliModelOverride: aiCliModel,
-      apiProviderOverride: aiApiProvider,
-      apiModelOverride: aiApiModel,
-      disableCliFallback: true,
-      timeoutMs: 30_000,
-    });
-    res.json({
-      success: true,
-      elapsedMs: Date.now() - startMs,
-      mode: result.mode,
-      modelUsed: result.modelUsed,
-      responseText: result.text,
-    });
   } catch (err: any) {
     res.status(500).json({
       success: false,
@@ -903,12 +917,20 @@ app.post("/api/recorder/stop", async (req: Request, res: Response) => {
   try {
     const { customTitleHint, slug, directingStyle, videoIntent } = req.body || {};
     const targetStopSlug = slug ? String(slug).trim() : "";
+    if (targetStopSlug && !isValidSlug(targetStopSlug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${targetStopSlug}'` });
+      return;
+    }
     if (targetStopSlug && isScenarioLocked(targetStopSlug)) {
       res.status(423).json({ error: `🔒 '${targetStopSlug}' 시나리오는 잠금 보호 상태라 덮어쓸 수 없습니다. 새 시나리오 ID로 저장해주세요.` });
       return;
     }
     const result = await actionRecorderService.stopAndBuildScenario({ customTitleHint, slug, directingStyle });
     if (result.events && result.events.length > 0 && result.suggestedSlug && result.plan) {
+      if (!isValidSlug(result.suggestedSlug)) {
+        res.status(400).json({ error: `유효하지 않은 생성 시나리오 ID(slug)입니다: '${result.suggestedSlug}'` });
+        return;
+      }
       try {
         if (isScenarioLocked(result.suggestedSlug)) {
           res.status(423).json({ error: `🔒 '${result.suggestedSlug}' 시나리오는 잠금 보호 상태입니다.` });
@@ -972,6 +994,10 @@ app.post("/api/scenarios/generate", async (req: Request, res: Response) => {
       return;
     }
     const preGenSlug = slug ? String(slug).trim() : "";
+    if (preGenSlug && !isValidSlug(preGenSlug)) {
+      res.status(400).json({ error: `유효하지 않은 시나리오 ID(slug)입니다: '${preGenSlug}'` });
+      return;
+    }
     if (preGenSlug && isScenarioLocked(preGenSlug)) {
       res.status(423).json({ error: `🔒 '${preGenSlug}' 시나리오는 잠금 보호 상태입니다. 새 시나리오 ID를 입력하거나 잠금을 해제해주세요.` });
       return;
@@ -1505,9 +1531,26 @@ app.post("/api/narration-style/extract", (_req: Request, res: Response) => {
   }
 });
 
+const activeNarrationSaveSlugs = new Set<string>();
+
 app.post("/api/narration/:slug/generate", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  let lockAcquired = false;
   try {
-    const slug = req.params.slug as string;
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({
+        error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 대본을 다시 생성하려면 먼저 잠금을 해제해주세요.`,
+      });
+      return;
+    }
+    if (activeNarrationSaveSlugs.has(slug)) {
+      res.status(409).json({
+        error: `'${slug}' 시나리오의 대본/슬라이드 재합성이 이미 진행 중입니다. 완료된 후 다시 시도해 주세요.`,
+      });
+      return;
+    }
+    activeNarrationSaveSlugs.add(slug);
+    lockAcquired = true;
     const { voice, rate, pitch, style, enabled, showSubtitles, showIntroToc, briefHint } = req.body || {};
     if (typeof briefHint === "string") {
       syncVideoIntentToBrowsePlan(slug, briefHint);
@@ -1542,6 +1585,10 @@ app.post("/api/narration/:slug/generate", async (req: Request, res: Response) =>
   } catch (err: any) {
     console.error("[Narration Generate Error]", err);
     res.status(500).json({ error: err.message || "AI 대본 생성 중 오류가 발생했습니다." });
+  } finally {
+    if (lockAcquired) {
+      activeNarrationSaveSlugs.delete(slug);
+    }
   }
 });
 
@@ -1553,12 +1600,27 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
       emitStudioJobProgress("narration-save", slug, percent, stage, done);
     }
   };
+  let lockAcquired = false;
   try {
     const { narration, synthesize, bakeSlide, skipFastSync } = req.body || {};
     if (!narration) {
       res.status(400).json({ error: "저장할 대본 데이터가 없습니다." });
       return;
     }
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({
+        error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 대본을 저장/재합성하려면 먼저 잠금을 해제해주세요.`,
+      });
+      return;
+    }
+    if (activeNarrationSaveSlugs.has(slug)) {
+      res.status(409).json({
+        error: `'${slug}' 시나리오의 대본 재합성이 이미 진행 중입니다. 완료된 후 다시 시도해 주세요.`,
+      });
+      return;
+    }
+    activeNarrationSaveSlugs.add(slug);
+    lockAcquired = true;
     emitSaveProgress(10, "1/4 수정된 대본 저장 중...");
     if (!skipFastSync) {
       await ensureRenderedBaseVideo(slug).catch(() => {});
@@ -1590,10 +1652,23 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
       await bakeOpeningSlideIntoRecording(slug, { force: true });
       saved = getNarration(slug) || saved;
     }
-    emitSaveProgress(85, "4/4 타임라인 및 최종 렌더링 반영 중...");
+    emitSaveProgress(85, "4/4 최종 MP4 자막·음성 재합성 준비 중...");
+    let lastFastPct = 85;
     const fastRender = skipFastSync
       ? { updated: false }
-      : await fastApplyNarrationToRenderedMp4(slug).catch(() => ({ updated: false }));
+      : await fastApplyNarrationToRenderedMp4(slug, {
+          onProgress: (ratio) => {
+            const clampedRatio = Math.max(0, Math.min(1, Number(ratio) || 0));
+            const p = Math.min(99, Math.max(85, Math.round(85 + clampedRatio * 14)));
+            if (p > lastFastPct) {
+              lastFastPct = p;
+              emitSaveProgress(
+                p,
+                `4/4 최종 MP4 자막·음성 재합성 중 (${Math.round(clampedRatio * 100)}%)...`
+              );
+            }
+          },
+        }).catch(() => ({ updated: false }));
     saved = getNarration(slug) || saved;
     const editPlanPath = path.join(DATA_DIR, slug, "edit-plan.json");
     const momentsPath = path.join(DATA_DIR, slug, "moments.json");
@@ -1611,12 +1686,31 @@ app.post("/api/narration/:slug/save", async (req: Request, res: Response) => {
     emitSaveProgress(100, "오류로 작업 중단", true);
     console.error("[Narration Save Error]", err);
     res.status(500).json({ error: err.message || "대본 저장 및 음성 합성 중 오류가 발생했습니다." });
+  } finally {
+    if (lockAcquired) {
+      activeNarrationSaveSlugs.delete(slug);
+    }
   }
 });
 
 app.post("/api/narration/:slug/bake-slide", async (req: Request, res: Response) => {
+  const slug = req.params.slug as string;
+  let lockAcquired = false;
   try {
-    const slug = req.params.slug as string;
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({
+        error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 오프닝 슬라이드를 재합성하려면 먼저 잠금을 해제해주세요.`,
+      });
+      return;
+    }
+    if (activeNarrationSaveSlugs.has(slug)) {
+      res.status(409).json({
+        error: `'${slug}' 시나리오의 대본/슬라이드 재합성이 이미 진행 중입니다. 완료된 후 다시 시도해 주세요.`,
+      });
+      return;
+    }
+    activeNarrationSaveSlugs.add(slug);
+    lockAcquired = true;
     const { narration } = req.body || {};
     await ensureRenderedBaseVideo(slug).catch(() => {});
     if (narration) {
@@ -1653,6 +1747,10 @@ app.post("/api/narration/:slug/bake-slide", async (req: Request, res: Response) 
   } catch (err: any) {
     console.error("[Narration Bake Slide Error]", err);
     res.status(500).json({ error: err.message || "오프닝 슬라이드 영상 합성 중 오류가 발생했습니다." });
+  } finally {
+    if (lockAcquired) {
+      activeNarrationSaveSlugs.delete(slug);
+    }
   }
 });
 
@@ -2110,7 +2208,11 @@ async function handleSuggestScenarioBlurs(req: Request, res: Response) {
         categories: requestedCats,
         customKeywords,
       });
-      res.json({ suggestions: visionSuggestions, mode: "vision-ai" });
+      const safeVisionSuggestions = visionSuggestions.map((s: any) => ({
+        ...s,
+        name: redactSensitiveSuggestionName(s.name, s.category),
+      }));
+      res.json({ suggestions: safeVisionSuggestions, mode: "vision-ai" });
       return;
     }
 
@@ -2266,16 +2368,31 @@ async function handleSuggestScenarioBlurs(req: Request, res: Response) {
       });
     }
 
-    suggestions = suggestions.filter((s) => {
-      const matchesCat = requestedCats.includes(s.category);
-      const matchesKw = customKeywords.length > 0 && customKeywords.some((kw) => String(s.name || "").includes(kw));
-      return matchesCat || matchesKw;
-    });
+    suggestions = suggestions
+      .filter((s) => {
+        const matchesCat = requestedCats.includes(s.category);
+        const matchesKw = customKeywords.length > 0 && customKeywords.some((kw) => String(s.name || "").includes(kw));
+        return matchesCat || matchesKw;
+      })
+      .map((s) => ({
+        ...s,
+        name: redactSensitiveSuggestionName(s.name, s.category),
+      }));
 
     res.json({ suggestions, mode: sensitiveElementsFromMoments.length > 0 ? "dom-track" : "action-plan" });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
+}
+
+function redactSensitiveSuggestionName(rawName: unknown, category: string): string {
+  const s = String(rawName || "민감 입력 필드");
+  if (category !== "credential" && !/password|비밀번호|패스워드|암호/i.test(s)) {
+    return s;
+  }
+  return s
+    .replace(/(입력창에|필드에|란에|에)\s*(['"])([^'"]+)\2/g, "$1 $2••••••••$2")
+    .replace(/\((['"])([^'"]+)\1\)/g, "($1••••••••$1)");
 }
 
 app.get("/api/scenarios/:slug/blurs/suggest", handleSuggestScenarioBlurs);
@@ -2467,8 +2584,8 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
   let lastProgressSlug = "";
   try {
     const { slugs, outputSlug, mergeMode } = req.body || {};
-    if (!Array.isArray(slugs) || slugs.some((s) => !isValidSlug(s))) {
-      res.status(400).json({ error: "병합할 시나리오 ID(slug) 목록이 유효하지 않습니다." });
+    if (!Array.isArray(slugs) || slugs.length < 2 || slugs.some((s) => !isValidSlug(s))) {
+      res.status(400).json({ error: "병합하려면 유효한 시나리오 ID(slug) 2개 이상이 필요합니다." });
       return;
     }
     if (outputSlug !== undefined && String(outputSlug).trim() !== "" && !isValidSlug(outputSlug)) {

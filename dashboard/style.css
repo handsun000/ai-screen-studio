@@ -2139,9 +2139,10 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  row-gap: 4px;
   font-size: 11.5px;
   color: var(--text-3);
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .scenario-meta-stats {
@@ -2150,9 +2151,7 @@ input[type="checkbox"] {
   gap: 6px;
   flex-wrap: nowrap;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .scenario-card-actions-right {
@@ -2161,6 +2160,7 @@ input[type="checkbox"] {
   gap: 4px;
   flex-shrink: 0;
   white-space: nowrap;
+  margin-left: auto;
 }
 
 .btn-card-edit,
@@ -3996,18 +3996,23 @@ input[type="checkbox"] {
 .json-tabs {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 2px;
   background: var(--layer);
   border-bottom: 1px solid var(--stroke);
 }
 
 .json-tab-btn {
-  height: 32px;
-  padding: 0 14px;
+  height: 30px;
+  padding: 0 8px;
   background: transparent;
   border: none;
   color: var(--text-2);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -4019,16 +4024,20 @@ input[type="checkbox"] {
 }
 
 .btn-copy-json {
+  position: sticky;
+  right: 0;
   margin-left: auto;
-  margin-right: 8px;
+  margin-right: 4px;
   height: 24px;
-  padding: 0 10px;
+  padding: 0 8px;
   background: var(--control);
   border: 1px solid var(--control-stroke);
   border-bottom-color: var(--control-stroke-bottom);
   color: var(--text);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: var(--r-ctl);
   cursor: pointer;
 }
@@ -6207,6 +6216,8 @@ input[type="checkbox"] {
   background: var(--ok-soft);
   color: var(--ok);
   border: 1px solid rgba(15, 123, 15, 0.25);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .storage-stats-summary {
@@ -6249,11 +6260,33 @@ input[type="checkbox"] {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  flex: 1;
+}
+
+.storage-opt-left input[type="checkbox"] {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.storage-opt-left > span {
+  display: block;
+  line-height: 1.4;
+  word-break: keep-all;
+  min-width: 0;
+}
+
+.storage-opt-left > span svg {
+  vertical-align: -2px;
+  margin-right: 4px;
+  flex-shrink: 0;
 }
 
 .storage-opt-left small {
   color: var(--text-3);
   font-weight: 500;
+  font-size: 10.5px;
+  margin-left: 2px;
+  white-space: nowrap;
 }
 
 .storage-opt-size {
@@ -9379,8 +9412,7 @@ body.is-resizing-split .moment-step-card {
 
 /* ── Merge Mode Selector & Drawer Icon Alignment ── */
 .storage-drawer-title,
-.merge-drawer-title,
-.storage-opt-left span {
+.merge-drawer-title {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -9980,4 +10012,149 @@ body.is-resizing-split .moment-step-card {
   font-size: 11px;
   color: var(--text-2);
   line-height: 1.4;
+}
+
+/* ── Tab 3 Unified Monitor Mode Switcher & Render Queue Bar ─────────── */
+.terminal-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--stroke);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.terminal-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--control);
+  border: 1px solid var(--stroke);
+}
+
+.terminal-mode-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+  white-space: nowrap;
+}
+
+.terminal-mode-pill:hover {
+  color: var(--text);
+}
+
+.terminal-mode-pill.active {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.16));
+  border-color: rgba(59, 130, 246, 0.38);
+  color: var(--text);
+}
+
+.mode-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: pulse 1.2s infinite;
+  flex-shrink: 0;
+}
+
+.mode-pill-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--subtle-2);
+  color: var(--text-2);
+}
+
+.terminal-mode-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.terminal-mode-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.render-queue-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: var(--r-ctl);
+  background: var(--layer);
+  border: 1px solid var(--stroke);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.render-queue-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.render-queue-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.render-queue-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--control);
+  border: 1px solid var(--stroke);
+  color: var(--text-2);
+}
+
+.render-dock-header {
+  cursor: pointer;
+}
+
+.render-dock-header:hover .render-dock-title {
+  color: var(--accent);
+}
+
+/* Universal .hidden guard: always overrides component display !important declarations */
+.hidden,
+.btn.hidden,
+.btn-inline-icon.hidden,
+.btn-inspector-mark.hidden,
+.btn-inspector-subtle.hidden,
+.btn-inspector-ghost.hidden,
+.btn-inspector-danger-ghost.hidden,
+.render-dock-btn.hidden,
+.background-render-dock.hidden,
+.terminal-mode-panel.hidden,
+.render-queue-bar.hidden,
+.mode-live-dot.hidden,
+.mode-pill-badge.hidden {
+  display: none !important;
 }

@@ -98,19 +98,25 @@ function computeZoomTarget(
   return { maxTranslateX: translateX, maxTranslateY: translateY };
 }
 
+interface MappedZoomSegment extends EditSegment {
+  rawStartFrame: number;
+  rawEndFrame: number;
+}
+
 /**
  * Determine whether two consecutive zoom segments should smoothly glide/pan between each other
  * rather than zooming all the way out to 1.0x and back in.
  */
 function shouldGlideBetween(
-  prev: EditSegment,
-  next: EditSegment,
+  prev: MappedZoomSegment,
+  next: MappedZoomSegment,
   fps: number
 ): boolean {
   if (!prev.zoomTarget || !next.zoomTarget) return false;
   if (prev.zoom <= 1 || next.zoom <= 1) return false;
-  const gapSeconds = Math.max(0, next.startFrame - prev.endFrame) / fps;
-  return gapSeconds <= 10.0;
+  const compGapSeconds = Math.max(0, next.startFrame - prev.endFrame) / fps;
+  const rawGapSeconds = Math.max(0, next.rawStartFrame - prev.rawEndFrame) / fps;
+  return compGapSeconds <= 10.0 || rawGapSeconds <= 10.0;
 }
 
 /**
@@ -146,13 +152,15 @@ function getCameraState(
   const defaultState: ZoomState = { scale: 1, translateX: 0, translateY: 0 };
   const fps = editPlan.fps;
   const fpsScale = fps / BASE_FPS;
-  const zoomSegments = editPlan.segments
+  const zoomSegments: MappedZoomSegment[] = editPlan.segments
     .filter((s) => s.zoomTarget && s.zoom > 1)
     .map((s) => {
       const compStart = videoFrameToCompFrame(s.startFrame, editPlan);
       const compEnd = Math.max(compStart + 1, videoFrameToCompFrame(s.endFrame, editPlan));
       return {
         ...s,
+        rawStartFrame: s.startFrame,
+        rawEndFrame: s.endFrame,
         startFrame: compStart,
         endFrame: compEnd,
       };

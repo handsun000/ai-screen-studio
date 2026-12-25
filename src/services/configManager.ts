@@ -124,17 +124,23 @@ export function getConfig(): StudioConfig {
 }
 
 export function getSafeConfig(): SafeStudioConfig {
-  const c = getConfig();
+  const {
+    geminiApiKey,
+    openaiApiKey,
+    anthropicApiKey,
+    customApiKey,
+    ...safeRest
+  } = getConfig();
   return {
-    ...c,
-    geminiApiKeyPreview: maskSecretKey(c.geminiApiKey),
-    hasGeminiKey: Boolean(c.geminiApiKey),
-    openaiApiKeyPreview: maskSecretKey(c.openaiApiKey),
-    hasOpenaiKey: Boolean(c.openaiApiKey),
-    anthropicApiKeyPreview: maskSecretKey(c.anthropicApiKey),
-    hasAnthropicKey: Boolean(c.anthropicApiKey),
-    customApiKeyPreview: maskSecretKey(c.customApiKey),
-    hasCustomKey: Boolean(c.customApiKey),
+    ...safeRest,
+    geminiApiKeyPreview: maskSecretKey(geminiApiKey),
+    hasGeminiKey: Boolean(geminiApiKey),
+    openaiApiKeyPreview: maskSecretKey(openaiApiKey),
+    hasOpenaiKey: Boolean(openaiApiKey),
+    anthropicApiKeyPreview: maskSecretKey(anthropicApiKey),
+    hasAnthropicKey: Boolean(anthropicApiKey),
+    customApiKeyPreview: maskSecretKey(customApiKey),
+    hasCustomKey: Boolean(customApiKey),
   };
 }
 

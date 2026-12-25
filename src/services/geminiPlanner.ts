@@ -963,7 +963,19 @@ export async function generateBrowsePlanWithGemini(
 
   const codeContext = scanTargetProjectContext(effectivePrompt, effectiveTargetPath);
   const fewShotContext = loadFewShotExamples(effectivePrompt);
-  const groupwareContext = getGroupwarePromptContext(effectivePrompt);
+  const includeGroupwareCatalog = (() => {
+    if (effectiveTargetPath) {
+      if (
+        fs.existsSync(path.join(effectiveTargetPath, "naon-module-web")) ||
+        fs.existsSync(path.join(effectiveTargetPath, "src", "main", "webapp"))
+      ) {
+        return true;
+      }
+    }
+    const u = String(effectiveTargetUrl || "").toLowerCase();
+    return /\/ekp\b|\bgw\.|groupware|naon|unison/i.test(u);
+  })();
+  const groupwareContext = includeGroupwareCatalog ? getGroupwarePromptContext(effectivePrompt) : "";
 
   // Unified, non-redundant System Instruction (Single Source of Truth)
   const systemInstruction = `
@@ -980,7 +992,7 @@ ${MASTER_DIRECTING_GUIDELINES}
 - Target Web URL: ${effectiveTargetUrl}
 - Operation Mode: ${hasLocalSource ? `Local Source + Live Web Hybrid (${effectiveTargetPath})` : "Live Web Direct Mode"}
 
-${hasLocalSource ? `### Discovered Project Source Context\n${codeContext}\n\n### Reverse Engineering Tool Usage\n- If any selector is not already covered in [NAONSOFT ENTERPRISE GROUPWARE KNOWLEDGE BASE V3] or [사전 시각 탐색 DOM 후보군], use tools (searchCodeText, findFiles, readSourceSnippet, extractAlertsAndValidation) to inspect real JSP/JS files.` : ""}
+${hasLocalSource ? `### Discovered Project Source Context\n${codeContext}\n\n### Reverse Engineering Tool Usage\n- If any selector is not already covered in ${includeGroupwareCatalog ? "[NAONSOFT ENTERPRISE GROUPWARE KNOWLEDGE BASE V3] or " : ""}[사전 시각 탐색 DOM 후보군], use tools (searchCodeText, findFiles, readSourceSnippet, extractAlertsAndValidation) to inspect real source files.` : ""}
 
 ### Verified Reference Scenario Patterns
 ${fewShotContext}
@@ -1130,7 +1142,7 @@ Respond ONLY with valid JSON matching this schema:
                       text:
                         `\n\n### [👁️ 사전 시각 탐색: 실제 브라우저 실시간 캡처 화면 및 우선순위 정제된 DOM 요소 증거]\n` +
                         `시나리오 AI가 브라우저를 직접 구동하여 현 시점 실제 접속한 화면 스크린샷과 추출된 핵심 DOM 요소들입니다.\n` +
-                        `절대로 추측이나 상상으로 셀렉터를 지어내지 말고, 아래 캡처된 실제 화면 이미지와 [추출된 핵심 인터랙티브 엘리먼트 후보군]의 'suggestedSelector' 및[NAONSOFT ENTERPRISE GROUPWARE KNOWLEDGE BASE V3]를 결합하여 시나리오를 구성하십시오.\n`,
+                        `절대로 추측이나 상상으로 셀렉터를 지어내지 말고, 아래 캡처된 실제 화면 이미지와 [추출된 핵심 인터랙티브 엘리먼트 후보군]의 'suggestedSelector'${includeGroupwareCatalog ? " 및 [NAONSOFT ENTERPRISE GROUPWARE KNOWLEDGE BASE V3]" : ""}를 결합하여 시나리오를 구성하십시오.\n`,
                     },
                     ...visualScreens.flatMap((s, i) => {
                       const prioritized = prioritizeProbeCandidates(s.candidates, options.prompt, 85);
