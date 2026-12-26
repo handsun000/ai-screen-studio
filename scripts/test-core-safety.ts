@@ -151,6 +151,7 @@ async function runTests() {
   const tmpOutPath = path.join(ROOT_DIR, "output", `${tmpSlug}.mp4`);
   try {
     fs.mkdirSync(tmpDataDir, { recursive: true });
+    fs.mkdirSync(path.dirname(tmpOutPath), { recursive: true });
     fs.writeFileSync(
       path.join(tmpDataDir, "browse-plan.json"),
       JSON.stringify({ url: "https://example.com", viewport: { width: 1280, height: 800 }, actions: [] })

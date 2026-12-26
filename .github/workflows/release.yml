@@ -29,6 +29,7 @@ jobs:
         run: |
           npx tsc --noEmit
           npm run test:core
+          npm run test:safety
 
       - name: Install FFmpeg (standalone binaries)
         shell: pwsh

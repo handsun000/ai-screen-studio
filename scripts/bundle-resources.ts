@@ -159,7 +159,11 @@ async function bundleBrowser() {
   fs.mkdirSync(BROWSER_TARGET_DIR, { recursive: true });
 
   const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local");
-  const hostPlaywrightDir = path.join(localAppData, "ms-playwright");
+  const envPlaywrightDir = (process.env.PLAYWRIGHT_BROWSERS_PATH || "").trim();
+  const hostPlaywrightDir =
+    envPlaywrightDir && envPlaywrightDir !== "0" && fs.existsSync(envPlaywrightDir)
+      ? envPlaywrightDir
+      : path.join(localAppData, "ms-playwright");
 
   if (!fs.existsSync(hostPlaywrightDir)) {
     throw new Error(`호스트 ms-playwright 디렉터리를 찾을 수 없습니다: ${hostPlaywrightDir}`);

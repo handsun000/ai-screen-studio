@@ -1,5 +1,20 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.1 (2026-12-26)
+
+1. **범용 셀렉터 및 모달·ARIA 일반화 (`actionRecorderService.ts`, `planSanitizer.ts`, `scripts/record.ts`)**:
+   * 태그 비의존 행 스코핑, 동적 깊이 탐색, 좌표 타이브레이커 및 모달·ARIA 속성 범용화로 그룹웨어/외부 SPA 환경 모두에서 클릭 대상 1:1 재현 정확도 향상
+2. **10개 도메인 1차 전수 점검(30건) 및 2차 적대적 재점검(5건) 보안·안정성 강화**:
+   * `configManager.ts` `getSafeConfig()` 원본 API 키 4종 평문 반환 차단 및 대시보드 UI/JSON(`studio-state.js`, `plan-editor.js`, `timeline-player.js`, `app.js`)·외부 LLM 프롬프트(`elementSelfHealer.ts`, `narrationService.ts`) 비밀번호 마스킹 적용
+   * `scripts/dashboard-server.ts` 라우트 가드 보강(`DELETE /api/scenarios/:slug/snapshots/:snapshotId` `423`, `POST /api/render/stop` `400`, `POST /api/site-brands/:slug` `400`/`423`, `POST /api/scenarios/generate` `400`)
+   * `elementSelfHealer.ts` 그룹웨어 카탈로그 조건부 주입(`shouldIncludeGroupwareCatalogForHealer`) 및 `src/services/`·`dashboard-server.ts` 런타임 `spawn`/`spawnSync`/`execSync` 전체 `windowsHide: true` 적용
+   * `scripts/test-safety-guard.ts`에 4종 영구 회귀 가드(`[6/9]`~`[9/9]`) 추가
+3. **범용 오프닝 내레이션 프롬프트 개선 (`src/services/narrationService.ts`)**:
+   * 기관명/사이트명 중복 제거, 실제 진입 기능명 우선, 동사 중심 구어체 및 유의어 반복 금지 규칙 반영
+4. **GitHub Actions Windows 인스톨러(`.exe`) CI 빌드 수정 (`.github/workflows/release.yml`, `scripts/test-core-safety.ts`, `scripts/bundle-resources.ts`)**:
+   * 클린 CI 러너에서 `.gitignore` 대상 `output/` 부재로 `npm run test:core`가 실패하던 `ENOENT` 수정(`mkdirSync(path.dirname(tmpOutPath), { recursive: true })`)
+   * `bundle-resources.ts`에서 `PLAYWRIGHT_BROWSERS_PATH` 환경변수 우선 탐색 지원 및 `release.yml` Step 5에 `npm run test:safety` 게이트 추가
+
 ## v0.4.0 (2026-12-18)
 
 1. **프론트엔드 대규모 모듈 분해 및 시간축 단일화 (`dashboard/app.js` → `dashboard/modules/*`, `scripts/test-timeline-parity.ts`)**:

@@ -140,4 +140,4 @@ npm run test:safety
 
 ## 5. 현재 프로젝트 상태
 
-* **완료 상태**: `v0.4.0` 기준 `[1번]~[19번]` 마일스톤, 15개 ES 모듈 분해·`timeline-adapter.js` 시간축 단일화, P1 UI/UX 전면 고도화(플레이헤드·자막 커스터마이징·20분 시나리오 최적화), `🎯 영상 의도` & `용어·말투` 파이프라인, Tab 3 진행률 모니터, GitHub Actions Windows 릴리스 워크플로우(`.github/workflows/release.yml`) 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
+* **완료 상태**: `v0.4.1` 기준 `[1번]~[19번]` 마일스톤, 15개 ES 모듈 분해·`timeline-adapter.js` 시간축 단일화, P1 UI/UX 전면 고도화, `🎯 영상 의도` & `용어·말투`, Tab 3 진행률 모니터, 1·2차 전수 점검 보안·안정성 강화(35건), 영구 자동 회귀 가드(`test:safety` 9/9), GitHub Actions Windows 릴리스 워크플로우(`.github/workflows/release.yml`) 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
