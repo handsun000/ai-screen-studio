@@ -163,7 +163,7 @@ export function probeVideoStreamFrames(videoPath: string): ProbedStreamMeta | nu
         "json",
         videoPath,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (res.status === 0 && res.stdout) {
       const parsed = JSON.parse(res.stdout);
@@ -190,7 +190,7 @@ export function probeVideoStreamFrames(videoPath: string): ProbedStreamMeta | nu
         "json",
         videoPath,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (fallback.status === 0 && fallback.stdout) {
       const parsed = JSON.parse(fallback.stdout);
@@ -451,7 +451,7 @@ export function probeVideoGopInfo(videoPath: string): VideoGopInfo | null {
         "json",
         videoPath,
       ],
-      { encoding: "utf-8", maxBuffer: 32 * 1024 * 1024 }
+      { encoding: "utf-8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }
     );
     if (res.status !== 0 || !res.stdout) return null;
     const parsed = JSON.parse(res.stdout);
@@ -561,7 +561,7 @@ export async function runFfmpegAsync(
     : ffArgs;
 
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("ffmpeg", args, { shell: false });
+    const child = spawn("ffmpeg", args, { shell: false, windowsHide: true });
     let stderr = "";
     let stdoutBuf = "";
     const totalMs = Math.max(1, options?.totalDurationMs || 1000);

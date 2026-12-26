@@ -882,7 +882,7 @@ function buildSlideMp4EncodeArgs(options: EncodeSlideMp4Options): string[] {
 
 export function encodeSlidePngToMp4(options: EncodeSlideMp4Options): void {
   const args = buildSlideMp4EncodeArgs(options);
-  const res = spawnSync("ffmpeg", args, { encoding: "utf-8" });
+  const res = spawnSync("ffmpeg", args, { encoding: "utf-8", windowsHide: true });
   if (res.status !== 0 || !fs.existsSync(options.outMp4Path)) {
     throw new Error(`오프닝 슬라이드 비디오 인코딩 실패: ${res.stderr || "알 수 없는 오류"}`);
   }
@@ -912,7 +912,7 @@ let cachedFilterComplexFileFlag: "-/filter_complex" | "-filter_complex_script" |
 function getFilterComplexFileFlag(): "-/filter_complex" | "-filter_complex_script" {
   if (cachedFilterComplexFileFlag) return cachedFilterComplexFileFlag;
   try {
-    const res = spawnSync("ffmpeg", ["-version"], { encoding: "utf-8" });
+    const res = spawnSync("ffmpeg", ["-version"], { encoding: "utf-8", windowsHide: true });
     const firstLine = String(res.stdout || "").split(/\r?\n/)[0] || "";
     const m = firstLine.match(/ffmpeg version\s+(\d+)\./i);
     const major = m ? parseInt(m[1], 10) : 7;
@@ -948,7 +948,7 @@ function probeVideoMetaQuick(mp4Path: string): {
         "json",
         mp4Path,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (res.status === 0 && res.stdout) {
       const parsed = JSON.parse(res.stdout);
@@ -1334,6 +1334,7 @@ export async function bakeOpeningSlideIntoRecording(
       spawnSync("python", [path.join(ROOT_DIR, "scripts", "build-edit-plan.py"), slug, "--keep-last"], {
         cwd: ROOT_DIR,
         stdio: "ignore",
+        windowsHide: true,
       });
       if (prevBakedMs > 0 && fs.existsSync(editPlanPath)) {
         try {
@@ -1474,7 +1475,7 @@ export async function bakeOpeningSlideIntoRecording(
       "+faststart",
       tmpMergedMp4Path,
     ],
-    { encoding: "utf-8" }
+    { encoding: "utf-8", windowsHide: true }
   );
 
   try {
@@ -1570,6 +1571,7 @@ export async function bakeOpeningSlideIntoRecording(
     spawnSync("python", [path.join(ROOT_DIR, "scripts", "build-edit-plan.py"), slug, "--keep-last"], {
       cwd: ROOT_DIR,
       stdio: "ignore",
+      windowsHide: true,
     });
   }
 
@@ -1870,7 +1872,7 @@ async function fastApplyMergedScenarioNarration(
         "json",
         origMp4Path,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     const st = JSON.parse(sr.stdout || "{}")?.streams?.[0];
     if (st?.pix_fmt) pixFmt = String(st.pix_fmt);
@@ -2123,7 +2125,7 @@ async function fastApplyMergedScenarioNarration(
         "csv=p=0",
         origMp4Path,
       ],
-      { encoding: "utf-8", maxBuffer: 50 * 1024 * 1024 }
+      { encoding: "utf-8", maxBuffer: 50 * 1024 * 1024, windowsHide: true }
     );
     const parsed = (kRes.stdout || "")
       .split(/\r?\n/)
@@ -2224,7 +2226,7 @@ async function fastApplyMergedScenarioNarration(
             "--write-media",
             c1Mp3,
           ],
-          { cwd: ROOT_DIR, encoding: "utf-8", timeout: 25000 }
+          { cwd: ROOT_DIR, encoding: "utf-8", timeout: 25000, windowsHide: true }
         );
         if (fs.existsSync(c1Mp3)) {
           const pubC1 = path.join(PUBLIC_DIR, "narration", slug, path.basename(c1Mp3));
@@ -2291,7 +2293,7 @@ async function fastApplyMergedScenarioNarration(
         "mpegts",
         opts.tsOutPath
       );
-      spawnSync("ffmpeg", args, { encoding: "utf-8" });
+      spawnSync("ffmpeg", args, { encoding: "utf-8", windowsHide: true });
     };
 
     const tsSegments: string[] = [];
@@ -2545,7 +2547,7 @@ async function fastApplyMergedScenarioNarration(
           "mpegts",
           tsPath,
         ],
-        { encoding: "utf-8" }
+        { encoding: "utf-8", windowsHide: true }
       );
       if (res.status === 0 && fs.existsSync(tsPath)) {
         tsSegments.push(tsPath);
@@ -2696,7 +2698,7 @@ async function fastApplyMergedScenarioNarration(
           "mpegts",
           tsPath,
         ],
-        { encoding: "utf-8" }
+        { encoding: "utf-8", windowsHide: true }
       );
 
       if (wRes.status !== 0 || !fs.existsSync(tsPath)) {
@@ -2741,7 +2743,7 @@ async function fastApplyMergedScenarioNarration(
         "+faststart",
         tmpOutPath,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
 
     if (cRes.status !== 0 || !fs.existsSync(tmpOutPath)) {
@@ -3689,7 +3691,7 @@ export async function applyMergedBlurRegionsToMp4(
         "-an",
         partPath,
       ];
-      const r = spawnSync("ffmpeg", args, { encoding: "utf-8" });
+      const r = spawnSync("ffmpeg", args, { encoding: "utf-8", windowsHide: true });
       if (r.status !== 0 || !fs.existsSync(partPath)) {
         throw new Error(`copy extract failed (${startFrame}~${endFrame}): ${r.stderr}`);
       }
@@ -3852,7 +3854,7 @@ export async function applyMergedBlurRegionsToMp4(
         "copy",
         concatVideoPath,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (cRes.status !== 0 || !fs.existsSync(concatVideoPath)) {
       throw new Error(`merged blur video concat failed: ${cRes.stderr}`);
@@ -3888,7 +3890,7 @@ export async function applyMergedBlurRegionsToMp4(
         "+faststart",
         tmpOutPath,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (muxRes.status !== 0 || !fs.existsSync(tmpOutPath)) {
       throw new Error(`merged blur audio-video mux failed: ${muxRes.stderr}`);

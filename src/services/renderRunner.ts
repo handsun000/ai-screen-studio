@@ -511,6 +511,7 @@ class RenderRunner extends EventEmitter {
       const proc = spawn("python", scriptArgs, {
         cwd: rootDir,
         stdio: "ignore",
+        windowsHide: true,
       });
       proc.on("close", () => resolve());
       proc.on("error", () => resolve());
@@ -1205,6 +1206,7 @@ class RenderRunner extends EventEmitter {
         cwd: rootDir,
         shell: false,
         env: { ...process.env, FORCE_COLOR: "1" },
+        windowsHide: true,
       });
 
       this.childProcess = child;

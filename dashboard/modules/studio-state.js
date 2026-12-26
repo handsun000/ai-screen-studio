@@ -127,3 +127,80 @@ export function formatTimecode(sec) {
   const rem = (sec % 60).toFixed(1);
   return `${String(mins).padStart(2, "0")}:${rem.padStart(4, "0")}`;
 }
+
+const PASSWORD_LIKE_RE =
+  /type\s*=\s*['"]?password['"]?|name\s*=\s*['"]?password['"]?|id\s*=\s*['"]?password['"]?|#password\b|비밀번호|패스워드/i;
+
+/**
+ * Returns true if a browse-plan action or recorded moment targets a password field.
+ */
+export function isPasswordLikeAction(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.isPassword) return true;
+  if (
+    obj.type !== "type" &&
+    obj.type !== "click" &&
+    obj.type !== "keydown" &&
+    typeof obj.text !== "string" &&
+    typeof obj.keys !== "string"
+  ) {
+    return false;
+  }
+  const combined = `${obj.selector || ""} ${obj.targetHtml || ""} ${obj.description || ""}`;
+  return PASSWORD_LIKE_RE.test(combined);
+}
+
+/**
+ * Collects unique non-empty password values from a scenario details payload
+ * (browsePlan.actions, moments.moments, or direct actions array), longest first.
+ */
+export function collectKnownPasswords(details) {
+  const set = new Set();
+  const addFrom = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (!isPasswordLikeAction(item)) continue;
+      if (typeof item.text === "string" && item.text.trim().length > 0 && item.text !== "••••••••") {
+        set.add(item.text);
+      }
+      if (typeof item.keys === "string" && item.keys.trim().length > 0 && item.keys !== "••••••••") {
+        set.add(item.keys);
+      }
+      if (typeof item.description === "string") {
+        const m = item.description.match(/(?:입력창에|필드에|란에|에)\s*'([^']+)'/);
+        if (m && m[1] && m[1] !== "••••••••") {
+          set.add(m[1]);
+        }
+      }
+    }
+  };
+  addFrom(details?.browsePlan?.actions);
+  addFrom(details?.moments?.moments);
+  addFrom(details?.actions);
+  return Array.from(set).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Redacts known password literals and quoted password input descriptions.
+ */
+export function redactPasswordString(str, knownPasswords = [], forceMaskQuoted = false) {
+  if (typeof str !== "string" || !str) return str || "";
+  let out = str;
+  if (Array.isArray(knownPasswords) && knownPasswords.length > 0) {
+    for (const pwd of knownPasswords) {
+      if (typeof pwd !== "string" || !pwd) continue;
+      if (pwd.length >= 4 || forceMaskQuoted) {
+        out = out.split(pwd).join("••••••••");
+      }
+    }
+  }
+  if (forceMaskQuoted || PASSWORD_LIKE_RE.test(out)) {
+    out = out.replace(/((?:입력창에|필드에|란에|에)\s*')([^']*)(')/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+    out = out.replace(/(\(')([^']*)('\)\s*$)/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+  }
+  return out;
+}

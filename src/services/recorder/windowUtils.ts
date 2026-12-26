@@ -58,6 +58,6 @@ public class WinTop {
 [WinTop]::Top()
 `;
   try {
-    spawn("powershell", ["-NoProfile", "-Command", psCmd], { stdio: "ignore", detached: true });
+    spawn("powershell", ["-NoProfile", "-Command", psCmd], { stdio: "ignore", detached: true, windowsHide: true });
   } catch {}
 }

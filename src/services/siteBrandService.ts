@@ -447,7 +447,7 @@ function extractHeroFrameFromVideoIfNeeded(slug: string, heroDestPath: string): 
     const probe = spawnSync(
       "ffprobe",
       ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", sourceVideo],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     const dur = parseFloat((probe.stdout || "").trim());
     if (Number.isFinite(dur) && dur > 4) {
@@ -460,7 +460,7 @@ function extractHeroFrameFromVideoIfNeeded(slug: string, heroDestPath: string): 
     const ff = spawnSync(
       "ffmpeg",
       ["-y", "-v", "error", "-ss", seekSec.toFixed(2), "-i", sourceVideo, "-frames:v", "1", "-q:v", "2", heroDestPath],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     return ff.status === 0 && fs.existsSync(heroDestPath) && fs.statSync(heroDestPath).size > 500;
   } catch {

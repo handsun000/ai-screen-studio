@@ -173,6 +173,7 @@ export function buildNarrationWindows(
   }
 
   // browse-plan.json의 액션과 매칭하여 원본 DOM 정보 연결
+  const knownPwds = collectKnownPasswordsForNarration(momentsFile, browsePlan);
   const planMeaningful = (browsePlan?.actions || []).filter(
     (a) =>
       a.type === "click" ||
@@ -201,13 +202,22 @@ export function buildNarrationWindows(
       matchedPlanAction = planMeaningful[i];
     }
 
-    const inputValue = (m.keys || matchedPlanAction?.text || "").trim() || undefined;
+    const isPwdStep =
+      isPasswordLikeActionForPrompt(matchedPlanAction) || isPasswordLikeActionForPrompt(m);
+    const rawInputValue = (m.keys || matchedPlanAction?.text || "").trim() || undefined;
+    const safeInputValue = isPwdStep
+      ? rawInputValue
+        ? "••••••••"
+        : undefined
+      : redactPasswordDescForNarration(rawInputValue || "", knownPwds, false) || undefined;
+    const safeCleanDesc = redactPasswordDescForNarration(cleanDesc, knownPwds, isPwdStep);
+
     rawContextMap.set(m, {
       stepNumber: i + 1,
       timestampSec: Number((m.timestamp / 1000).toFixed(2)),
       type: m.type,
-      description: cleanDesc,
-      inputValue,
+      description: safeCleanDesc,
+      inputValue: safeInputValue,
       domSummary: extractCleanDomSummary(matchedPlanAction),
     });
   }
@@ -496,7 +506,11 @@ export function buildNarrationWindows(
     const notes: string[] = [];
     for (const am of auxMoments) {
       if (am.timestamp >= startMs && am.timestamp <= endMs) {
-        const d = stripInsertedMomentPrefix(am.description);
+        const d = redactPasswordDescForNarration(
+          stripInsertedMomentPrefix(am.description),
+          knownPwds,
+          isPasswordLikeActionForPrompt(am)
+        );
         if (d && !/^마우스|^스크롤\s*\(/i.test(d)) {
           notes.push(`[${(am.timestamp / 1000).toFixed(1)}s ${am.type}] ${d}`);
         }
@@ -928,6 +942,66 @@ function getStylePromptInstruction(style: NarrationStyle): string {
   }
 }
 
+const PASSWORD_DESC_RE =
+  /type\s*=\s*['"]?password['"]?|name\s*=\s*['"]?password['"]?|id\s*=\s*['"]?password['"]?|#password\b|비밀번호|패스워드/i;
+
+function isPasswordLikeActionForPrompt(obj: any): boolean {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.isPassword) return true;
+  const combined = `${obj.selector || ""} ${obj.targetHtml || ""} ${obj.description || ""}`;
+  return PASSWORD_DESC_RE.test(combined);
+}
+
+function collectKnownPasswordsForNarration(
+  momentsFile: MomentsFile,
+  browsePlan?: BrowsePlan | null
+): string[] {
+  const set = new Set<string>();
+  const addFrom = (arr: any[] | undefined) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (!isPasswordLikeActionForPrompt(item)) continue;
+      if (typeof item.text === "string" && item.text.trim().length > 0 && item.text !== "••••••••") {
+        set.add(item.text);
+      }
+      if (typeof item.keys === "string" && item.keys.trim().length > 0 && item.keys !== "••••••••") {
+        set.add(item.keys);
+      }
+      if (typeof item.description === "string") {
+        const m = item.description.match(/(?:입력창에|필드에|란에|에)\s*'([^']+)'/);
+        if (m && m[1] && m[1] !== "••••••••") set.add(m[1]);
+      }
+    }
+  };
+  addFrom(browsePlan?.actions);
+  addFrom(momentsFile?.moments);
+  return Array.from(set).sort((a, b) => b.length - a.length);
+}
+
+export function redactPasswordDescForNarration(
+  str: string,
+  knownPwds: string[] = [],
+  forceMaskQuoted: boolean = false
+): string {
+  if (!str) return "";
+  let out = str;
+  for (const pwd of knownPwds) {
+    if (!pwd) continue;
+    if (pwd.length >= 4 || forceMaskQuoted) {
+      out = out.split(pwd).join("••••••••");
+    }
+  }
+  if (forceMaskQuoted || PASSWORD_DESC_RE.test(out)) {
+    out = out.replace(/((?:입력창에|필드에|란에|에)\s*')([^']*)(')/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+    out = out.replace(/(\(')([^']*)('\)\s*$)/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+  }
+  return out;
+}
+
 export function resolveEffectiveVideoIntent(
   optionsBriefHint: string | undefined,
   browsePlanVideoIntent: string | undefined,
@@ -1017,12 +1091,16 @@ export async function generateNarrationScript(
 
 [말투 및 오프닝 작성 규칙]
 ${styleInstruction}
+- **오프닝 공통 품질 원칙 (전 사이트·전 스타일 필수)**:
+  1. **기관명/사이트명 중복 금지 & 실제 진입 기능명 우선**: 오프닝(\`index: 1\`)과 슬라이드 제목(\`introToc.title\`)에는 기관명·회사명·사이트명(\`${siteBrand.siteName}\` 및 그 약칭)을 불필요하게 앞에 붙이지 마세요(로고·배지·표지에 이미 표시됨). 대신 화면에서 처음 진입하는 **실제 메뉴/버튼·기능명**으로 자연스럽게 시작하세요.
+  2. **동사 중심의 쉬운 구어체 & 보고서식 명사 나열 금지**: \`"~부터 ~까지 돕는 통합 도구"\` 같은 딱딱한 명사 나열 대신, 귀로 듣기 쉬운 동사 중심 문장(\`"~에서 정보를 찾고 업무를 지원하는 도우미입니다"\`)으로 작성하세요.
+  3. **단어·유의어 중복 금지**: 오프닝 2문장 안에서 같은 명사나 유의어(\`활용법\`과 \`사용 방법\` 중복 등)를 반복하지 말고, 영상 흐름 순서대로 간결하게 이어가세요.
 
 [1. 오프닝 교육 개요 및 목차 슬라이드 (\`introToc\`) 작성 규칙 — 대본(\`cues\`) 문장이나 구어체 대화 복사 절대 금지!]
 - \`introToc\`는 내레이션 대본을 적어 놓는 공간이 아니라, 프레젠테이션 첫 장에 보여주는 **깔끔한 문서형 목차(Contents) 슬라이드**입니다.
 - **절대 금지**: 슬라이드 텍스트(\`badge\`, \`title\`, \`summary\`, \`items\`)에 \`"이번 시간에는 ~"\`, \`"이번 영상에서는 ~"\`, \`"지금부터 ~"\` 같은 구어체 발표 대본을 넣지 마세요. 또한 \`Ver 7.5\` 같은 버전 정보도 절대 넣지 마세요.
 - \`badge\`: 좌측 표지/상단 배지 타이틀 (사이트 기본 매뉴얼명: \`"${siteBrand.manualBadge}"\` — 동일 사이트 일관성을 위해 가급적 이 기본 배지를 유지하거나 시나리오 주제에 맞게 간결히 표기. 버전 정보 금지)
-- \`title\`: 이 영상 전체를 대표하는 교육 제목 (예: \`"서비스 접속 및 기본 화면 안내"\`, \`"업무 관리 및 협업 기능 활용 가이드"\`)
+- \`title\`: 이 영상 전체를 대표하는 교육 제목 — 기관명·사이트명 접두 없이 핵심 메뉴·기능명 중심으로 작성 (예: \`"서비스 접속 및 기본 화면 안내"\`, \`"업무 관리 및 협업 기능 활용 가이드"\`)
 - \`summary\`: 제목 아래에 들어갈 **1줄짜리 간결한 매뉴얼 부제/정의 (35자 이내, 구어체 금지)**
 - \`items\`: 이 영상의 실제 시연 내용과 분량에 맞춰 **핵심 교육 목차(Contents) 항목들을 AI가 자율적으로 도출(개수 고정 금지 — 짧은 시나리오는 2~3개, 일반/긴 시나리오는 3~6개)**하여 \`title\`(핵심 소제목 8~16자)과 \`description\`(\`"~방법을 소개합니다."\`, \`"~기능을 안내합니다."\` 형태의 간결한 1줄 개요)으로 작성하세요.
 
@@ -1678,6 +1756,7 @@ export function synthesizeNarrationAudio(
   const res = spawnSync("python", args, {
     cwd: ROOT_DIR,
     encoding: "utf-8",
+    windowsHide: true,
   });
 
   if (res.status !== 0) {

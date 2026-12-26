@@ -1,12 +1,17 @@
 // Live Eyedropper Recorder, Snapshot/Lock Guards, Action Card Plan Editor & Record Pipeline Controller
 import { escapeHtmlAttr, showAppAlert, showAppConfirm, showFluentDialog } from "./dialogs.js";
-import { studioState, uiIcon, markLocalScenarioMutation } from "./studio-state.js";
+import {
+  studioState,
+  uiIcon,
+  markLocalScenarioMutation,
+  isPasswordLikeAction,
+  collectKnownPasswords,
+  redactPasswordString,
+} from "./studio-state.js";
 
 function isPasswordAction(act) {
   if (!act || act.type !== "type") return false;
-  if (act.isPassword) return true;
-  const combined = `${act.selector || ""} ${act.targetHtml || ""} ${act.description || ""}`;
-  return /type\s*=\s*['"]?password['"]?/i.test(combined);
+  return isPasswordLikeAction(act);
 }
 
 export function createPlanEditorController(deps) {
@@ -773,11 +778,13 @@ export function createPlanEditorController(deps) {
       const humanTarget = extractHumanTargetLabel(act);
       act._lastHumanTarget = humanTarget;
       const waitSecVal = ((act.ms || 2000) / 1000).toFixed(1).replace(/\.0$/, "");
+      const isPwd = isPasswordAction(act);
+      const knownPwds = collectKnownPasswords({ browsePlan: studioState.currentPlan });
+      const displayDesc = redactPasswordString(act.description || "", knownPwds, isPwd);
 
       let inlineValueHtml = "";
       if (act.type === "type") {
         const displayVal = (act.text || "").replace(/\n/g, " ↵ ");
-        const isPwd = isPasswordAction(act);
         const inputType = isPwd ? "password" : "text";
         const tagLabel = isPwd ? "비밀번호" : act.pressEnter ? "입력+엔터" : act.text === "" ? "지우기" : "입력값";
         inlineValueHtml = `
@@ -867,7 +874,7 @@ export function createPlanEditorController(deps) {
             <option value="navigate" ${act.type === "navigate" ? "selected" : ""}>페이지 이동</option>
           </select>
 
-          <input type="text" class="storyboard-desc-input" placeholder="단계 설명 (예: '결재' 메뉴 클릭)" value="${escapeHtmlAttr(act.description || "")}" data-field="description">
+          <input type="text" class="storyboard-desc-input" placeholder="단계 설명 (예: '결재' 메뉴 클릭)" value="${escapeHtmlAttr(displayDesc)}" data-field="description">
 
           ${inlineValueHtml}
           ${healBadgeHtml}

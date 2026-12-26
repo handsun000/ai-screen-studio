@@ -1,6 +1,13 @@
 // Video Player Lock/Mode, Realtime Time-Warp Hold Engine & Playback Sync Controller
 import { escapeHtmlAttr } from "./dialogs.js";
-import { studioState, uiIcon, formatTimecode } from "./studio-state.js";
+import {
+  studioState,
+  uiIcon,
+  formatTimecode,
+  isPasswordLikeAction,
+  collectKnownPasswords,
+  redactPasswordString,
+} from "./studio-state.js";
 import {
   isMergedScenarioDetails,
   computeTimeRegionsAndSyncCuesJS,
@@ -1008,6 +1015,7 @@ export function createTimelinePlayerController(deps) {
 
     const rawMoments = details?.moments?.moments || [];
     const interactiveMoments = rawMoments.filter((m) => m.type !== "wait");
+    const knownPwds = collectKnownPasswords(details);
     const editSegments = details?.editPlan?.segments || [];
     const fps = details?.editPlan?.fps || 60;
     const isMergedScenario = isMergedScenarioDetails(details);
@@ -1033,6 +1041,7 @@ export function createTimelinePlayerController(deps) {
         const coordsLabel = m.x && m.y ? `(${Math.round(m.x)}, ${Math.round(m.y)})` : "";
         const typeLower = String(m.type || "click").toLowerCase();
         const typeUpper = typeLower.toUpperCase();
+        const safeDesc = redactPasswordString(m.description || "", knownPwds, isPasswordLikeAction(m));
 
         const card = document.createElement("div");
         card.className = "moment-step-card";
@@ -1042,14 +1051,14 @@ export function createTimelinePlayerController(deps) {
         card.dataset.timestampMs = m.timestamp || 0;
         card.dataset.compTimestampMs = Math.round(compMs);
         card.dataset.hasZoom = activeZoomSeg ? "true" : "false";
-        card.dataset.searchText = `${idx + 1} ${typeLower} ${m.description || ""} ${m.selector || ""}`.toLowerCase();
+        card.dataset.searchText = `${idx + 1} ${typeLower} ${safeDesc} ${m.selector || ""}`.toLowerCase();
         card.innerHTML = `
           <span class="moment-step-time" title="싱크 시점 ${compSec}s (원본 ${rawSec}s)">${timeSecLabel}</span>
           <div class="moment-step-info">
-            <div class="moment-step-title" title="${escapeHtmlAttr(m.description || typeUpper)}">
+            <div class="moment-step-title" title="${escapeHtmlAttr(safeDesc || typeUpper)}">
               <span class="moment-step-index">#${idx + 1}</span>
               <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>
-              <span class="moment-step-desc">${escapeHtmlAttr(m.description || "동작 수행")}</span>
+              <span class="moment-step-desc">${escapeHtmlAttr(safeDesc || "동작 수행")}</span>
             </div>
             <div class="moment-step-sub">
               ${zoomBadgeHtml}
@@ -1108,16 +1117,17 @@ export function createTimelinePlayerController(deps) {
     plannedActions.forEach((act, idx) => {
       const typeLower = String(act.type || "click").toLowerCase();
       const typeUpper = typeLower.toUpperCase();
+      const safeDesc = redactPasswordString(act.description || "", knownPwds, isPasswordLikeAction(act));
       const card = document.createElement("div");
       card.className = "moment-step-card";
       card.dataset.hasZoom = "false";
-      card.dataset.searchText = `${idx + 1} ${typeLower} ${act.description || ""} ${act.selector || act.sourceSelector || ""}`.toLowerCase();
+      card.dataset.searchText = `${idx + 1} ${typeLower} ${safeDesc} ${act.selector || act.sourceSelector || ""}`.toLowerCase();
       card.innerHTML = `
         <span class="moment-step-time">#${idx + 1}</span>
         <div class="moment-step-info">
-          <div class="moment-step-title" title="${escapeHtmlAttr(act.description || typeUpper)}">
+          <div class="moment-step-title" title="${escapeHtmlAttr(safeDesc || typeUpper)}">
             <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>
-            <span class="moment-step-desc">${escapeHtmlAttr(act.description || "계획된 동작")}</span>
+            <span class="moment-step-desc">${escapeHtmlAttr(safeDesc || "계획된 동작")}</span>
           </div>
           <div class="moment-step-sub">
             <span class="moment-step-sub-text">${escapeHtmlAttr(act.selector || act.sourceSelector || "셀렉터 자동 탐색")}</span>

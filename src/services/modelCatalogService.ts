@@ -294,7 +294,7 @@ export function findExecutablePath(candidates: string[], whichName: string): str
   }
   try {
     const cmd = process.platform === "win32" ? `where.exe ${whichName}` : `which ${whichName}`;
-    const out = execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 2500 }).trim();
+    const out = execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 2500, windowsHide: true }).trim();
     const firstLine = out.split(/\r?\n/)[0]?.trim();
     if (firstLine && fs.existsSync(firstLine)) {
       return firstLine;

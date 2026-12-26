@@ -12,6 +12,61 @@ import { getDefaultModelForApiProvider, getGeminiFallbackModels } from "./modelC
 
 dotenv.config({ override: true });
 
+const HEALER_PASSWORD_RE =
+  /type\s*=\s*['"]?password['"]?|name\s*=\s*['"]?password['"]?|id\s*=\s*['"]?password['"]?|#password\b|비밀번호|패스워드/i;
+
+function isPasswordActionForPrompt(action: any): boolean {
+  if (!action || typeof action !== "object") return false;
+  if (action.isPassword) return true;
+  const combined = `${action.selector || ""} ${action.targetHtml || ""} ${action.description || ""}`;
+  return HEALER_PASSWORD_RE.test(combined);
+}
+
+function collectKnownPasswordsForHealer(actions: any[]): string[] {
+  const set = new Set<string>();
+  if (!Array.isArray(actions)) return [];
+  for (const item of actions) {
+    if (!isPasswordActionForPrompt(item)) continue;
+    if (typeof item.text === "string" && item.text.trim().length > 0 && item.text !== "••••••••") {
+      set.add(item.text);
+    }
+    if (typeof item.description === "string") {
+      const m = item.description.match(/(?:입력창에|필드에|란에|에)\s*'([^']+)'/);
+      if (m && m[1] && m[1] !== "••••••••") set.add(m[1]);
+    }
+  }
+  return Array.from(set).sort((a, b) => b.length - a.length);
+}
+
+function redactSecretForPrompt(
+  str: string,
+  knownPwds: string[] = [],
+  forceMaskQuoted: boolean = false
+): string {
+  if (!str) return "";
+  let out = str;
+  for (const pwd of knownPwds) {
+    if (!pwd) continue;
+    if (pwd.length >= 4 || forceMaskQuoted) {
+      out = out.split(pwd).join("••••••••");
+    }
+  }
+  if (forceMaskQuoted || HEALER_PASSWORD_RE.test(out)) {
+    out = out.replace(/((?:입력창에|필드에|란에|에)\s*')([^']*)(')/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+    out = out.replace(/(\(')([^']*)('\)\s*$)/g, (_m, p1, val, p3) =>
+      val ? `${p1}••••••••${p3}` : `${p1}${p3}`
+    );
+  }
+  return out;
+}
+
+function shouldIncludeGroupwareCatalogForHealer(currentUrl: string, planUrl?: string): boolean {
+  const combined = `${currentUrl || ""} ${planUrl || ""}`.toLowerCase();
+  return /\/ekp\b|\bgw\.|groupware|naon|unison/i.test(combined);
+}
+
 export type SelfHealResolutionType =
   | "PATCH_SELECTOR"
   | "INSERT_BEFORE"
@@ -308,9 +363,14 @@ export async function extractLiveCandidates(
             : undefined;
         const type = (el as HTMLInputElement).type || undefined;
         const name = (el as HTMLInputElement).name || undefined;
-        const value = (el as HTMLInputElement).value
-          ? String((el as HTMLInputElement).value).slice(0, 40)
-          : undefined;
+        const isPwdInput = (type || "").toLowerCase() === "password" || (name || "").toLowerCase() === "password";
+        const value = isPwdInput
+          ? (el as HTMLInputElement).value
+            ? "••••••••"
+            : undefined
+          : (el as HTMLInputElement).value
+            ? String((el as HTMLInputElement).value).slice(0, 40)
+            : undefined;
         const placeholder = (el as HTMLInputElement).placeholder || undefined;
         const title = (el as HTMLElement).title || undefined;
         const rawOnclick = el.getAttribute("onclick") ? el.getAttribute("onclick")!.trim() : "";
@@ -511,9 +571,14 @@ export async function extractLiveCandidates(
                     : undefined;
                 const type = (el as HTMLInputElement).type || undefined;
                 const name = (el as HTMLInputElement).name || undefined;
-                const value = (el as HTMLInputElement).value
-                  ? String((el as HTMLInputElement).value).slice(0, 40)
-                  : undefined;
+                const isPwdInput = (type || "").toLowerCase() === "password" || (name || "").toLowerCase() === "password";
+                const value = isPwdInput
+                  ? (el as HTMLInputElement).value
+                    ? "••••••••"
+                    : undefined
+                  : (el as HTMLInputElement).value
+                    ? String((el as HTMLInputElement).value).slice(0, 40)
+                    : undefined;
                 const placeholder = (el as HTMLInputElement).placeholder || undefined;
                 const title = (el as HTMLElement).title || undefined;
                 const rawOnclick = el.getAttribute("onclick") ? el.getAttribute("onclick")!.trim() : "";
@@ -650,31 +715,34 @@ export async function selfHealElement(
 
   // 2. Identify surrounding scenario steps (prev 3 ~ current ~ next 3)
   const actionsList = plan?.actions || [];
+  const knownPwds = collectKnownPasswordsForHealer(actionsList);
   const currentZeroIdx = Math.max(0, stepIndex - 1);
   const nextAction = actionsList[currentZeroIdx + 1];
   const prevStepsSummary = actionsList
     .slice(Math.max(0, currentZeroIdx - 3), currentZeroIdx)
     .map(
       (a, idx) =>
-        `  [Step #${Math.max(1, stepIndex - 3) + idx} (완료)] type="${a.type}", desc="${a.description || ""}", selector="${a.selector || a.sourceSelector || ""}"`
+        `  [Step #${Math.max(1, stepIndex - 3) + idx} (완료)] type="${a.type}", desc="${redactSecretForPrompt(a.description || "", knownPwds, isPasswordActionForPrompt(a))}", selector="${a.selector || a.sourceSelector || ""}"`
     )
     .join("\n");
   const nextStepsSummary = actionsList
     .slice(currentZeroIdx + 1, currentZeroIdx + 4)
     .map(
       (a, idx) =>
-        `  [Step #${stepIndex + 1 + idx} (예정)] type="${a.type}", desc="${a.description || ""}", selector="${a.selector || a.sourceSelector || ""}"`
+        `  [Step #${stepIndex + 1 + idx} (예정)] type="${a.type}", desc="${redactSecretForPrompt(a.description || "", knownPwds, isPasswordActionForPrompt(a))}", selector="${a.selector || a.sourceSelector || ""}"`
     )
     .join("\n");
 
   // 3. Extract prioritized live interactive DOM candidates (top-level + visible iframes)
   const { activeDialogTitle, activeDialogs, candidates } = await extractLiveCandidates(page, action, nextAction, failureContext);
 
-  // 4. Match Groupware Module Catalog context
+  // 4. Match Groupware Module Catalog context (only on groupware URLs)
   const currentUrl = page.url();
-  const catalogContext = getGroupwarePromptContext(
-    `${currentUrl} ${plan?.url || ""} ${action.description || ""} ${nextAction?.description || ""}`
-  );
+  const catalogContext = shouldIncludeGroupwareCatalogForHealer(currentUrl, plan?.url)
+    ? getGroupwarePromptContext(
+        `${currentUrl} ${plan?.url || ""} ${redactSecretForPrompt(action.description || "", knownPwds, isPasswordActionForPrompt(action))} ${redactSecretForPrompt(nextAction?.description || "", knownPwds, isPasswordActionForPrompt(nextAction))}`
+      )
+    : "";
 
   // 5. Hybrid Prompting: English Control Logic + Korean Domain/UI Precision
   const systemInstruction = `
@@ -751,13 +819,16 @@ Return ONLY a valid JSON object matching this exact structure (no markdown code 
 }
 `;
 
+  const safeActionIsPwd = isPasswordActionForPrompt(action);
+  const safeActionDesc = redactSecretForPrompt(action.description || "", knownPwds, safeActionIsPwd);
+  const safeActionText = safeActionIsPwd ? (action.text ? "••••••••" : "") : redactSecretForPrompt(action.text || "", knownPwds, false);
   const userPrompt = `
 ### [Current Execution Context]
 - **Current URL**: ${currentUrl}
 - **Failed Step**: #${stepIndex} / Total ${totalSteps} steps
 - **Action Type**: "${action.type}"
-- **Action Description**: "${action.description || ""}"
-${action.type === "type" ? `- **Text to Type**: "${action.text || ""}"` : ""}
+- **Action Description**: "${safeActionDesc}"
+${action.type === "type" ? `- **Text to Type**: "${safeActionText}"` : ""}
 ${
   action.type === "dragAndDrop"
     ? `- **Failed Source Selector**: "${action.sourceSelector || action.selector || ""}"\n- **Failed Target Selector**: "${action.targetSelector || ""}"`
@@ -773,7 +844,7 @@ ${action.targetHtml ? `- **Recorded Target HTML**: \`${action.targetHtml}\`` : "
 - **Previous Completed Steps**:
 ${prevStepsSummary || "  (None - this is the first step)"}
 - **👉 CURRENT FAILED STEP (#${stepIndex})**:
-  type="${action.type}", desc="${action.description || ""}", selector="${action.selector || action.sourceSelector || ""}"
+  type="${action.type}", desc="${safeActionDesc}", selector="${action.selector || action.sourceSelector || ""}"
 - **Upcoming Next Steps**:
 ${nextStepsSummary || "  (None - this is the final step)"}
 

@@ -79,6 +79,7 @@ class RecordRunner extends EventEmitter {
         cwd: rootDir,
         shell: false,
         env: runnerEnv,
+        windowsHide: true,
       });
     } else {
       const command = `npx tsx ${args.join(" ")}`;
@@ -86,6 +87,7 @@ class RecordRunner extends EventEmitter {
         cwd: rootDir,
         shell: true,
         env: runnerEnv,
+        windowsHide: true,
       });
     }
 

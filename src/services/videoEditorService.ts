@@ -233,7 +233,7 @@ function probeVideoDurationSec(mp4Path: string): number {
         "default=noprint_wrappers=1:nokey=1",
         mp4Path,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (res.status === 0 && res.stdout) {
       const val = parseFloat(res.stdout.trim());
@@ -3180,7 +3180,7 @@ function probeClipMeta(mp4Path: string): ProbedStreamMeta {
         "json",
         mp4Path,
       ],
-      { encoding: "utf-8" }
+      { encoding: "utf-8", windowsHide: true }
     );
     if (res.status === 0 && res.stdout) {
       const parsed = JSON.parse(res.stdout);

@@ -812,6 +812,10 @@ app.delete("/api/scenarios/:slug/snapshots/:snapshotId", (req: Request, res: Res
       res.status(400).json({ error: "유효한 slug와 snapshotId가 필요합니다." });
       return;
     }
+    if (isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 스냅샷을 삭제하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
     const ok = deleteScenarioSnapshot(slug, snapshotId);
     res.json({ success: ok });
   } catch (err: any) {
@@ -1199,7 +1203,12 @@ app.post("/api/render/start-outdated", (req: Request, res: Response) => {
 
 app.post("/api/render/stop", (req: Request, res: Response) => {
   const { slug } = req.body || {};
-  const stopped = renderRunner.stopCurrentTask(typeof slug === "string" ? slug : undefined);
+  if (slug !== undefined && String(slug).trim() !== "" && !isValidSlug(String(slug).trim())) {
+    res.status(400).json({ error: "유효하지 않은 시나리오 slug입니다." });
+    return;
+  }
+  const normalizedSlug = typeof slug === "string" && slug.trim() ? slug.trim() : undefined;
+  const stopped = renderRunner.stopCurrentTask(normalizedSlug);
   res.json({
     success: stopped,
     task: renderRunner.getCurrentTask(),
@@ -1789,7 +1798,7 @@ app.get("/api/site-brands/:slug", (req: Request, res: Response) => {
 
 app.post("/api/site-brands/:slug", async (req: Request, res: Response) => {
   try {
-    const slug = req.params.slug as string;
+    const slug = String(req.params.slug || "").trim();
     const {
       siteName,
       manualBadge,
@@ -1799,6 +1808,15 @@ app.post("/api/site-brands/:slug", async (req: Request, res: Response) => {
       propagateToBaseDomain,
       bakeSlide,
     } = req.body || {};
+
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ error: "유효하지 않은 시나리오 slug입니다." });
+      return;
+    }
+    if (bakeSlide && isScenarioLocked(slug)) {
+      res.status(423).json({ error: `🔒 '${slug}' 시나리오는 잠금 보호 상태입니다. 오프닝 슬라이드를 다시 합성하려면 먼저 잠금을 해제해주세요.` });
+      return;
+    }
 
     const updatedBrand = updateSiteBrandForScenario(slug, {
       siteName,
@@ -1940,7 +1958,7 @@ async function detectSensitiveBatchWithVisionAi(params: {
       const pr = spawnSync(
         "ffprobe",
         ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", mp4Path],
-        { encoding: "utf-8" }
+        { encoding: "utf-8", windowsHide: true }
       );
       const secVal = parseFloat((pr.stdout || "0").trim());
       if (Number.isFinite(secVal) && secVal > 0) probedDurMs = Math.round(secVal * 1000);
@@ -2046,7 +2064,7 @@ Rules:
           const ff = spawnSync(
             "ffmpeg",
             ["-y", "-v", "error", "-ss", targetSec, "-i", mp4Path, "-vframes", "1", "-q:v", "2", pngPath],
-            { encoding: "utf-8" }
+            { encoding: "utf-8", windowsHide: true }
           );
           if (ff.status !== 0 || !fs.existsSync(pngPath)) return [];
           const base64 = fs.readFileSync(pngPath).toString("base64");

@@ -20,6 +20,9 @@ import {
   uiIcon,
   markLocalScenarioMutation,
   formatTimecode,
+  isPasswordLikeAction,
+  collectKnownPasswords,
+  redactPasswordString,
 } from "./modules/studio-state.js";
 import {
   isMergedScenarioDetails,
@@ -965,31 +968,37 @@ function updateJsonViewer(type) {
   else if (type === "moments") data = details.moments;
   else if (type === "narration") data = details.narration || details.editPlan?.narration || null;
 
-  jsonViewerContent.textContent = formatSafeJsonForViewer(data);
+  jsonViewerContent.textContent = formatSafeJsonForViewer(data, details);
 }
 
-function formatSafeJsonForViewer(data) {
+function formatSafeJsonForViewer(data, details = null) {
   if (!data) return "데이터가 없습니다.";
-  return JSON.stringify(
-    data,
-    (key, value) => {
-      if (key === "_lastHumanTarget") return undefined;
-      if (
-        value &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        value.type === "type" &&
-        typeof value.text === "string" &&
-        value.text.length > 0 &&
-        (value.isPassword ||
-          /type\s*=\s*['"]?password['"]?/i.test(`${value.selector || ""} ${value.targetHtml || ""}`))
-      ) {
-        return { ...value, text: "••••••••" };
+  const knownPwds = collectKnownPasswords(details || (data?.actions ? { browsePlan: data } : data?.moments ? { moments: data } : null));
+  const redactNode = (val) => {
+    if (typeof val === "string") {
+      return redactPasswordString(val, knownPwds, false);
+    }
+    if (Array.isArray(val)) {
+      return val.map(redactNode);
+    }
+    if (val && typeof val === "object") {
+      const isPwdObj = isPasswordLikeAction(val);
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === "_lastHumanTarget") continue;
+        if (isPwdObj && (k === "text" || k === "keys") && typeof v === "string" && v.length > 0) {
+          out[k] = "••••••••";
+        } else if (isPwdObj && k === "description" && typeof v === "string") {
+          out[k] = redactPasswordString(v, knownPwds, true);
+        } else {
+          out[k] = redactNode(v);
+        }
       }
-      return value;
-    },
-    2
-  );
+      return out;
+    }
+    return val;
+  };
+  return JSON.stringify(redactNode(data), null, 2);
 }
 
 // 8.5 AI Narration Script & Edge Neural TTS Studio
