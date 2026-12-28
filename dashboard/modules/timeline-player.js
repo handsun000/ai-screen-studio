@@ -25,6 +25,50 @@ export function createTimelinePlayerController(deps) {
   let lastActiveCueRowEl = null;
   let lastActiveChapterTabEl = null;
 
+  function buildMomentPlanStepIndexMap(momentsList, browsePlan) {
+    const map = new Map();
+    const actions = Array.isArray(browsePlan?.actions) ? browsePlan.actions : [];
+    const list = Array.isArray(momentsList) ? momentsList : [];
+    let planCursor = 0;
+
+    for (const m of list) {
+      if (!m || typeof m !== "object") continue;
+      if (Number.isInteger(m.planStepIndex) && m.planStepIndex > 0) {
+        map.set(m, m.planStepIndex);
+        if (m.planStepIndex - 1 >= planCursor) planCursor = m.planStepIndex;
+        continue;
+      }
+      if (actions.length === 0) continue;
+      const cleanDesc = String(m.description || "")
+        .replace(/^\[삽입:[^\]]*\]\s*/, "")
+        .trim();
+      let matchedIdx = -1;
+      for (let j = planCursor; j < actions.length; j++) {
+        const a = actions[j];
+        if (!a) continue;
+        if (a.type === m.type && String(a.description || "").trim() === cleanDesc) {
+          matchedIdx = j;
+          planCursor = j + 1;
+          break;
+        }
+      }
+      if (matchedIdx === -1 && cleanDesc) {
+        for (let j = 0; j < actions.length; j++) {
+          const a = actions[j];
+          if (!a) continue;
+          if (a.type === m.type && String(a.description || "").trim() === cleanDesc) {
+            matchedIdx = j;
+            break;
+          }
+        }
+      }
+      if (matchedIdx >= 0) {
+        map.set(m, matchedIdx + 1);
+      }
+    }
+    return map;
+  }
+
   async function releaseVideoFileLock() {
     if (!document.getElementById("demo-video-player")) return;
     try {
@@ -907,6 +951,8 @@ export function createTimelinePlayerController(deps) {
 
     // Lane 3) Draw Interactive Action / Click Moment Markers
     const isMergedScenario = isMergedScenarioDetails(details);
+    const markerPlanStepMap = buildMomentPlanStepIndexMap(allMoments, details?.browsePlan);
+    const markerKnownPwds = collectKnownPasswords(details);
     interactiveMoments.forEach((m, i) => {
       const compMomentMs = videoTimeMsToCompTimeMs(m.timestamp || 0, editPlan);
       const leftPercent = Math.min(99.6, Math.max(0.2, (compMomentMs / totalMs) * 100));
@@ -918,7 +964,9 @@ export function createTimelinePlayerController(deps) {
       }
       marker.dataset.compMs = String(Math.round(compMomentMs));
       marker.style.left = `${leftPercent}%`;
-      marker.title = `[#${i + 1} ${(m.type || "click").toUpperCase()}] ${m.description || ""} (싱크 ${(
+      const displayStepNum = markerPlanStepMap.get(m) ?? (i + 1);
+      const safeMarkerDesc = redactPasswordString(m.description || "", markerKnownPwds, isPasswordLikeAction(m));
+      marker.title = `[#${displayStepNum} ${(m.type || "click").toUpperCase()}] ${safeMarkerDesc} (싱크 ${(
         compMomentMs / 1000
       ).toFixed(1)}s / 원본 ${((m.timestamp || 0) / 1000).toFixed(1)}s) — 클릭 시 해당 동작으로 이동`;
 
@@ -1015,6 +1063,7 @@ export function createTimelinePlayerController(deps) {
 
     const rawMoments = details?.moments?.moments || [];
     const interactiveMoments = rawMoments.filter((m) => m.type !== "wait");
+    const momentPlanStepMap = buildMomentPlanStepIndexMap(rawMoments, details?.browsePlan);
     const knownPwds = collectKnownPasswords(details);
     const editSegments = details?.editPlan?.segments || [];
     const fps = details?.editPlan?.fps || 60;
@@ -1041,6 +1090,7 @@ export function createTimelinePlayerController(deps) {
         const coordsLabel = m.x && m.y ? `(${Math.round(m.x)}, ${Math.round(m.y)})` : "";
         const typeLower = String(m.type || "click").toLowerCase();
         const typeUpper = typeLower.toUpperCase();
+        const displayStepNum = momentPlanStepMap.get(m) ?? (idx + 1);
         const safeDesc = redactPasswordString(m.description || "", knownPwds, isPasswordLikeAction(m));
 
         const card = document.createElement("div");
@@ -1051,12 +1101,12 @@ export function createTimelinePlayerController(deps) {
         card.dataset.timestampMs = m.timestamp || 0;
         card.dataset.compTimestampMs = Math.round(compMs);
         card.dataset.hasZoom = activeZoomSeg ? "true" : "false";
-        card.dataset.searchText = `${idx + 1} ${typeLower} ${safeDesc} ${m.selector || ""}`.toLowerCase();
+        card.dataset.searchText = `${displayStepNum} ${idx + 1} ${typeLower} ${safeDesc} ${m.selector || ""}`.toLowerCase();
         card.innerHTML = `
           <span class="moment-step-time" title="싱크 시점 ${compSec}s (원본 ${rawSec}s)">${timeSecLabel}</span>
           <div class="moment-step-info">
             <div class="moment-step-title" title="${escapeHtmlAttr(safeDesc || typeUpper)}">
-              <span class="moment-step-index">#${idx + 1}</span>
+              <span class="moment-step-index">#${displayStepNum}</span>
               <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>
               <span class="moment-step-desc">${escapeHtmlAttr(safeDesc || "동작 수행")}</span>
             </div>
@@ -1102,7 +1152,9 @@ export function createTimelinePlayerController(deps) {
     lastActiveMomentCard = null;
 
     // Fallback: if not recorded yet, show planned steps from browsePlan
-    const plannedActions = (details?.browsePlan?.actions || []).filter((a) => a.type !== "wait");
+    const plannedActions = (details?.browsePlan?.actions || [])
+      .map((act, origIdx) => ({ act, planIdx: origIdx + 1 }))
+      .filter(({ act }) => act.type !== "wait");
     const momentsCountEl = document.getElementById("subtab-moments-count");
     if (momentsCountEl) {
       momentsCountEl.textContent = `${plannedActions.length}`;
@@ -1114,16 +1166,16 @@ export function createTimelinePlayerController(deps) {
     }
 
     document.getElementById("moments-step-list").innerHTML = "";
-    plannedActions.forEach((act, idx) => {
+    plannedActions.forEach(({ act, planIdx }) => {
       const typeLower = String(act.type || "click").toLowerCase();
       const typeUpper = typeLower.toUpperCase();
       const safeDesc = redactPasswordString(act.description || "", knownPwds, isPasswordLikeAction(act));
       const card = document.createElement("div");
       card.className = "moment-step-card";
       card.dataset.hasZoom = "false";
-      card.dataset.searchText = `${idx + 1} ${typeLower} ${safeDesc} ${act.selector || act.sourceSelector || ""}`.toLowerCase();
+      card.dataset.searchText = `${planIdx} ${typeLower} ${safeDesc} ${act.selector || act.sourceSelector || ""}`.toLowerCase();
       card.innerHTML = `
-        <span class="moment-step-time">#${idx + 1}</span>
+        <span class="moment-step-time">#${planIdx}</span>
         <div class="moment-step-info">
           <div class="moment-step-title" title="${escapeHtmlAttr(safeDesc || typeUpper)}">
             <span class="moment-type-badge type-${escapeHtmlAttr(typeLower)}">${escapeHtmlAttr(typeUpper)}</span>

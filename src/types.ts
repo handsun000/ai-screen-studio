@@ -102,6 +102,7 @@ export interface BoundingBox {
 
 export interface Moment {
   id: number;
+  planStepIndex?: number;
   type: "navigate" | "click" | "rightclick" | "dblclick" | "hover" | "scroll" | "wait" | "script" | "drag" | "type" | "key" | "press" | "upload" | "scrape" | "dragAndDrop" | "closePopup";
   timestamp: number;
   url?: string;

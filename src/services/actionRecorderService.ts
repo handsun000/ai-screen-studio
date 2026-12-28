@@ -1668,7 +1668,7 @@ export function getInjectedEyedropperScript(): string {
       ) {
         const parent = anc.parentElement;
         const ancRect = anc.getBoundingClientRect ? anc.getBoundingClientRect() : { height: 0 };
-        if (parent && ancRect.height > 0 && ancRect.height < (window.innerHeight || 900) * 0.75) {
+        if (parent && ancRect.height > 0 && ancRect.height < Math.max((window.innerHeight || 900) * 3, 3000)) {
           const ancCls = getMeaningfulClasses(anc, 2);
           const sameTagSibs = Array.from(parent.children).filter(function(ch) {
             return ch.tagName === anc.tagName && isNodeVis(ch);
@@ -1687,7 +1687,7 @@ export function getInjectedEyedropperScript(): string {
             const labelScores = [];
             const seenLabels = {};
             const descNodes = anc.querySelectorAll("button, a, th, td, h1, h2, h3, h4, h5, strong, label, span, p, div");
-            for (let di = 0; di < Math.min(descNodes.length, 60); di++) {
+            for (let di = 0; di < Math.min(descNodes.length, 90); di++) {
               const dn = descNodes[di];
               if (dn === el || el.contains(dn) || dn.contains(el)) continue;
               if (dn.closest && dn.closest(".drop_menu, .dropdown-menu, [role='menu'], [role='listbox']")) continue;
@@ -1695,7 +1695,7 @@ export function getInjectedEyedropperScript(): string {
               if (dn.children && dn.children.length > 2) continue;
 
               const txt = getVisibleDomText(dn).replace(/['"\\\\]/g, "").trim();
-              if (!txt || txt.length < 2 || txt.length > 26) continue;
+              if (!txt || txt.length < 2 || txt.length > 32) continue;
               if (leafText && txt === leafText) continue;
               if (seenLabels[txt]) continue;
               if (/^(?:없음|선택|닫기|확인|취소|추가|삭제|수정|보기|설정|더보기)$/.test(txt)) continue;
@@ -1713,9 +1713,10 @@ export function getInjectedEyedropperScript(): string {
 
             labelScores.sort(function(a, b) { return b.score - a.score; });
 
+            const ancToken = ancTag + (ancCls.length > 0 ? "." + ancCls.join(".") : "");
+            const relPath = buildRelativePathFromAncestor(anc, el);
+
             if (labelScores.length > 0) {
-              const ancToken = ancTag + (ancCls.length > 0 ? "." + ancCls.join(".") : "");
-              const relPath = buildRelativePathFromAncestor(anc, el);
               const maxTry = Math.min(3, labelScores.length);
               for (let li = 0; li < maxTry; li++) {
                 const lbl = labelScores[li].txt;
@@ -1737,6 +1738,28 @@ export function getInjectedEyedropperScript(): string {
                 }
               }
               if (verified.length > 0) {
+                return verified;
+              }
+            }
+
+            // Positional sibling fallback when repeating cards/rows share no unique label text
+            const allSameTagSibs = Array.from(parent.children).filter(function(ch) {
+              return ch.tagName === anc.tagName;
+            });
+            const ancNth = allSameTagSibs.indexOf(anc) + 1;
+            if (ancNth > 0) {
+              const parentId = parent.id && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(parent.id) ? parent.id : "";
+              const parentCls = !parentId ? getMeaningfulClasses(parent, 1) : [];
+              const parentPrefix = parentId
+                ? parent.tagName.toLowerCase() + "#" + parentId + " > "
+                : parentCls.length > 0
+                  ? parent.tagName.toLowerCase() + "." + parentCls[0] + " > "
+                  : "";
+              const targetTail = (relPath || leafTagCls) + leafTextPseudo + ":visible";
+              const posCand = scopePrefix + parentPrefix + ancToken + ":nth-of-type(" + ancNth + ") " + targetTail;
+              const posRes = evaluateCandidateInLiveDom(posCand, el, modalEl);
+              if (posRes.status === "unique" && verified.indexOf(posCand) === -1) {
+                verified.push(posCand);
                 return verified;
               }
             }

@@ -166,9 +166,113 @@ export function parseTargetHtmlFingerprint(
   return { tag, id, attrs, classes, childHooks, childDataAttrs, text, compactText };
 }
 
+export function hasStandaloneJQueryLastPseudo(sel: string): boolean {
+  return /:last(?![\w-])/.test(sel || "");
+}
+
+export function stripStandaloneJQueryFirstLastPseudo(sel: string): string {
+  return (sel || "").replace(/:(first|last)(?![\w-])/g, "").trim();
+}
+
 export interface ClickCoordsHint {
   clickCoords?: { x: number; y: number };
   recordedViewport?: { width: number; height: number };
+}
+
+export async function pickBestVisibleCandidateByViewportAndCoords(
+  loc: Locator,
+  visibleIndices: number[],
+  coordsHint?: ClickCoordsHint
+): Promise<{ locator: Locator; inViewportCount: number }> {
+  if (visibleIndices.length <= 1) {
+    return { locator: loc.nth(visibleIndices[0] ?? 0), inViewportCount: visibleIndices.length };
+  }
+  try {
+    const evalRes = await loc.evaluateAll(
+      (els, { indices, coordsHint }) => {
+        const inVp: number[] = [];
+        const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        for (const idx of indices) {
+          const el = els[idx] as HTMLElement | undefined;
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          if (vw > 0 && (r.right < 2 || r.left > vw - 2)) continue;
+          if (vh > 0 && (r.bottom < 2 || r.top > vh - 2)) continue;
+          let visibleInScroll = true;
+          let cur = el.parentElement;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            const cs = window.getComputedStyle(cur);
+            const oy = (cs.overflowY || "").toLowerCase();
+            const ox = (cs.overflowX || "").toLowerCase();
+            const checkY = oy === "auto" || oy === "scroll" || oy === "hidden" || oy === "clip";
+            const checkX = ox === "auto" || ox === "scroll" || ox === "hidden" || ox === "clip";
+            if (checkY || checkX) {
+              const pr = cur.getBoundingClientRect();
+              if (checkY && (r.bottom < pr.top + 2 || r.top > pr.bottom - 2)) {
+                visibleInScroll = false;
+                break;
+              }
+              if (checkX && (r.right < pr.left + 2 || r.left > pr.right - 2)) {
+                visibleInScroll = false;
+                break;
+              }
+            }
+            cur = cur.parentElement;
+          }
+          if (visibleInScroll) {
+            inVp.push(idx);
+          }
+        }
+        const pool = inVp.length > 0 ? inVp : indices;
+        let bestIdx = pool[0];
+
+        if (
+          pool.length > 1 &&
+          coordsHint?.clickCoords &&
+          (coordsHint.clickCoords.x > 0 || coordsHint.clickCoords.y > 0)
+        ) {
+          const isTopFrame = window === window.top;
+          const recW = isTopFrame ? (coordsHint.recordedViewport?.width || 0) : 0;
+          const recH = isTopFrame ? (coordsHint.recordedViewport?.height || 0) : 0;
+          const scaleX = recW > 0 && window.innerWidth > 0 ? window.innerWidth / recW : 1;
+          const scaleY = recH > 0 && window.innerHeight > 0 ? window.innerHeight / recH : 1;
+          const tx = coordsHint.clickCoords.x * scaleX;
+          const ty = coordsHint.clickCoords.y * scaleY;
+
+          let minEdgeDist = Infinity;
+          let minCenterDist = Infinity;
+          for (const idx of pool) {
+            const el = els[idx] as HTMLElement | undefined;
+            if (!el || !el.getBoundingClientRect) continue;
+            const r = el.getBoundingClientRect();
+            const dxEdge = Math.max(r.left - tx, 0, tx - r.right);
+            const dyEdge = Math.max(r.top - ty, 0, ty - r.bottom);
+            const edgeDist = Math.hypot(dxEdge, dyEdge);
+            const centerDist = Math.hypot((r.left + r.right) / 2 - tx, (r.top + r.bottom) / 2 - ty);
+            if (
+              edgeDist < minEdgeDist - 0.5 ||
+              (Math.abs(edgeDist - minEdgeDist) <= 0.5 && centerDist < minCenterDist)
+            ) {
+              minEdgeDist = edgeDist;
+              minCenterDist = centerDist;
+              bestIdx = idx;
+            }
+          }
+        }
+
+        return { bestIdx, inViewportCount: inVp.length };
+      },
+      { indices: visibleIndices, coordsHint }
+    );
+    return {
+      locator: loc.nth(typeof evalRes?.bestIdx === "number" ? evalRes.bestIdx : visibleIndices[0]),
+      inViewportCount: Number(evalRes?.inViewportCount || 0),
+    };
+  } catch {
+    return { locator: loc.nth(visibleIndices[0]), inViewportCount: 0 };
+  }
 }
 
 export async function evaluateVisibleCandidatesByTargetHtml(
@@ -267,40 +371,80 @@ export async function evaluateVisibleCandidatesByTargetHtml(
           }
         }
 
-        // Coordinate tie-breaker: when multiple visible elements have identical semantic scores
-        // (e.g. repeating "없음" dropdown buttons across workflow rows), pick the one closest to recorded clickCoords.
+        // Viewport-first + coordinate tie-breaker: when multiple visible elements have identical semantic scores,
+        // prefer those actually visible inside all ancestor scroll containers & viewport, then closest to recorded clickCoords.
         // Keep isUniqueWinner=false so caller can still prefer a later explicit 1-of-1 selector.
-        if (
-          bestScoreCount > 1 &&
-          coordsHint?.clickCoords &&
-          (coordsHint.clickCoords.x > 0 || coordsHint.clickCoords.y > 0)
-        ) {
-          const isTopFrame = window === window.top;
-          const recW = isTopFrame ? (coordsHint.recordedViewport?.width || 0) : 0;
-          const recH = isTopFrame ? (coordsHint.recordedViewport?.height || 0) : 0;
-          const scaleX = recW > 0 && window.innerWidth > 0 ? window.innerWidth / recW : 1;
-          const scaleY = recH > 0 && window.innerHeight > 0 ? window.innerHeight / recH : 1;
-          const tx = coordsHint.clickCoords.x * scaleX;
-          const ty = coordsHint.clickCoords.y * scaleY;
-
-          let minEdgeDist = Infinity;
-          let minCenterDist = Infinity;
-          for (const item of scored) {
-            if (item.score !== bestScore) continue;
+        if (bestScoreCount > 1) {
+          const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+          const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+          const tied = scored.filter((item) => item.score === bestScore);
+          const tiedInVp: Array<{ idx: number; score: number }> = [];
+          for (const item of tied) {
             const el = els[item.idx] as HTMLElement | undefined;
-            if (!el || !el.getBoundingClientRect) continue;
+            if (!el) continue;
             const r = el.getBoundingClientRect();
-            const dxEdge = Math.max(r.left - tx, 0, tx - r.right);
-            const dyEdge = Math.max(r.top - ty, 0, ty - r.bottom);
-            const edgeDist = Math.hypot(dxEdge, dyEdge);
-            const centerDist = Math.hypot((r.left + r.right) / 2 - tx, (r.top + r.bottom) / 2 - ty);
-            if (
-              edgeDist < minEdgeDist - 0.5 ||
-              (Math.abs(edgeDist - minEdgeDist) <= 0.5 && centerDist < minCenterDist)
-            ) {
-              minEdgeDist = edgeDist;
-              minCenterDist = centerDist;
-              bestIdx = item.idx;
+            if (r.width <= 0 || r.height <= 0) continue;
+            if (vw > 0 && (r.right < 2 || r.left > vw - 2)) continue;
+            if (vh > 0 && (r.bottom < 2 || r.top > vh - 2)) continue;
+            let visibleInScroll = true;
+            let cur = el.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              const cs = window.getComputedStyle(cur);
+              const oy = (cs.overflowY || "").toLowerCase();
+              const ox = (cs.overflowX || "").toLowerCase();
+              const checkY = oy === "auto" || oy === "scroll" || oy === "hidden" || oy === "clip";
+              const checkX = ox === "auto" || ox === "scroll" || ox === "hidden" || ox === "clip";
+              if (checkY || checkX) {
+                const pr = cur.getBoundingClientRect();
+                if (checkY && (r.bottom < pr.top + 2 || r.top > pr.bottom - 2)) {
+                  visibleInScroll = false;
+                  break;
+                }
+                if (checkX && (r.right < pr.left + 2 || r.left > pr.right - 2)) {
+                  visibleInScroll = false;
+                  break;
+                }
+              }
+              cur = cur.parentElement;
+            }
+            if (visibleInScroll) {
+              tiedInVp.push(item);
+            }
+          }
+          const narrowed = tiedInVp.length > 0 ? tiedInVp : tied;
+          bestIdx = narrowed[0].idx;
+
+          if (
+            narrowed.length > 1 &&
+            coordsHint?.clickCoords &&
+            (coordsHint.clickCoords.x > 0 || coordsHint.clickCoords.y > 0)
+          ) {
+            const isTopFrame = window === window.top;
+            const recW = isTopFrame ? (coordsHint.recordedViewport?.width || 0) : 0;
+            const recH = isTopFrame ? (coordsHint.recordedViewport?.height || 0) : 0;
+            const scaleX = recW > 0 && window.innerWidth > 0 ? window.innerWidth / recW : 1;
+            const scaleY = recH > 0 && window.innerHeight > 0 ? window.innerHeight / recH : 1;
+            const tx = coordsHint.clickCoords.x * scaleX;
+            const ty = coordsHint.clickCoords.y * scaleY;
+
+            let minEdgeDist = Infinity;
+            let minCenterDist = Infinity;
+            for (const item of narrowed) {
+              const el = els[item.idx] as HTMLElement | undefined;
+              if (!el || !el.getBoundingClientRect) continue;
+              const r = el.getBoundingClientRect();
+              const dxEdge = Math.max(r.left - tx, 0, tx - r.right);
+              const dyEdge = Math.max(r.top - ty, 0, ty - r.bottom);
+              const edgeDist = Math.hypot(dxEdge, dyEdge);
+              const centerDist = Math.hypot((r.left + r.right) / 2 - tx, (r.top + r.bottom) / 2 - ty);
+              if (
+                edgeDist < minEdgeDist - 0.5 ||
+                (Math.abs(edgeDist - minEdgeDist) <= 0.5 && centerDist < minCenterDist)
+              ) {
+                minEdgeDist = edgeDist;
+                minCenterDist = centerDist;
+                bestIdx = item.idx;
+              }
             }
           }
         }

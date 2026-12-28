@@ -26,6 +26,9 @@ import {
   parseTargetHtmlFingerprint,
   evaluateVisibleCandidatesByTargetHtml,
   pickBestVisibleCandidateByTargetHtml,
+  pickBestVisibleCandidateByViewportAndCoords,
+  hasStandaloneJQueryLastPseudo,
+  stripStandaloneJQueryFirstLastPseudo,
   clampToViewport,
   findVisibleInPageOrFrames,
 } from "../src/services/recorder/selectorUtils";
@@ -288,11 +291,9 @@ async function getLocator(
   }
   selector = selector.replace(/,\s*ui-dialog/g, ", .ui-dialog");
 
-  // Fix invalid jQuery pseudo-classes like :first and :last (convert to Playwright standard)
-  selector = selector
-    .replace(/:first(?!\-child|\-of\-type)\b/g, ":first-child")
-    .replace(/:last(?!\-child|\-of\-type)\b/g, ":last-child")
-    .replace(/\.select2-(?:focused|active|dropdown-open|container-active|drop-above)\b/g, "");
+  // Strip transient Select2 runtime classes (preserve standard CSS :first-child/:last-child/:first-of-type/:last-of-type
+  // and leave standalone jQuery :first/:last intact for Playwright .first()/.last() handling below)
+  selector = selector.replace(/\.select2-(?:focused|active|dropdown-open|container-active|drop-above)\b/g, "");
 
   // Filter out dummy onclick='return false;' candidates, generic :has(.ico_*), expand ephemeral entity IDs, and prioritize structural :nth-of-type / :has-text ahead of generic [title]
   const rawSplitCandidates = splitSelectorCandidates(selector).filter(
@@ -485,14 +486,14 @@ async function getLocator(
       const hasDialogIframe = (await topDialog.locator("iframe:visible").count().catch(() => 0)) > 0;
       let multiMatchModalFallback: { locator: Locator; cleanSel: string } | null = null;
       for (const s of dialogSelectors) {
-        const isLast = s.endsWith(":last") || s.includes(":last");
+        const isLast = hasStandaloneJQueryLastPseudo(s);
         let cleanSel = s
           .replace(/^\.ui-dialog:visible\s*/, "")
           .replace(/^\.modal:visible\s*/, "")
           .replace(/^\.layer_pop:visible\s*/, "")
           .replace(/^\[role='dialog'\]:visible\s*/, "")
           .trim();
-        cleanSel = cleanSel.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
+        cleanSel = stripStandaloneJQueryFirstLastPseudo(cleanSel);
         if (!cleanSel) continue;
 
         try {
@@ -537,7 +538,8 @@ async function getLocator(
                   multiMatchModalFallback = { locator: evalRes.locator, cleanSel };
                 }
               } else if (!multiMatchModalFallback) {
-                multiMatchModalFallback = { locator: candLoc.nth(visIndices[0]), cleanSel };
+                const picked = await pickBestVisibleCandidateByViewportAndCoords(candLoc, visIndices, coordsHint);
+                multiMatchModalFallback = { locator: picked.locator, cleanSel };
               }
             }
           }
@@ -554,14 +556,13 @@ async function getLocator(
     // 2-B. Check floating body-level popovers (date/time pickers, autocomplete/select dropdowns, context menus)
     // that render on <body> outside the .ui-dialog DOM subtree
     for (const s of dialogSelectors) {
-      const cleanS = s
-        .replace(/^\.ui-dialog:visible\s*/, "")
-        .replace(/^\.modal:visible\s*/, "")
-        .replace(/^\.layer_pop:visible\s*/, "")
-        .replace(/^\[role='dialog'\]:visible\s*/, "")
-        .replace(/:first\b/g, "")
-        .replace(/:last\b/g, "")
-        .trim();
+      const cleanS = stripStandaloneJQueryFirstLastPseudo(
+        s
+          .replace(/^\.ui-dialog:visible\s*/, "")
+          .replace(/^\.modal:visible\s*/, "")
+          .replace(/^\.layer_pop:visible\s*/, "")
+          .replace(/^\[role='dialog'\]:visible\s*/, "")
+      );
       if (!cleanS) continue;
       // Only allow root fallback when selector has a specific #id, class, attribute, or structural path (never bare 'button:visible' or 'a:visible')
       if (/^[a-z]+(?::visible)?$/i.test(cleanS)) continue;
@@ -580,8 +581,8 @@ async function getLocator(
       for (const baseObj of candidateBases) {
         for (const s of dialogSelectors) {
           if (s.includes(".ui-dialog") || s.includes(".modal") || s.includes("layer") || s.includes("[role='dialog']")) {
-            const isLast = s.endsWith(":last") || s.includes(":last");
-            let cleanS = s.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
+            const isLast = hasStandaloneJQueryLastPseudo(s);
+            let cleanS = stripStandaloneJQueryFirstLastPseudo(s);
             if (!cleanS) continue;
             try {
               const directLoc = baseObj.locator(cleanS);
@@ -616,7 +617,8 @@ async function getLocator(
                       multiMatchDirectModalFallback = evalRes.locator;
                     }
                   } else if (!multiMatchDirectModalFallback) {
-                    multiMatchDirectModalFallback = directLoc.nth(visIndices[0]);
+                    const picked = await pickBestVisibleCandidateByViewportAndCoords(directLoc, visIndices, coordsHint);
+                    multiMatchDirectModalFallback = picked.locator;
                   }
                 }
               }
@@ -652,8 +654,8 @@ async function getLocator(
     // 3-B. Prioritize elements that are currently visible on screen across bases (preferring 1-of-1 unique matches over 1-of-N multi-matches)
     let multiMatchStep3Fallback: Locator | null = null;
     for (const rawPart of orderedParts) {
-      const isLast = rawPart.endsWith(":last") || rawPart.includes(":last");
-      const cleanPart = rawPart.replace(/:first\b/g, "").replace(/:last\b/g, "").trim();
+      const isLast = hasStandaloneJQueryLastPseudo(rawPart);
+      const cleanPart = stripStandaloneJQueryFirstLastPseudo(rawPart);
       if (!cleanPart) continue;
       const isUnscopedGenericBtn = isUnscopedGenericActionButtonPart(cleanPart);
 
@@ -702,7 +704,8 @@ async function getLocator(
                   multiMatchStep3Fallback = evalRes.locator;
                 }
               } else if (!multiMatchStep3Fallback) {
-                multiMatchStep3Fallback = loc.nth(visIndices[0]);
+                const picked = await pickBestVisibleCandidateByViewportAndCoords(loc, visIndices, coordsHint);
+                multiMatchStep3Fallback = picked.locator;
               }
             }
           }
@@ -718,9 +721,7 @@ async function getLocator(
     if (action.type === "click" || action.type === "dblclick") {
       const testedHoverKeys = new Set<string>();
       for (const rawPart of orderedParts) {
-        const cleanPart = rawPart
-          .replace(/:first\b/g, "")
-          .replace(/:last\b/g, "")
+        const cleanPart = stripStandaloneJQueryFirstLastPseudo(rawPart)
           .replace(/:visible\s*$/i, "")
           .trim();
         if (!cleanPart) continue;
@@ -2814,6 +2815,7 @@ async function main() {
 
       const moment: Moment = {
         id: momentId,
+        planStepIndex: actionIdx + 1,
         type: action.type,
         timestamp: 0,
         description: action.description,

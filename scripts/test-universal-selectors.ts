@@ -17,7 +17,13 @@
 
 import { chromium } from "playwright";
 import { getInjectedEyedropperScript } from "../src/services/actionRecorderService";
-import { evaluateVisibleCandidatesByTargetHtml, parseTargetHtmlFingerprint } from "../src/services/recorder/selectorUtils";
+import {
+  evaluateVisibleCandidatesByTargetHtml,
+  pickBestVisibleCandidateByViewportAndCoords,
+  hasStandaloneJQueryLastPseudo,
+  stripStandaloneJQueryFirstLastPseudo,
+  parseTargetHtmlFingerprint,
+} from "../src/services/recorder/selectorUtils";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
 import { extractLiveCandidates } from "../src/services/elementSelfHealer";
 import type { BrowsePlan, BrowsePlanAction } from "../src/types";
@@ -342,7 +348,7 @@ async function run() {
     // ------------------------------------------------------------------
     // Test 6: Audit regressions (aria-label fingerprint, sanitizer modalPrefix, iframe local clickCoords)
     // ------------------------------------------------------------------
-    console.log("\n[6/6] Testing audit edge cases (aria-label fingerprint, modalPrefix, iframe coords)...");
+    console.log("\n[6/7] Testing audit edge cases (aria-label fingerprint, modalPrefix, iframe coords)...");
     const ariaFp = parseTargetHtmlFingerprint(`<button type="button" aria-label="Close panel">X</button>`);
     assert(
       Boolean(ariaFp && ariaFp.attrs["aria-label"] === "Close panel"),
@@ -422,8 +428,146 @@ async function run() {
       `iframe coordinate tie-breaker picks row '3' without viewport distortion (got ${iframeWinner}, unique=${iframeRes.isUniqueWinner})`
     );
 
+    // ------------------------------------------------------------------
+    // Test 7: Pseudo-class preservation, in-scroll-viewport multi-match & tall card scoping
+    // ------------------------------------------------------------------
+    console.log("\n[7/7] Testing :last-of-type preservation, in-viewport multi-match & tall card scoping...");
+
+    // 7a. Pure pseudo-class helper assertions
+    assert(hasStandaloneJQueryLastPseudo("div.msg_answer:last-of-type button._source") === false, "hasStandaloneJQueryLastPseudo ignores :last-of-type");
+    assert(hasStandaloneJQueryLastPseudo("div.msg_answer:last-child button._source") === false, "hasStandaloneJQueryLastPseudo ignores :last-child");
+    assert(hasStandaloneJQueryLastPseudo("button._source:last") === true, "hasStandaloneJQueryLastPseudo detects standalone :last");
+    assert(hasStandaloneJQueryLastPseudo("button._source:last:visible") === true, "hasStandaloneJQueryLastPseudo detects standalone :last:visible");
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("div#chat .msg_answer:last-of-type button._source:visible") ===
+        "div#chat .msg_answer:last-of-type button._source:visible",
+      "stripStandaloneJQueryFirstLastPseudo preserves :last-of-type verbatim"
+    );
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("div#chat .msg_answer:first-of-type button._source:visible") ===
+        "div#chat .msg_answer:first-of-type button._source:visible",
+      "stripStandaloneJQueryFirstLastPseudo preserves :first-of-type verbatim"
+    );
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("div#chat .msg_answer:last-child button._source:visible") ===
+        "div#chat .msg_answer:last-child button._source:visible",
+      "stripStandaloneJQueryFirstLastPseudo preserves :last-child verbatim"
+    );
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("div#chat .msg_answer:first-child button._source:visible") ===
+        "div#chat .msg_answer:first-child button._source:visible",
+      "stripStandaloneJQueryFirstLastPseudo preserves :first-child verbatim"
+    );
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("button._source:last") === "button._source",
+      "stripStandaloneJQueryFirstLastPseudo strips standalone :last"
+    );
+    assert(
+      stripStandaloneJQueryFirstLastPseudo("button._source:first:visible") === "button._source:visible",
+      "stripStandaloneJQueryFirstLastPseudo strips standalone :first before :visible"
+    );
+
+    // 7b. Tall scrollable chat container with 3 repeating answers (each 650px > 75% of 800px viewport)
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const tallChatHtml = `
+      <!DOCTYPE html><html><body style="margin:0;padding:20px;">
+        <div id="chat" style="width:420px;height:420px;overflow-y:auto;border:1px solid #ccc;position:relative;">
+          <div class="msg_answer" style="height:650px;display:flex;flex-direction:column;justify-content:space-between;border-bottom:1px solid #eee;padding:16px;box-sizing:border-box;">
+            <div><h3>교직원 교육 안내</h3><p>첫 번째 답변 본문입니다.</p></div>
+            <div><button type="button" class="_source">검토한 정보</button></div>
+          </div>
+          <div class="msg_answer" style="height:650px;display:flex;flex-direction:column;justify-content:space-between;border-bottom:1px solid #eee;padding:16px;box-sizing:border-box;">
+            <div><h3>교원 기술연수 신청</h3><p>두 번째 답변 본문입니다.</p></div>
+            <div><button type="button" class="_source">검토한 정보</button></div>
+          </div>
+          <div class="msg_answer" style="height:650px;display:flex;flex-direction:column;justify-content:space-between;padding:16px;box-sizing:border-box;">
+            <div><h3>학칙 개정 요약</h3><p>세 번째 답변 본문입니다.</p></div>
+            <div><button type="button" class="_source">검토한 정보</button></div>
+          </div>
+        </div>
+      </body></html>
+    `;
+    await installAndReset(tallChatHtml);
+
+    // Scroll so ONLY answer #2's button is visible inside #chat scroll viewport (answer #1 above, #3 below)
+    await page.evaluate(() => {
+      const chat = document.getElementById("chat")!;
+      chat.scrollTop = 920; // answer #2 bottom button at y=1300-padding inside #chat (visible around 920..1340)
+    });
+    await page.waitForTimeout(100);
+
+    const srcLoc = page.locator("div#chat button._source:visible");
+    const pickedMiddle = await pickBestVisibleCandidateByViewportAndCoords(srcLoc, [0, 1, 2]);
+    const middleIdx = await pickedMiddle.locator.evaluate((el) => {
+      return Array.from(document.querySelectorAll("div#chat button._source")).indexOf(el);
+    });
+    assert(
+      middleIdx === 1 && pickedMiddle.inViewportCount === 1,
+      `pickBestVisibleCandidateByViewportAndCoords picks middle #2 button in scroll viewport (got idx=${middleIdx}, inVp=${pickedMiddle.inViewportCount})`
+    );
+
+    const evalMiddle = await evaluateVisibleCandidatesByTargetHtml(
+      srcLoc,
+      [0, 1, 2],
+      parseTargetHtmlFingerprint(`<button type="button" class="_source">검토한 정보</button>`)!,
+      false
+    );
+    const evalMiddleIdx = await evalMiddle.locator.evaluate((el) => {
+      return Array.from(document.querySelectorAll("div#chat button._source")).indexOf(el);
+    });
+    assert(
+      evalMiddleIdx === 1,
+      `evaluateVisibleCandidatesByTargetHtml (tied score, no coords) picks middle #2 button in scroll viewport (got idx=${evalMiddleIdx})`
+    );
+
+    // Eyedropper click on tall middle #2 answer button must capture a 1-of-1 unique selector resolving strictly to #2
+    await page.locator("div#chat .msg_answer").nth(1).locator("button._source").click();
+    await page.waitForTimeout(100);
+    const evTall2 = capturedEvents.filter((e) => e.kind === "click").pop();
+    const firstTallSel = splitSelectorCandidates(evTall2.selector)[0];
+    const tallMatches = await page.locator(firstTallSel).count();
+    const tallMatchedIdx =
+      tallMatches === 1
+        ? await page.locator(firstTallSel).first().evaluate((el) => {
+            return Array.from(document.querySelectorAll("div#chat button._source")).indexOf(el);
+          })
+        : -1;
+    assert(
+      tallMatches === 1 && tallMatchedIdx === 1,
+      `Eyedropper scopes tall (>75% vh) answer #2 uniquely (matches=${tallMatches}, idx=${tallMatchedIdx}, sel=${firstTallSel})`
+    );
+
+    // Scroll to bottom answer #3 and verify preserved :last-of-type & in-viewport selection both pick #3
+    await page.evaluate(() => {
+      const chat = document.getElementById("chat")!;
+      chat.scrollTop = chat.scrollHeight;
+    });
+    await page.waitForTimeout(100);
+
+    const lastOfTypeSel = stripStandaloneJQueryFirstLastPseudo("div#chat .msg_answer:last-of-type button._source:visible");
+    const lastOfTypeCount = await page.locator(lastOfTypeSel).count();
+    const lastOfTypeIdx =
+      lastOfTypeCount === 1
+        ? await page.locator(lastOfTypeSel).first().evaluate((el) => {
+            return Array.from(document.querySelectorAll("div#chat button._source")).indexOf(el);
+          })
+        : -1;
+    assert(
+      lastOfTypeCount === 1 && lastOfTypeIdx === 2,
+      `Preserved :last-of-type matches strictly button #3 (count=${lastOfTypeCount}, idx=${lastOfTypeIdx})`
+    );
+
+    const pickedLast = await pickBestVisibleCandidateByViewportAndCoords(srcLoc, [0, 1, 2]);
+    const lastIdx = await pickedLast.locator.evaluate((el) => {
+      return Array.from(document.querySelectorAll("div#chat button._source")).indexOf(el);
+    });
+    assert(
+      lastIdx === 2,
+      `pickBestVisibleCandidateByViewportAndCoords picks bottom #3 button in scroll viewport (got idx=${lastIdx})`
+    );
+
     console.log("\n=======================================================");
-    console.log("🎉 All 6 Universal Selector & Disambiguation Tests PASSED! (0 errors)");
+    console.log("🎉 All 7 Universal Selector & Disambiguation Tests PASSED! (0 errors)");
     console.log("=======================================================\n");
   } finally {
     await browser.close();
