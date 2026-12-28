@@ -54,6 +54,7 @@ function findExecutable(name: string): string {
     const out = execSync(`where.exe ${name}`, {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
     const firstLine = out.split(/\r?\n/)[0]?.trim();
     if (firstLine && fs.existsSync(firstLine)) return firstLine;
@@ -100,6 +101,7 @@ async function bundlePython() {
     // Check if edge-tts is already installed
     const chk = spawnSync(pythonExe, ["-c", "import edge_tts; print(edge_tts.__version__)"], {
       encoding: "utf-8",
+      windowsHide: true,
     });
     if (chk.status === 0 && chk.stdout.trim()) {
       console.log(`  ✓ Embedded Python 환경 준비 완료 (edge-tts v${chk.stdout.trim()})`);
@@ -114,15 +116,39 @@ async function bundlePython() {
   await downloadFile(embedUrl, zipPath);
 
   console.log(`  - 압축 해제 중 -> ${PYTHON_TARGET_DIR}`);
-  execSync(`powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${PYTHON_TARGET_DIR}' -Force"`);
+  const tarRes = spawnSync("tar", ["-xf", zipPath, "-C", PYTHON_TARGET_DIR], {
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  if (tarRes.status !== 0 || !fs.existsSync(pythonExe)) {
+    console.log("  - tar 압축 해제 미완료, pwsh Expand-Archive 폴백 시도 중...");
+    const escapedZip = zipPath.replace(/'/g, "''");
+    const escapedDest = PYTHON_TARGET_DIR.replace(/'/g, "''");
+    const pwshRes = spawnSync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDest}' -Force`,
+      ],
+      { stdio: "inherit", windowsHide: true }
+    );
+    if (pwshRes.status !== 0 && !fs.existsSync(pythonExe)) {
+      throw new Error(`Embedded Python 압축 해제 실패 (tar=${tarRes.status}, pwsh=${pwshRes.status})`);
+    }
+  }
   try {
     fs.unlinkSync(zipPath);
   } catch {}
 
-  // Enable 'import site' in python311._pth so pip and site-packages can be loaded
+  if (!fs.existsSync(pythonExe)) {
+    throw new Error(`Embedded Python 압축 해제 후 python.exe가 존재하지 않습니다: ${pythonExe}`);
+  }
+
+  // Enable 'import site' in python311._pth so pip and site-packages can be loaded (strip any UTF-8 BOM)
   const pthFile = path.join(PYTHON_TARGET_DIR, "python311._pth");
   if (fs.existsSync(pthFile)) {
-    let pthContent = fs.readFileSync(pthFile, "utf-8");
+    let pthContent = fs.readFileSync(pthFile, "utf-8").replace(/^\uFEFF/, "");
     pthContent = pthContent.replace(/#\s*import\s+site/g, "import site");
     if (!pthContent.includes("import site")) {
       pthContent += "\nimport site\n";
@@ -136,20 +162,28 @@ async function bundlePython() {
   await downloadFile("https://bootstrap.pypa.io/get-pip.py", getPipPath);
 
   console.log("  - pip 설치 실행 중...");
-  execSync(`"${pythonExe}" "${getPipPath}" --no-warn-script-location`, {
+  const pipBootRes = spawnSync(pythonExe, [getPipPath, "--no-warn-script-location"], {
     cwd: PYTHON_TARGET_DIR,
     stdio: "inherit",
+    windowsHide: true,
   });
+  if (pipBootRes.status !== 0) {
+    throw new Error(`get-pip.py 실행 실패 (exit=${pipBootRes.status})`);
+  }
   try {
     fs.unlinkSync(getPipPath);
   } catch {}
 
   // Install edge-tts into embedded python
   console.log("  - edge-tts 라이브러리 설치 중 (음성 합성용)...");
-  execSync(`"${pythonExe}" -m pip install --no-warn-script-location edge-tts`, {
+  const edgeRes = spawnSync(pythonExe, ["-m", "pip", "install", "--no-warn-script-location", "edge-tts"], {
     cwd: PYTHON_TARGET_DIR,
     stdio: "inherit",
+    windowsHide: true,
   });
+  if (edgeRes.status !== 0) {
+    throw new Error(`edge-tts 설치 실패 (exit=${edgeRes.status})`);
+  }
 
   console.log("  ✓ Embedded Python 및 edge-tts 번들링 완료!");
 }
@@ -215,6 +249,7 @@ async function bundleBrowser() {
     try {
       execSync(`robocopy "${srcPath}" "${targetPath}" /E /NFL /NDL /NJH /NJS /nc /ns /np`, {
         stdio: "ignore",
+        windowsHide: true,
       });
     } catch (robocopyErr: any) {
       if (robocopyErr.status && robocopyErr.status > 7) {

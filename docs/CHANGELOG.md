@@ -14,6 +14,9 @@
 4. **GitHub Actions Windows 인스톨러(`.exe`) CI 빌드 수정 (`.github/workflows/release.yml`, `scripts/test-core-safety.ts`, `scripts/bundle-resources.ts`)**:
    * 클린 CI 러너에서 `.gitignore` 대상 `output/` 부재로 `npm run test:core`가 실패하던 `ENOENT` 수정(`mkdirSync(path.dirname(tmpOutPath), { recursive: true })`)
    * `bundle-resources.ts`에서 `PLAYWRIGHT_BROWSERS_PATH` 환경변수 우선 탐색 지원 및 `release.yml` Step 5에 `npm run test:safety` 게이트 추가
+   * `bundle-resources.ts` Windows CI `tar -xf` 압축 해제(`pwsh Expand-Archive` 폴백 + `python.exe` 존재 가드 + `windowsHide: true`) 적용으로 `windows-latest` 러너의 PowerShell 5.1/7 `ExtractToDirectory` 오버로드 충돌 해결
+5. **재생 엔진 가상 클래스 보존 · 다중 매칭 뷰포트 우선 · Tab 1/Tab 2 번호 통일 (`scripts/record.ts`, `src/services/recorder/selectorUtils.ts`, `src/services/actionRecorderService.ts`, `dashboard/modules/timeline-player.js`)**:
+   * 표준 CSS `:last-of-type`/`:first-of-type`/`:last-child`/`:first-child` 보존, 스크롤 컨테이너·뷰포트 교차 + `clickCoords` 우선 다중 매칭 선택, 긴 반복 카드(`>75% vh`) 스포이드 스코핑 지원 및 `Moment.planStepIndex` 기반 Tab 1↔Tab 2 단계 번호 1:1 통일
 
 ## v0.4.0 (2026-12-18)
 
