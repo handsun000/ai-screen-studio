@@ -1829,3 +1829,41 @@ export function ensurePublicNarrationAssets(slug: string): void {
 
   saveNarrationFile(slug, narration);
 }
+
+export function hasCorruptedOrMissingNarrationAudio(
+  slug: string,
+  narration: NarrationFile | null | undefined
+): boolean {
+  if (!narration || narration.enabled === false || !Array.isArray(narration.cues) || narration.cues.length === 0) {
+    return false;
+  }
+  const audioDir = path.join(DATA_DIR, slug, "audio");
+  for (let idx = 0; idx < narration.cues.length; idx++) {
+    const c = narration.cues[idx];
+    const text = String(c?.text || "").trim();
+    if (!text) continue;
+    const baseName = c?.audioFile ? path.basename(String(c.audioFile)) : "";
+    const mp3Path = baseName ? path.join(audioDir, baseName) : "";
+    if (!mp3Path || !fs.existsSync(mp3Path) || fs.statSync(mp3Path).size <= 100) {
+      return true;
+    }
+    const legMatch = baseName.match(/^cue-(\d+)\.mp3$/i);
+    if (legMatch && Number(legMatch[1]) !== idx + 1) {
+      return true;
+    }
+    if (!baseName.startsWith("tts-") && !baseName.startsWith("ins_tts-")) {
+      const probeRes = spawnSync(
+        "ffprobe",
+        ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", mp3Path],
+        { encoding: "utf-8", timeout: 10000, windowsHide: true }
+      );
+      const sec = parseFloat(String(probeRes.stdout || "").trim());
+      const realMs = Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : 0;
+      const jsonMs = Number(c?.audioDurationMs || 0);
+      if (realMs > 0 && jsonMs > 0 && Math.abs(realMs - jsonMs) > 250) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

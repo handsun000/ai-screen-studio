@@ -592,6 +592,7 @@ function buildFfmpegCutOrExtendArgs(
   const srcMeta = probeClipMeta(srcMp4Path);
   const targetFps = parseFrameRateNum(srcMeta.rFrameRate) >= 50 ? 60 : 30;
   const targetPixFmt = srcMeta.pixFmt === "yuvj420p" ? "yuvj420p" : "yuv420p";
+  const sampleRate = srcMeta.sampleRate || 48000;
 
   const cutRanges = getCutRangesFromOp(editOp);
   if (cutRanges.length > 0) {
@@ -614,12 +615,14 @@ function buildFfmpegCutOrExtendArgs(
           "-y",
           "-v",
           "error",
+          "-fflags",
+          "+genpts",
           "-ss",
           seg.startSec.toFixed(3),
           "-i",
           srcMp4Path,
           "-vf",
-          `fps=${targetFps}`,
+          `fps=${targetFps},setpts=PTS-STARTPTS`,
           "-c:v",
           "libx264",
           "-preset",
@@ -630,7 +633,9 @@ function buildFfmpegCutOrExtendArgs(
           targetPixFmt,
           "-g",
           String(targetFps),
-          ...(srcMeta.hasAudio ? ["-c:a", "aac", "-b:a", "192k"] : ["-an"]),
+          ...(srcMeta.hasAudio
+            ? ["-af", `asetpts=PTS-STARTPTS,aresample=${sampleRate}:async=1`, "-c:a", "aac", "-b:a", "192k"]
+            : ["-an"]),
           "-movflags",
           "+faststart",
           outMp4Path,
@@ -641,12 +646,14 @@ function buildFfmpegCutOrExtendArgs(
           "-y",
           "-v",
           "error",
+          "-fflags",
+          "+genpts",
           "-i",
           srcMp4Path,
           "-t",
           seg.endSec.toFixed(3),
           "-vf",
-          `fps=${targetFps}`,
+          `fps=${targetFps},setpts=PTS-STARTPTS`,
           "-c:v",
           "libx264",
           "-preset",
@@ -657,7 +664,9 @@ function buildFfmpegCutOrExtendArgs(
           targetPixFmt,
           "-g",
           String(targetFps),
-          ...(srcMeta.hasAudio ? ["-c:a", "aac", "-b:a", "192k"] : ["-an"]),
+          ...(srcMeta.hasAudio
+            ? ["-af", `asetpts=PTS-STARTPTS,aresample=${sampleRate}:async=1`, "-c:a", "aac", "-b:a", "192k"]
+            : ["-an"]),
           "-movflags",
           "+faststart",
           outMp4Path,
@@ -665,14 +674,28 @@ function buildFfmpegCutOrExtendArgs(
       }
     }
 
+    // Per-segment input seeking avoids FFmpeg single-input trim/concat dropping frames
+    // on merged MPEG-TS FastCopy MP4s with PTS jumps or non-zero start_time.
+    const inputArgs: string[] = [];
     const filterParts: string[] = [];
     const concatInputs: string[] = [];
     keepSegments.forEach((seg, idx) => {
-      const s = seg.startSec.toFixed(3);
-      const e = seg.endSec.toFixed(3);
-      filterParts.push(`[0:v]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${idx}]`);
+      const segDur = Math.max(0.08, seg.endSec - seg.startSec);
+      inputArgs.push(
+        "-fflags",
+        "+genpts",
+        "-ss",
+        seg.startSec.toFixed(3),
+        "-t",
+        segDur.toFixed(3),
+        "-i",
+        srcMp4Path
+      );
+      filterParts.push(`[${idx}:v]fps=${targetFps},setpts=PTS-STARTPTS[v${idx}]`);
       if (srcMeta.hasAudio) {
-        filterParts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${idx}]`);
+        filterParts.push(
+          `[${idx}:a]asetpts=PTS-STARTPTS,aresample=${sampleRate}:async=1[a${idx}]`
+        );
         concatInputs.push(`[v${idx}][a${idx}]`);
       } else {
         concatInputs.push(`[v${idx}]`);
@@ -680,14 +703,14 @@ function buildFfmpegCutOrExtendArgs(
     });
 
     if (keepSegments.length === 1) {
-      filterParts.push(`[v0]fps=${targetFps}[outv]`);
+      filterParts.push(`[v0]null[outv]`);
       if (srcMeta.hasAudio) filterParts.push(`[a0]anull[outa]`);
     } else if (srcMeta.hasAudio) {
       filterParts.push(
-        `${concatInputs.join("")}concat=n=${keepSegments.length}:v=1:a=1[outvraw][outa];[outvraw]fps=${targetFps}[outv]`
+        `${concatInputs.join("")}concat=n=${keepSegments.length}:v=1:a=1[outv][outa]`
       );
     } else {
-      filterParts.push(`${concatInputs.join("")}concat=n=${keepSegments.length}:v=1:a=0,fps=${targetFps}[outv]`);
+      filterParts.push(`${concatInputs.join("")}concat=n=${keepSegments.length}:v=1:a=0[outv]`);
     }
 
     const filterComplex = filterParts.join(";");
@@ -695,8 +718,7 @@ function buildFfmpegCutOrExtendArgs(
       "-y",
       "-v",
       "error",
-      "-i",
-      srcMp4Path,
+      ...inputArgs,
       "-filter_complex",
       filterComplex,
       "-map",
@@ -725,7 +747,6 @@ function buildFfmpegCutOrExtendArgs(
   const atSec = editOp.atSec;
   const durStr = editOp.deltaSec.toFixed(3);
   const atStr = atSec.toFixed(3);
-  const sampleRate = srcMeta.sampleRate || 48000;
   const channelLayout = srcMeta.channels === 1 ? "mono" : "stereo";
 
   let filterComplex = "";

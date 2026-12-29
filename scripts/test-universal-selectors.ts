@@ -26,6 +26,7 @@ import {
 } from "../src/services/recorder/selectorUtils";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
 import { extractLiveCandidates } from "../src/services/elementSelfHealer";
+import { revealOpacityHiddenElementBeforeClick } from "../src/services/recorder/hoverRevealUtils";
 import type { BrowsePlan, BrowsePlanAction } from "../src/types";
 
 function assert(cond: boolean, msg: string) {
@@ -566,8 +567,114 @@ async function run() {
       `pickBestVisibleCandidateByViewportAndCoords picks bottom #3 button in scroll viewport (got idx=${lastIdx})`
     );
 
+    // ------------------------------------------------------------------
+    // Test 8: opacity: 0 hover-revealed button pre-click reveal (normal, iframe, pointer-events:none wrapper)
+    // ------------------------------------------------------------------
+    console.log("\n[8/8] Testing opacity:0 hover-revealed button pre-click reveal (including iframe & pointer-events:none)...");
+    const hoverHtml = `
+      <!DOCTYPE html><html><body style="margin:0;padding:24px;font-family:sans-serif;">
+        <button type="button" id="normal-btn" style="padding:10px 18px;">Normal Button</button>
+        <div class="card-pe" style="margin-top:24px;width:360px;padding:16px;border:1px solid #ccc;display:flex;justify-content:space-between;align-items:center;">
+          <span>Card Row</span>
+          <div class="pe-wrap" style="opacity:0;pointer-events:none;transition:opacity 0.12s ease;">
+            <button type="button" id="pe-btn" style="padding:6px 12px;">Hidden PE Btn</button>
+          </div>
+        </div>
+        <style>
+          .card-pe:hover .pe-wrap { opacity: 1 !important; pointer-events: auto !important; }
+        </style>
+        <iframe id="chat-frame" style="margin-top:24px;width:480px;height:180px;border:1px solid #999;"></iframe>
+      </body></html>
+    `;
+    await page.setContent(hoverHtml, { waitUntil: "load" });
+    await page.evaluate(() => {
+      const f = document.getElementById("chat-frame") as HTMLIFrameElement;
+      const doc = f.contentDocument!;
+      doc.open();
+      doc.write(`
+        <!DOCTYPE html><html><body style="margin:0;padding:16px;font-family:sans-serif;">
+          <style>
+            .msg_box { padding:16px; border:1px solid #ddd; display:flex; justify-content:space-between; align-items:center; }
+            .btn_temp { opacity: 0; transition: opacity 0.15s ease; padding: 6px 12px; }
+            .msg_box:hover .btn_temp { opacity: 1; }
+          </style>
+          <div class="msg_box">
+            <span>AI Answer</span>
+            <button type="button" class="btn_temp">자주 쓰는 요청</button>
+          </div>
+        </body></html>
+      `);
+      doc.close();
+    });
+
+    // Case A: normal button (opacity: 1) -> returns false immediately (<150ms)
+    const normalBtn = page.locator("#normal-btn");
+    const nBox = (await normalBtn.boundingBox())!;
+    const t0A = Date.now();
+    const resA = await revealOpacityHiddenElementBeforeClick(page, normalBtn, {
+      x: nBox.x + nBox.width / 2,
+      y: nBox.y + nBox.height / 2,
+    });
+    const elapsedA = Date.now() - t0A;
+    assert(
+      resA === false && elapsedA < 150,
+      `Case A: normal opacity=1 button bypasses hover reveal immediately (res=${resA}, elapsed=${elapsedA}ms)`
+    );
+
+    // Case B: iframe button hidden via opacity:0 until parent .msg_box:hover
+    const frameBtn = page.frameLocator("#chat-frame").locator("button.btn_temp");
+    const fBox = (await frameBtn.boundingBox())!;
+    const opBeforeB = await frameBtn.evaluate((el) => parseFloat(window.getComputedStyle(el).opacity || "1"));
+    assert(opBeforeB < 0.05, `Case B: iframe button initially hidden (opacity=${opBeforeB})`);
+    const t0B = Date.now();
+    const resB = await revealOpacityHiddenElementBeforeClick(page, frameBtn, {
+      x: fBox.x + fBox.width / 2,
+      y: fBox.y + fBox.height / 2,
+    });
+    const elapsedB = Date.now() - t0B;
+    const opAfterB = await frameBtn.evaluate((el) => parseFloat(window.getComputedStyle(el).opacity || "1"));
+    assert(
+      resB === true && opAfterB >= 0.8 && elapsedB >= 500,
+      `Case B: iframe hover button revealed before click (res=${resB}, opacity=${opAfterB.toFixed(2)}, elapsed=${elapsedB}ms)`
+    );
+
+    // Move mouse away to reset hover states before Case C
+    await page.mouse.move(10, 10);
+    await page.waitForTimeout(250);
+
+    // Case C: opacity:0; pointer-events:none wrapper revealed by parent .card-pe:hover
+    const peBtn = page.locator("#pe-btn");
+    const pBox = (await peBtn.boundingBox())!;
+    const opBeforeC = await peBtn.evaluate((el) => {
+      let cur: HTMLElement | null = el as HTMLElement;
+      let eff = 1;
+      while (cur && cur !== document.body) {
+        eff *= parseFloat(window.getComputedStyle(cur).opacity || "1");
+        cur = cur.parentElement;
+      }
+      return eff;
+    });
+    assert(opBeforeC < 0.05, `Case C: pointer-events:none wrapped button initially hidden (effOpacity=${opBeforeC})`);
+    const resC = await revealOpacityHiddenElementBeforeClick(page, peBtn, {
+      x: pBox.x + pBox.width / 2,
+      y: pBox.y + pBox.height / 2,
+    });
+    const opAfterC = await peBtn.evaluate((el) => {
+      let cur: HTMLElement | null = el as HTMLElement;
+      let eff = 1;
+      while (cur && cur !== document.body) {
+        eff *= parseFloat(window.getComputedStyle(cur).opacity || "1");
+        cur = cur.parentElement;
+      }
+      return eff;
+    });
+    assert(
+      resC === true && opAfterC >= 0.8,
+      `Case C: pointer-events:none wrapped button revealed via parent hover (res=${resC}, effOpacity=${opAfterC.toFixed(2)})`
+    );
+
     console.log("\n=======================================================");
-    console.log("🎉 All 7 Universal Selector & Disambiguation Tests PASSED! (0 errors)");
+    console.log("🎉 All 8 Universal Selector & Hover Reveal Tests PASSED! (0 errors)");
     console.log("=======================================================\n");
   } finally {
     await browser.close();

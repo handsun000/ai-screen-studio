@@ -7,6 +7,8 @@ import {
   computeTimeRegionsAndSyncCues,
   ensurePublicNarrationAssets,
   getNarration,
+  hasCorruptedOrMissingNarrationAudio,
+  synthesizeNarrationAudioAsync,
 } from "./narrationService";
 import {
   areBlurRegionsVisuallyEqual,
@@ -562,19 +564,47 @@ class RenderRunner extends EventEmitter {
 
       if ((task.status as string) === "stopped") return;
 
-      // 2. Ensure narration audio files exist if narration.json has cues
+      // 2. Ensure narration audio files exist and pass integrity checks (slot-shift / missing / length mismatch)
       try {
         const existingNarration = getNarration(slug);
         if (existingNarration && existingNarration.cues?.length) {
-          const missingAudio = existingNarration.cues.some(
-            (c) => !c.audioFile || !fs.existsSync(path.join(rootDir, "public", c.audioFile))
+          const isMergedNar =
+            Array.isArray((existingNarration as any).mergedFromSlugs) &&
+            (existingNarration as any).mergedFromSlugs.length > 0;
+          const needsAudioRepair = !isMergedNar && hasCorruptedOrMissingNarrationAudio(slug, existingNarration);
+          const missingPublicAudio = existingNarration.cues.some(
+            (c) =>
+              Boolean(String(c?.text || "").trim()) &&
+              (!c.audioFile || !fs.existsSync(path.join(rootDir, "public", c.audioFile)))
           );
-          if (missingAudio) {
-            const ttsArgs = ["scripts/synthesize-tts.py", slug];
-            if (existingNarration.voice) ttsArgs.push("--voice", existingNarration.voice);
-            if (existingNarration.rate) ttsArgs.push("--rate", existingNarration.rate);
-            if (existingNarration.pitch) ttsArgs.push("--pitch", existingNarration.pitch);
-            await this.runPythonAsync(rootDir, ttsArgs);
+          if (needsAudioRepair) {
+            this.logForTask(task, "  * 오디오 파일 무결성 불일치/누락 감지 -> TTS 자동 재합성으로 복구 중...");
+            await synthesizeNarrationAudioAsync(
+              slug,
+              existingNarration.voice,
+              existingNarration.rate,
+              existingNarration.pitch
+            );
+            ensurePublicNarrationAssets(slug);
+          } else if (missingPublicAudio) {
+            ensurePublicNarrationAssets(slug);
+            const refreshedNar = getNarration(slug);
+            const stillMissing = Boolean(
+              refreshedNar?.cues?.some(
+                (c) =>
+                  Boolean(String(c?.text || "").trim()) &&
+                  (!c.audioFile || !fs.existsSync(path.join(rootDir, "public", c.audioFile)))
+              )
+            );
+            if (stillMissing && refreshedNar) {
+              await synthesizeNarrationAudioAsync(
+                slug,
+                refreshedNar.voice,
+                refreshedNar.rate,
+                refreshedNar.pitch
+              );
+              ensurePublicNarrationAssets(slug);
+            }
           } else {
             ensurePublicNarrationAssets(slug);
           }

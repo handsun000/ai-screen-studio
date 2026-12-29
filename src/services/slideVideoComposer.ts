@@ -5,7 +5,12 @@ import { spawn, spawnSync } from "child_process";
 import { chromium } from "playwright";
 import type { BlurRegion, IntroTocConfig, MomentsFile, NarrationFile, SiteBrandProfile, SubtitleStyleConfig } from "../types";
 import { ensureSiteBrandForScenario } from "./siteBrandService";
-import { computeTimeRegionsAndSyncCues, saveNarrationFile } from "./narrationService";
+import {
+  computeTimeRegionsAndSyncCues,
+  hasCorruptedOrMissingNarrationAudio,
+  saveNarrationFile,
+  synthesizeNarrationAudioAsync,
+} from "./narrationService";
 import {
   computeGopWindow,
   probeVideoGopInfo,
@@ -1103,10 +1108,12 @@ export async function ensureSyncedPureBody(slug: string): Promise<void> {
 
   if (introBaked && prevBakedMs > 500) {
     const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
+    const recEqualsBody =
+      fs.existsSync(bodyMp4Path) && Math.abs(recProbe.durationSec - bodyProbe.durationSec) <= 0.35;
     const bodyDurationMismatch =
       !fs.existsSync(bodyMp4Path) || Math.abs(recProbe.durationSec - prevBakedSec - bodyProbe.durationSec) > 0.35;
 
-    if ((hasSyncMarker || bodyDurationMismatch) && recProbe.durationSec > prevBakedSec + 1.0) {
+    if ((hasSyncMarker || (!recEqualsBody && bodyDurationMismatch)) && recProbe.durationSec > prevBakedSec + 1.0) {
       const tmpBodyPath = path.join(sDir, "recording.body.sync_tmp.mp4");
       const ffSyncArgs = [
         "-y",
@@ -1250,9 +1257,11 @@ export async function bakeOpeningSlideIntoRecording(
     const recProbe = probeVideoMetaQuick(recMp4Path);
     const bodyProbe = probeVideoMetaQuick(bodyMp4Path);
     const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
+    const recEqualsBody =
+      fs.existsSync(bodyMp4Path) && Math.abs(recProbe.durationSec - bodyProbe.durationSec) <= 0.35;
     const bodyDurationMismatch = Math.abs(recProbe.durationSec - prevBakedSec - bodyProbe.durationSec) > 0.35;
 
-    if ((hasSyncMarker || bodyDurationMismatch) && recProbe.durationSec > prevBakedSec + 1.0) {
+    if ((hasSyncMarker || (!recEqualsBody && bodyDurationMismatch)) && recProbe.durationSec > prevBakedSec + 1.0) {
       const tmpBodyPath = path.join(sDir, "recording.body.sync_tmp.mp4");
       const ffSyncArgs = [
         "-y",
@@ -2289,6 +2298,10 @@ async function fastApplyMergedScenarioNarration(
         "192k",
         "-bsf:v",
         "h264_mp4toannexb",
+        "-muxdelay",
+        "0",
+        "-muxpreload",
+        "0",
         "-f",
         "mpegts",
         opts.tsOutPath
@@ -2541,8 +2554,14 @@ async function fastApplyMergedScenarioNarration(
           origMp4Path,
           "-c",
           "copy",
+          "-avoid_negative_ts",
+          "make_zero",
           "-bsf:v",
           "h264_mp4toannexb",
+          "-muxdelay",
+          "0",
+          "-muxpreload",
+          "0",
           "-f",
           "mpegts",
           tsPath,
@@ -2694,6 +2713,10 @@ async function fastApplyMergedScenarioNarration(
           "192k",
           "-bsf:v",
           "h264_mp4toannexb",
+          "-muxdelay",
+          "0",
+          "-muxpreload",
+          "0",
           "-f",
           "mpegts",
           tsPath,
@@ -2729,6 +2752,8 @@ async function fastApplyMergedScenarioNarration(
         "-y",
         "-v",
         "error",
+        "-fflags",
+        "+genpts",
         "-f",
         "concat",
         "-safe",
@@ -2737,6 +2762,8 @@ async function fastApplyMergedScenarioNarration(
         listTxtPath,
         "-c",
         "copy",
+        "-avoid_negative_ts",
+        "make_zero",
         "-bsf:a",
         "aac_adtstoasc",
         "-movflags",
@@ -2816,10 +2843,20 @@ export async function fastApplyNarrationToRenderedMp4(
   }
 
   const baseMeta: RenderedBaseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
-  const narration: NarrationFile = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
-  const editPlan: any = fs.existsSync(editPlanPath)
+  let narration: NarrationFile = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+  let editPlan: any = fs.existsSync(editPlanPath)
     ? JSON.parse(fs.readFileSync(editPlanPath, "utf-8"))
     : null;
+
+  // 사전 오디오 무결성 가드: 순번 밀림/파일 누락/길이 불일치 감지 시 FFmpeg 믹싱 전 자동 TTS 재합성 복구
+  if (hasCorruptedOrMissingNarrationAudio(slug, narration)) {
+    console.log(`[FastRenderUpdate] 오디오 파일 무결성 불일치 감지 -> TTS 자동 재합성으로 복구합니다 (${slug})`);
+    await synthesizeNarrationAudioAsync(slug, narration.voice, narration.rate, narration.pitch);
+    narration = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+    if (fs.existsSync(editPlanPath)) {
+      editPlan = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+    }
+  }
 
   const baseProbe = probeVideoMetaQuick(baseMp4Path);
   const W = Math.floor(((baseProbe.width || baseMeta.width || 1920)) / 2) * 2;

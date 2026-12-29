@@ -13,7 +13,9 @@
 
 import fs from "fs";
 import path from "path";
+import { spawnSync } from "child_process";
 import { sanitizeBrowsePlan, splitSelectorCandidates } from "../src/services/planSanitizer";
+import { parseAndRepairJson } from "../src/services/geminiPlanner";
 import {
   frameToVideoTime,
   videoFrameToCompFrameExact,
@@ -24,7 +26,8 @@ import { DEFAULT_GROUPWARE_PROJECTS } from "../src/services/configManager";
 import { listScenarios } from "../src/services/scenarioManager";
 import { computeSmartPostClickWaitMs, ActionRecorderService } from "../src/services/actionRecorderService";
 import { buildAutoLoadingCutRanges } from "../src/services/recorder/loadingUtils";
-import { resolveCoverSlideCopy } from "../src/services/slideVideoComposer";
+import { resolveCoverSlideCopy, ensureSyncedPureBody } from "../src/services/slideVideoComposer";
+import { hasCorruptedOrMissingNarrationAudio } from "../src/services/narrationService";
 import type { SelfHealResolutionType } from "../src/services/elementSelfHealer";
 import {
   computeSelectorSpecificityScore,
@@ -723,8 +726,232 @@ async function runTests() {
     `Dashboard module contract violations:\n  ${contractErrors.join("\n  ")}`
   );
 
+  // 15. Re-recording stale narration.json guard (prevents slicing early steps #2/#4 off fresh body recordings)
+  console.log("\n[15/15] Checking stale narration.json re-recording truncation guard...");
+  const recordGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "scripts", "record.ts"), "utf-8");
+  const composerGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "slideVideoComposer.ts"), "utf-8");
+  assert(
+    recordGuardSrc.includes('".body_sync_needed"') &&
+      recordGuardSrc.includes("staleNar.introBakedIntoVideo = false") &&
+      recordGuardSrc.includes("staleNar.bakedIntroDurationMs = 0"),
+    "scripts/record.ts resets stale baked-intro flags and removes .body_sync_needed on fresh recording"
+  );
+  assert(
+    (composerGuardSrc.match(/const recEqualsBody =/g) || []).length >= 2,
+    "slideVideoComposer.ts guards both ensureSyncedPureBody and bakeOpeningSlideIntoRecording with recEqualsBody"
+  );
+
+  const tmpReRecSlug = `tmp-rerec-guard-${Date.now()}`;
+  const tmpReRecDir = path.join(ROOT_DIR, "data", tmpReRecSlug);
+  try {
+    fs.mkdirSync(tmpReRecDir, { recursive: true });
+    const recPath = path.join(tmpReRecDir, "recording.mp4");
+    const bodyPath = path.join(tmpReRecDir, "recording.body.mp4");
+    const ffRes = spawnSync(
+      "ffmpeg",
+      ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=15", "-c:v", "libx264", "-pix_fmt", "yuv420p", recPath],
+      { encoding: "utf-8", windowsHide: true }
+    );
+    if (ffRes.status === 0 && fs.existsSync(recPath)) {
+      fs.copyFileSync(recPath, bodyPath);
+      const mockMoments = {
+        metadata: { url: "https://example.com", viewportWidth: 320, viewportHeight: 180, totalDurationMs: 15000, recordingStart: new Date().toISOString() },
+        moments: [
+          { id: 1, planStepIndex: 2, type: "click", timestamp: 4000, description: "'AI Chat' 버튼 클릭" },
+          { id: 2, planStepIndex: 4, type: "click", timestamp: 8000, description: "'너비' 버튼 클릭" },
+          { id: 3, planStepIndex: 6, type: "type", timestamp: 13000, description: "질문 입력" },
+        ],
+      };
+      fs.writeFileSync(path.join(tmpReRecDir, "moments.json"), JSON.stringify(mockMoments, null, 2), "utf-8");
+      fs.writeFileSync(path.join(tmpReRecDir, "moments.body.json"), JSON.stringify(mockMoments, null, 2), "utf-8");
+      // Simulate leftover narration.json from an earlier recording with a baked 11.976s intro
+      fs.writeFileSync(
+        path.join(tmpReRecDir, "narration.json"),
+        JSON.stringify({ introBakedIntoVideo: true, bakedIntroDurationMs: 11976, cues: [] }, null, 2),
+        "utf-8"
+      );
+
+      await ensureSyncedPureBody(tmpReRecSlug);
+
+      const afterBodyMoments = JSON.parse(fs.readFileSync(path.join(tmpReRecDir, "moments.body.json"), "utf-8"));
+      const keptStep2 = (afterBodyMoments.moments || []).some((m: any) => m.planStepIndex === 2 && m.timestamp === 4000);
+      const keptStep4 = (afterBodyMoments.moments || []).some((m: any) => m.planStepIndex === 4 && m.timestamp === 8000);
+      assert(
+        keptStep2 && keptStep4 && afterBodyMoments.moments.length === 3,
+        `ensureSyncedPureBody preserves early steps #2 and #4 when recording.mp4 equals recording.body.mp4 (len=${afterBodyMoments.moments.length})`
+      );
+    } else {
+      console.log("  ⚠️ ffmpeg unavailable — skipping live clip portion of [15/15]");
+    }
+  } finally {
+    fs.rmSync(tmpReRecDir, { recursive: true, force: true });
+  }
+
+  // 16. Content-addressed TTS filename & legacy slot-shift auto-repair regression guard
+  console.log("\n[16/16] Checking content-addressed TTS filenames (tts-<hash>.mp3) and slot-shift self-repair...");
+  const tmpTtsSlug = "_tmp_tts_hash_guard";
+  const tmpTtsDir = path.join(ROOT_DIR, "data", tmpTtsSlug);
+  const tmpTtsAudioDir = path.join(tmpTtsDir, "audio");
+  const tmpTtsPubDir = path.join(ROOT_DIR, "public", "narration", tmpTtsSlug);
+  const probeDurMs = (filePath: string): number => {
+    const r = spawnSync(
+      "ffprobe",
+      ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filePath],
+      { encoding: "utf-8", windowsHide: true }
+    );
+    const sec = parseFloat(String(r.stdout || "").trim());
+    return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : 0;
+  };
+  try {
+    fs.mkdirSync(tmpTtsAudioDir, { recursive: true });
+    const narPath = path.join(tmpTtsDir, "narration.json");
+    const initNar = {
+      slug: tmpTtsSlug,
+      voice: "ko-KR-SunHiNeural",
+      rate: "+5%",
+      pitch: "+0Hz",
+      enabled: true,
+      cues: [
+        { id: 1, videoStartMs: 200, startMs: 200, endMs: 2000, text: "첫 번째 안내 문장입니다." },
+        { id: 2, videoStartMs: 3000, startMs: 3000, endMs: 5000, text: "두 번째 안내 문장입니다." },
+        { id: 3, videoStartMs: 6000, startMs: 6000, endMs: 8000, text: "세 번째 안내 문장입니다." },
+      ],
+    };
+    fs.writeFileSync(narPath, JSON.stringify(initNar, null, 2), "utf-8");
+
+    const runSynth = () => {
+      const res = spawnSync("python", ["scripts/synthesize-tts.py", tmpTtsSlug, "--tts-only"], {
+        cwd: ROOT_DIR,
+        encoding: "utf-8",
+        windowsHide: true,
+      });
+      assert(res.status === 0, `synthesize-tts.py exited 0 (${res.stderr || res.stdout})`);
+      return JSON.parse(fs.readFileSync(narPath, "utf-8"));
+    };
+
+    const after1 = runSynth();
+    for (const c of after1.cues) {
+      const base = path.basename(String(c.audioFile || ""));
+      assert(/^tts-[0-9a-f]{12}\.mp3$/.test(base), `cue filename matches tts-<12hex>.mp3 (${base})`);
+      const mp3Path = path.join(tmpTtsAudioDir, base);
+      const realMs = probeDurMs(mp3Path);
+      assert(
+        realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
+        `ffprobe duration matches narration.json for ${base}: real=${realMs}ms json=${c.audioDurationMs}ms`
+      );
+    }
+
+    // Simulate legacy slot-shift corruption after deleting cue #1 + inserted cue prefix preservation + duplicate text cues
+    const wrongSourceMp3 = path.join(tmpTtsAudioDir, path.basename(String(after1.cues[0].audioFile)));
+    fs.copyFileSync(wrongSourceMp3, path.join(tmpTtsAudioDir, "cue-02.mp3"));
+    const corruptedNar = {
+      ...after1,
+      cues: [
+        {
+          id: 1,
+          videoStartMs: 200,
+          startMs: 200,
+          endMs: 2000,
+          text: "두 번째 안내 문장입니다.",
+          audioFile: `narration/${tmpTtsSlug}/cue-02.mp3`,
+          audioDurationMs: 9999,
+          _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|두 번째 안내 문장입니다.",
+        },
+        {
+          id: 2,
+          videoStartMs: 3000,
+          startMs: 3000,
+          endMs: 5000,
+          text: "세 번째 안내 문장입니다.",
+          audioFile: `narration/${tmpTtsSlug}/ins_src_1_0.mp3`,
+          audioDurationMs: 9999,
+          _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|세 번째 안내 문장입니다.",
+        },
+        {
+          id: 3,
+          videoStartMs: 6000,
+          startMs: 6000,
+          endMs: 8000,
+          text: "반복되는 동일 문장 테스트입니다.",
+        },
+        {
+          id: 4,
+          videoStartMs: 9000,
+          startMs: 9000,
+          endMs: 11000,
+          text: "반복되는 동일 문장 테스트입니다.",
+        },
+      ],
+    };
+    fs.writeFileSync(narPath, JSON.stringify(corruptedNar, null, 2), "utf-8");
+    assert(
+      hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, corruptedNar as any) === true,
+      "hasCorruptedOrMissingNarrationAudio detects legacy slot-shift/missing/mismatched audio"
+    );
+
+    const after2 = runSynth();
+    assert(
+      hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, after2 as any) === false,
+      "hasCorruptedOrMissingNarrationAudio clears after TTS hash repair"
+    );
+    const renderRunnerGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "renderRunner.ts"), "utf-8");
+    assert(
+      renderRunnerGuardSrc.includes("hasCorruptedOrMissingNarrationAudio"),
+      "renderRunner.ts wires shared hasCorruptedOrMissingNarrationAudio before Remotion render"
+    );
+    const b1 = path.basename(String(after2.cues[0].audioFile || ""));
+    const b2 = path.basename(String(after2.cues[1].audioFile || ""));
+    const b3 = path.basename(String(after2.cues[2].audioFile || ""));
+    const b4 = path.basename(String(after2.cues[3].audioFile || ""));
+    assert(/^tts-[0-9a-f]{12}\.mp3$/.test(b1), `repaired cue #1 must be tts-<12hex>.mp3, got ${b1}`);
+    assert(/^ins_tts-[0-9a-f]{12}\.mp3$/.test(b2), `inserted cue #2 must preserve ins_ prefix, got ${b2}`);
+    assert(b3 === b4 && /^tts-[0-9a-f]{12}\.mp3$/.test(b3), `duplicate text cues must share identical hash file (${b3} vs ${b4})`);
+    for (const c of after2.cues) {
+      const mp3Path = path.join(tmpTtsAudioDir, path.basename(String(c.audioFile)));
+      const realMs = probeDurMs(mp3Path);
+      assert(
+        realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
+        `repaired duration mismatch for ${c.audioFile}: real=${realMs}ms json=${c.audioDurationMs}ms`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpTtsDir, { recursive: true, force: true });
+    fs.rmSync(tmpTtsPubDir, { recursive: true, force: true });
+  }
+
+  // 17. parseAndRepairJson (trailing commas + LIFO nesting) & merged cut PTS/input-seek guard
+  console.log("\n[17/17] Checking parseAndRepairJson (trailing commas & LIFO) and merged cut PTS guard...");
+  const tcParsed = parseAndRepairJson('{"a": 1, "b": [2, 3,],}');
+  assert(tcParsed?.a === 1 && tcParsed?.b?.length === 2, "parseAndRepairJson strips trailing commas outside strings");
+  const quotedCommaParsed = parseAndRepairJson('{"text": "keep,}", "arr": ["x,]",],}');
+  assert(quotedCommaParsed?.text === "keep,}" && quotedCommaParsed?.arr?.[0] === "x,]", "parseAndRepairJson preserves commas inside string literals");
+  const lifoParsed = parseAndRepairJson('```json\n{"title":"ok","actions":[{"type":"wait","ms":500');
+  assert(
+    lifoParsed?.title === "ok" && lifoParsed?.actions?.[0]?.type === "wait" && lifoParsed?.actions?.[0]?.ms === 500,
+    "parseAndRepairJson closes truncated nested JSON in LIFO order"
+  );
+  const danglingColonParsed = parseAndRepairJson('{"title":"ok","extra":');
+  assert(danglingColonParsed?.title === "ok" && danglingColonParsed?.extra === null, "parseAndRepairJson fills null for truncated trailing colon");
+  const videoEditorSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "videoEditorService.ts"), "utf-8");
+  assert(
+    videoEditorSrc.includes("asetpts=PTS-STARTPTS,aresample=${sampleRate}:async=1") &&
+      videoEditorSrc.includes('"+genpts"') &&
+      videoEditorSrc.includes('"-ss",'),
+    "buildFfmpegCutOrExtendArgs uses per-segment input seek with genpts and asetpts-first aresample normalization"
+  );
+  const composerSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "slideVideoComposer.ts"), "utf-8");
+  assert(
+    composerSrc.includes('"-muxdelay"') && composerSrc.includes('"-avoid_negative_ts"'),
+    "fastApplyMergedScenarioNarration normalizes MPEG-TS muxdelay and negative timestamps"
+  );
+  const verifySyncSrc = fs.readFileSync(path.join(ROOT_DIR, "scripts", "verify-sync.ts"), "utf-8");
+  assert(
+    verifySyncSrc.includes("inputProps") && verifySyncSrc.includes("process.exit(1)"),
+    "verify-sync.ts passes inputProps and exits non-zero on error"
+  );
+
   console.log("\n=======================================================");
-  console.log("🎉 All 14 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut & Auto-Login checks passed! (0 errors)");
+  console.log("🎉 All 17 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut, Auto-Login, Re-Record, TTS Hash & Bugfix checks passed! (0 errors)");
   console.log("=======================================================\n");
 }
 

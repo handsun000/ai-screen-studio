@@ -45,6 +45,7 @@ import {
 } from "../src/services/recorder/actionSafety";
 import { waitForEnter, bringWindowToForeground } from "../src/services/recorder/windowUtils";
 import { recoverBlockingModal } from "../src/services/recorder/modalRecovery";
+import { revealOpacityHiddenElementBeforeClick } from "../src/services/recorder/hoverRevealUtils";
 import { createScenarioSnapshot } from "../src/services/snapshotManager";
 
 export { isOptionalAction, isCriticalAction, isNonCriticalSubOption, canSafelySkipFailedAction };
@@ -3642,6 +3643,30 @@ async function main() {
           // 1. DOM 상태(disabled) 미리 평가하여 불필요한 딜레이 방지
           const isDisabled = await isElementDisabled(el);
 
+          // 1-B. opacity:0 투명 호버 전용 버튼이면 클릭 직전 마우스 호버로 충분히 선노출 (일반 버튼은 0ms 통과)
+          const revealedByHover = await revealOpacityHiddenElementBeforeClick(page, el, moment.cursor);
+          if (revealedByHover) {
+            const refreshedBox = await el.boundingBox().catch(() => null);
+            if (refreshedBox && refreshedBox.width > 0 && refreshedBox.height > 0) {
+              const rRawX =
+                isEyedropperClick && action.cursorOffset
+                  ? refreshedBox.x + Math.max(2, Math.min(Math.round(refreshedBox.width - 2), action.cursorOffset.x))
+                  : refreshedBox.x + refreshedBox.width / 2;
+              const rRawY =
+                isEyedropperClick && action.cursorOffset
+                  ? refreshedBox.y + Math.max(2, Math.min(Math.round(refreshedBox.height - 2), action.cursorOffset.y))
+                  : refreshedBox.y + refreshedBox.height / 2;
+              const rClamped = clampToViewport(rRawX, rRawY, plan.viewport.width, plan.viewport.height);
+              moment.cursor = { x: Math.round(rClamped.x), y: Math.round(rClamped.y) };
+              moment.target = {
+                x: Math.round(Math.max(0, refreshedBox.x)),
+                y: Math.round(Math.max(0, refreshedBox.y)),
+                width: Math.round(refreshedBox.width),
+                height: Math.round(refreshedBox.height),
+              };
+            }
+          }
+
           // 2. 정확한 타임스탬프 기록 (클릭 직전)
           moment.timestamp = Date.now() - recordingStart;
 
@@ -5911,11 +5936,26 @@ async function main() {
       "narration.undo.json",
       "rendered.base.mp4",
       "rendered.base.json",
+      ".body_sync_needed",
     ]) {
       const p = path.join(dataDir, staleName);
       if (fs.existsSync(p)) {
         try { fs.unlinkSync(p); } catch {}
       }
+    }
+    // Reset stale baked-intro flags on existing narration.json while keeping user voice/style/intent preferences
+    const existingNarPath = path.join(dataDir, "narration.json");
+    if (fs.existsSync(existingNarPath)) {
+      try {
+        const staleNar = JSON.parse(fs.readFileSync(existingNarPath, "utf-8"));
+        if (staleNar && typeof staleNar === "object") {
+          staleNar.introBakedIntoVideo = false;
+          staleNar.bakedIntroDurationMs = 0;
+          staleNar._cuesAreUnshiftedBody = true;
+          delete staleNar._bakedSlideSig;
+          fs.writeFileSync(existingNarPath, JSON.stringify(staleNar, null, 2), "utf-8");
+        }
+      } catch {}
     }
   } catch {}
   console.log(`Moments saved: ${momentsPath} (${moments.length} actions)`);

@@ -1,9 +1,9 @@
 """
 Synthesize Korean Neural TTS audio clips for a scenario's narration.json using edge-tts.
 
-- Generates MP3 files in data/<slug>/audio/cue-XX.mp3 at the exact user-selected speaking rate
+- Generates MP3 files in data/<slug>/audio/tts-<sha1_12>.mp3 (content-addressed, immutable) at the exact user-selected speaking rate
   (NEVER artificially speeds up the voice when a script is long!)
-- Copies MP3 files to public/narration/<slug>/cue-XX.mp3 for Remotion staticFile()
+- Copies MP3 files to public/narration/<slug>/tts-<sha1_12>.mp3 for Remotion staticFile()
 - Measures exact MP3 duration via ffprobe and computes frame-accurate video timeRegions
   (automatic hold for long scripts + manual extraHoldMs stretch/shrink) so narration,
   video frames, camera zoom, and cursor movements stay 100% synchronized.
@@ -14,8 +14,10 @@ Usage:
 """
 
 import asyncio
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,12 @@ import edge_tts
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
 PUBLIC_DIR = ROOT_DIR / "public"
+LEGACY_CUE_RE = re.compile(r"^cue-(\d+)\.mp3$", re.IGNORECASE)
+
+
+def build_tts_hash_filename(tts_sig: str, is_inserted: bool = False) -> str:
+    sig_hash = hashlib.sha1(tts_sig.encode("utf-8")).hexdigest()[:12]
+    return f"ins_tts-{sig_hash}.mp3" if is_inserted else f"tts-{sig_hash}.mp3"
 
 
 def get_audio_duration_ms(mp3_path: Path) -> int:
@@ -340,39 +348,95 @@ async def process_narration(
         cue["id"] = idx + 1
 
     # Synthesize cues at the exact user-selected base_rate & base_pitch (never artificially sped up!)
-    # Smart incremental TTS: reuse existing MP3 when text, voice, rate, pitch, and cue slot are unchanged
+    # Content-addressed filenames (tts-<sha1_12>.mp3) prevent slot-shift collisions across insert/cut/undo edits.
+    legacy_slot_shifted_from_id: int | None = None
+    for cue in cues:
+        text = (cue.get("text") or "").strip()
+        if not text:
+            continue
+        prev_audio = str(cue.get("audioFile") or "")
+        if not prev_audio:
+            continue
+        prev_base = Path(prev_audio).name
+        m_leg = LEGACY_CUE_RE.match(prev_base)
+        if not m_leg:
+            continue
+        prev_path = audio_dir / prev_base
+        cue_id = int(cue["id"])
+        is_shifted = (
+            int(m_leg.group(1)) != cue_id
+            or not prev_path.exists()
+            or prev_path.stat().st_size <= 100
+            or (
+                bool(cue.get("audioDurationMs"))
+                and abs(get_audio_duration_ms(prev_path) - int(cue["audioDurationMs"])) > 150
+            )
+        )
+        if is_shifted:
+            if legacy_slot_shifted_from_id is None or cue_id < legacy_slot_shifted_from_id:
+                legacy_slot_shifted_from_id = cue_id
+
     tasks = []
+    queued_paths: set[Path] = set()
     cue_paths: list[tuple[dict, Path, bool]] = []
     for cue in cues:
         text = (cue.get("text") or "").strip()
         if not text:
             continue
-        mp3_name = f"cue-{cue['id']:02d}.mp3"
+        prev_audio = str(cue.get("audioFile") or "")
+        prev_base = Path(prev_audio).name if prev_audio else ""
+        is_inserted = prev_base.startswith("ins_")
+        tts_sig = f"{voice}|{base_rate}|{base_pitch}|{text}"
+        mp3_name = build_tts_hash_filename(tts_sig, is_inserted=is_inserted)
         mp3_path = audio_dir / mp3_name
         rel_public = f"narration/{slug}/{mp3_name}"
-        tts_sig = f"{voice}|{base_rate}|{base_pitch}|{text}"
-        can_reuse = (
-            mp3_path.exists()
-            and mp3_path.stat().st_size > 100
-            and cue.get("audioFile") == rel_public
-            and bool(cue.get("audioDurationMs"))
-            and (cue.get("_ttsSig") is None or cue.get("_ttsSig") == tts_sig)
-        )
+
+        if mp3_path.exists() and mp3_path.stat().st_size > 100:
+            needs_probe = (
+                not bool(cue.get("audioDurationMs"))
+                or cue.get("audioFile") != rel_public
+                or cue.get("_ttsSig") != tts_sig
+            )
+        else:
+            prev_path = (audio_dir / prev_base) if prev_base else None
+            m_prev = LEGACY_CUE_RE.match(prev_base) if prev_base else None
+            can_migrate = (
+                prev_path is not None
+                and prev_path.exists()
+                and prev_path.stat().st_size > 100
+                and cue.get("_ttsSig") == tts_sig
+                and bool(cue.get("audioDurationMs"))
+                and (
+                    m_prev is None
+                    or (
+                        (legacy_slot_shifted_from_id is None or int(cue["id"]) < legacy_slot_shifted_from_id)
+                        and int(m_prev.group(1)) == int(cue["id"])
+                    )
+                )
+                and abs(get_audio_duration_ms(prev_path) - int(cue["audioDurationMs"])) <= 150
+            )
+            if can_migrate and prev_path is not None:
+                copy_file_safe_windows(prev_path, mp3_path, prefer_hardlink=False)
+                needs_probe = True
+            else:
+                if mp3_path not in queued_paths:
+                    tasks.append(synthesize_single_cue(text, voice, base_rate, base_pitch, mp3_path))
+                    queued_paths.add(mp3_path)
+                needs_probe = True
+
         cue["_ttsSig"] = tts_sig
-        cue_paths.append((cue, mp3_path, not can_reuse))
-        if not can_reuse:
-            tasks.append(synthesize_single_cue(text, voice, base_rate, base_pitch, mp3_path))
+        cue_paths.append((cue, mp3_path, needs_probe))
 
     if tasks:
         await asyncio.gather(*tasks)
 
-    for cue, mp3_path, was_synthesized in cue_paths:
-        dur_ms = get_audio_duration_ms(mp3_path) if was_synthesized or not cue.get("audioDurationMs") else int(cue["audioDurationMs"])
+    for cue, mp3_path, needs_probe in cue_paths:
+        dur_ms = get_audio_duration_ms(mp3_path) if needs_probe or not cue.get("audioDurationMs") else int(cue["audioDurationMs"])
         cue["audioDurationMs"] = dur_ms
         cue["playbackRate"] = 1.0
         rel_public = f"narration/{slug}/{mp3_path.name}"
         pub_target = public_audio_dir / mp3_path.name
-        if was_synthesized or not pub_target.exists():
+        if needs_probe or not pub_target.exists():
             copy_file_safe_windows(mp3_path, pub_target, prefer_hardlink=True)
         cue["audioFile"] = rel_public
 
