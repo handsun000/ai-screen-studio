@@ -639,9 +639,9 @@ export function createSettingsAiController(deps) {
             <div class="ai-mode-card-grid" style="margin-bottom:10px;">
               <div class="ai-mode-option-card ${currentMode === "api" ? "selected-api" : ""}" id="card-select-api-mode" style="padding:10px 13px;">
                 <div class="ai-mode-card-header-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap;white-space:nowrap;margin-bottom:4px;">
-                  <span class="btn-inline-icon" style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="card-api-title">${uiIcon("plug", "xs")}<span>API 모드 (${activeApiCfg.label})</span></span>
+                  <span class="btn-inline-icon" style="font-weight:700;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="card-api-title">${uiIcon("plug", "xs")}<span>API 모드 (${escapeHtmlAttr(activeApiCfg.label || "")})</span></span>
                   <span class="status-tag" id="card-api-status-tag" style="flex-shrink:0;white-space:nowrap;background:${activeApiCfg.hasKey ? "var(--accent-soft)" : "var(--fail-soft)"};color:${activeApiCfg.hasKey ? "var(--accent)" : "var(--fail)"};">
-                    ${activeApiCfg.hasKey ? `Key: ${activeApiCfg.keyPreview}` : "Key 미설정"}
+                    ${activeApiCfg.hasKey ? `Key: ${escapeHtmlAttr(activeApiCfg.keyPreview || "")}` : "Key 미설정"}
                   </span>
                 </div>
                 <div style="font-size:11.5px;color:var(--text-2);line-height:1.4;" id="card-api-desc">

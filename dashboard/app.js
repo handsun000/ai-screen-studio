@@ -1354,6 +1354,11 @@ function bindEvents() {
         openOverlay.classList.add("hidden");
         return;
       }
+      const storageDrawer = document.getElementById("storage-optimizer-drawer");
+      if (storageDrawer && !storageDrawer.classList.contains("hidden")) {
+        toggleStorageDrawer(false);
+        return;
+      }
     }
 
     if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;

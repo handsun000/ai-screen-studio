@@ -786,17 +786,22 @@ export function createScenarioListController(deps) {
     }
   }
 
+  let editorLoadSeq = 0;
+
   async function loadScenarioIntoEditor(slug, switchToEditorTab = true) {
     if (!slug) return;
+    const reqSeq = ++editorLoadSeq;
     try {
       let details = studioState.scenarioDetailsCache[slug];
       if (!details) {
         const res = await fetch(`/api/scenarios/${slug}`);
         if (!res.ok) throw new Error("시나리오 로드 실패");
         details = await res.json();
+        if (reqSeq !== editorLoadSeq) return;
         studioState.scenarioDetailsCache[slug] = details;
         deps.loadBlurRegionsForScenario?.(slug, details.editPlan?.blurRegions);
       }
+      if (reqSeq !== editorLoadSeq) return;
       if (details && details.browsePlan) {
         studioState.currentPlan = JSON.parse(JSON.stringify(details.browsePlan));
         studioState.currentSlug = slug;
@@ -817,6 +822,7 @@ export function createScenarioListController(deps) {
         }
       }
     } catch (err) {
+      if (reqSeq !== editorLoadSeq) return;
       showAppAlert(`시나리오 불러오기 실패: ${err.message}`);
     }
   }
