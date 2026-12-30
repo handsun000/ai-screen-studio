@@ -1,5 +1,21 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.2 (2026-12-30)
+
+1. **내용 해시 기반 불변 TTS 음성 & 자동 복구 가드 (`scripts/synthesize-tts.py`, `narrationService.ts`, `slideVideoComposer.ts`, `renderRunner.ts`)**:
+   * 순번 기반 `cue-XX.mp3`를 `tts-<sha1_12>.mp3` / `ins_tts-<sha1_12>.mp3`로 전환해 끼워넣기·컷·되돌리기 시 대본 음성 밀림·겹침을 원천 차단
+   * `hasCorruptedOrMissingNarrationAudio()` 공용 가드로 레거시 순번 밀림·누락·길이 불일치를 자동 감지·재합성 복구 및 재녹화 시 stale 오프닝 플래그 초기화(`recEqualsBody` 가드)
+2. **투명 호버 전용 버튼 자동 선노출 (`src/services/recorder/hoverRevealUtils.ts`, `scripts/record.ts`)**:
+   * `opacity: 0` 호버 전용 버튼을 클릭 직전 자동 호버로 노출시킨 뒤 클릭(`boundingBox` 갱신), 일반 버튼은 `0ms` 즉시 바이패스
+3. **병합 영상(`chapters`) 2차 컷 길이 유실 수정 및 도구·플래너 버그 수정 (`videoEditorService.ts`, `slideVideoComposer.ts`, `scripts/verify-sync.ts`, `geminiPlanner.ts`)**:
+   * `buildFfmpegCutOrExtendArgs`를 구간별 입력 시크(`-fflags +genpts`, `asetpts=PTS-STARTPTS,aresample=...:async=1`)로 전환하고 `fastApplyMergedScenarioNarration`에 MPEG-TS `-muxdelay 0 -muxpreload 0`, `-avoid_negative_ts make_zero` 적용으로 병합 영상 2차 컷 시 약 21.6초 프레임 손실 해소
+   * `verify-sync.ts` 격리 스테이징·`inputProps`·`videoTimeMsToCompTimeMs` 매핑·비정상 종료 코드 수정 및 `parseAndRepairJson` 문자열 안전 트레일링 콤마 제거·LIFO 닫힘 복구
+4. **프런트엔드 안정성 하드닝 (`dashboard/app.js`, `dashboard/modules/scenario-list.js`, `dashboard/modules/settings-ai-modal.js`)**:
+   * `loadScenarioIntoEditor()` 요청 순번 가드(`editorLoadSeq`) 추가로 빠른 연속 전환 경합 방지, `Escape` 키로 `#storage-optimizer-drawer` 닫기, AI 모드 카드 라벨/키 미리보기 `escapeHtmlAttr` 적용
+5. **일반 사용자 매뉴얼 및 CI 안전 회귀 가드 (`docs/USER_MANUAL.md`, `docs/USER_MANUAL.html`, `docs/manual-images/`, `scripts/test-core-safety.ts`)**:
+   * Windows `.exe` 사용자 눈높이의 Markdown 및 오프라인 단일 파일 인터랙티브 HTML 매뉴얼(실제 UI 스크린샷 8장 내장) 추가
+   * 영구 회귀 가드 `test:core [15/15]~[17/17]`(CI 환경 자동 폴백 포함) 및 `test:selectors [8/8]` 추가
+
 ## v0.4.1 (2026-12-26)
 
 1. **범용 셀렉터 및 모달·ARIA 일반화 (`actionRecorderService.ts`, `planSanitizer.ts`, `scripts/record.ts`)**:

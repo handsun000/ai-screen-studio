@@ -789,10 +789,30 @@ async function runTests() {
 
   // 16. Content-addressed TTS filename & legacy slot-shift auto-repair regression guard
   console.log("\n[16/16] Checking content-addressed TTS filenames (tts-<hash>.mp3) and slot-shift self-repair...");
+  const synthPySrc = fs.readFileSync(path.join(ROOT_DIR, "scripts", "synthesize-tts.py"), "utf-8");
+  assert(
+    synthPySrc.includes("def build_tts_hash_filename") && synthPySrc.includes("ins_tts-"),
+    "synthesize-tts.py defines content-addressed tts-<hash>.mp3 and ins_tts- prefix preservation"
+  );
+  const renderRunnerGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "renderRunner.ts"), "utf-8");
+  assert(
+    renderRunnerGuardSrc.includes("hasCorruptedOrMissingNarrationAudio"),
+    "renderRunner.ts wires shared hasCorruptedOrMissingNarrationAudio before Remotion render"
+  );
+  const composerAudioGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "slideVideoComposer.ts"), "utf-8");
+  assert(
+    composerAudioGuardSrc.includes("hasCorruptedOrMissingNarrationAudio"),
+    "slideVideoComposer.ts wires shared hasCorruptedOrMissingNarrationAudio before fast audio mix"
+  );
+
   const tmpTtsSlug = "_tmp_tts_hash_guard";
   const tmpTtsDir = path.join(ROOT_DIR, "data", tmpTtsSlug);
   const tmpTtsAudioDir = path.join(tmpTtsDir, "audio");
   const tmpTtsPubDir = path.join(ROOT_DIR, "public", "narration", tmpTtsSlug);
+  const hasPythonEdgeTts =
+    spawnSync("python", ["-c", "import edge_tts"], { encoding: "utf-8", windowsHide: true }).status === 0;
+  const hasFfprobe =
+    spawnSync("ffprobe", ["-version"], { encoding: "utf-8", windowsHide: true }).status === 0;
   const probeDurMs = (filePath: string): number => {
     const r = spawnSync(
       "ffprobe",
@@ -804,115 +824,124 @@ async function runTests() {
   };
   try {
     fs.mkdirSync(tmpTtsAudioDir, { recursive: true });
-    const narPath = path.join(tmpTtsDir, "narration.json");
-    const initNar = {
-      slug: tmpTtsSlug,
-      voice: "ko-KR-SunHiNeural",
-      rate: "+5%",
-      pitch: "+0Hz",
-      enabled: true,
-      cues: [
-        { id: 1, videoStartMs: 200, startMs: 200, endMs: 2000, text: "첫 번째 안내 문장입니다." },
-        { id: 2, videoStartMs: 3000, startMs: 3000, endMs: 5000, text: "두 번째 안내 문장입니다." },
-        { id: 3, videoStartMs: 6000, startMs: 6000, endMs: 8000, text: "세 번째 안내 문장입니다." },
-      ],
-    };
-    fs.writeFileSync(narPath, JSON.stringify(initNar, null, 2), "utf-8");
+    // Always verify slot-shift detection logic (works even without python edge-tts / ffprobe in CI)
+    assert(
+      hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, {
+        slug: tmpTtsSlug,
+        enabled: true,
+        cues: [{ id: 1, videoStartMs: 0, text: "누락 테스트", audioFile: `narration/${tmpTtsSlug}/cue-02.mp3` }],
+      } as any) === true,
+      "hasCorruptedOrMissingNarrationAudio detects missing/shifted cue file without external binaries"
+    );
 
-    const runSynth = () => {
-      const res = spawnSync("python", ["scripts/synthesize-tts.py", tmpTtsSlug, "--tts-only"], {
-        cwd: ROOT_DIR,
-        encoding: "utf-8",
-        windowsHide: true,
-      });
-      assert(res.status === 0, `synthesize-tts.py exited 0 (${res.stderr || res.stdout})`);
-      return JSON.parse(fs.readFileSync(narPath, "utf-8"));
-    };
+    if (hasPythonEdgeTts && hasFfprobe) {
+      const narPath = path.join(tmpTtsDir, "narration.json");
+      const initNar = {
+        slug: tmpTtsSlug,
+        voice: "ko-KR-SunHiNeural",
+        rate: "+5%",
+        pitch: "+0Hz",
+        enabled: true,
+        cues: [
+          { id: 1, videoStartMs: 200, startMs: 200, endMs: 2000, text: "첫 번째 안내 문장입니다." },
+          { id: 2, videoStartMs: 3000, startMs: 3000, endMs: 5000, text: "두 번째 안내 문장입니다." },
+          { id: 3, videoStartMs: 6000, startMs: 6000, endMs: 8000, text: "세 번째 안내 문장입니다." },
+        ],
+      };
+      fs.writeFileSync(narPath, JSON.stringify(initNar, null, 2), "utf-8");
 
-    const after1 = runSynth();
-    for (const c of after1.cues) {
-      const base = path.basename(String(c.audioFile || ""));
-      assert(/^tts-[0-9a-f]{12}\.mp3$/.test(base), `cue filename matches tts-<12hex>.mp3 (${base})`);
-      const mp3Path = path.join(tmpTtsAudioDir, base);
-      const realMs = probeDurMs(mp3Path);
+      const runSynth = () => {
+        const res = spawnSync("python", ["scripts/synthesize-tts.py", tmpTtsSlug, "--tts-only"], {
+          cwd: ROOT_DIR,
+          encoding: "utf-8",
+          windowsHide: true,
+        });
+        assert(res.status === 0, `synthesize-tts.py exited 0 (${res.stderr || res.stdout})`);
+        return JSON.parse(fs.readFileSync(narPath, "utf-8"));
+      };
+
+      const after1 = runSynth();
+      for (const c of after1.cues) {
+        const base = path.basename(String(c.audioFile || ""));
+        assert(/^tts-[0-9a-f]{12}\.mp3$/.test(base), `cue filename matches tts-<12hex>.mp3 (${base})`);
+        const mp3Path = path.join(tmpTtsAudioDir, base);
+        const realMs = probeDurMs(mp3Path);
+        assert(
+          realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
+          `ffprobe duration matches narration.json for ${base}: real=${realMs}ms json=${c.audioDurationMs}ms`
+        );
+      }
+
+      // Simulate legacy slot-shift corruption after deleting cue #1 + inserted cue prefix preservation + duplicate text cues
+      const wrongSourceMp3 = path.join(tmpTtsAudioDir, path.basename(String(after1.cues[0].audioFile)));
+      fs.copyFileSync(wrongSourceMp3, path.join(tmpTtsAudioDir, "cue-02.mp3"));
+      const corruptedNar = {
+        ...after1,
+        cues: [
+          {
+            id: 1,
+            videoStartMs: 200,
+            startMs: 200,
+            endMs: 2000,
+            text: "두 번째 안내 문장입니다.",
+            audioFile: `narration/${tmpTtsSlug}/cue-02.mp3`,
+            audioDurationMs: 9999,
+            _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|두 번째 안내 문장입니다.",
+          },
+          {
+            id: 2,
+            videoStartMs: 3000,
+            startMs: 3000,
+            endMs: 5000,
+            text: "세 번째 안내 문장입니다.",
+            audioFile: `narration/${tmpTtsSlug}/ins_src_1_0.mp3`,
+            audioDurationMs: 9999,
+            _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|세 번째 안내 문장입니다.",
+          },
+          {
+            id: 3,
+            videoStartMs: 6000,
+            startMs: 6000,
+            endMs: 8000,
+            text: "반복되는 동일 문장 테스트입니다.",
+          },
+          {
+            id: 4,
+            videoStartMs: 9000,
+            startMs: 9000,
+            endMs: 11000,
+            text: "반복되는 동일 문장 테스트입니다.",
+          },
+        ],
+      };
+      fs.writeFileSync(narPath, JSON.stringify(corruptedNar, null, 2), "utf-8");
       assert(
-        realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
-        `ffprobe duration matches narration.json for ${base}: real=${realMs}ms json=${c.audioDurationMs}ms`
+        hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, corruptedNar as any) === true,
+        "hasCorruptedOrMissingNarrationAudio detects legacy slot-shift/missing/mismatched audio"
       );
-    }
 
-    // Simulate legacy slot-shift corruption after deleting cue #1 + inserted cue prefix preservation + duplicate text cues
-    const wrongSourceMp3 = path.join(tmpTtsAudioDir, path.basename(String(after1.cues[0].audioFile)));
-    fs.copyFileSync(wrongSourceMp3, path.join(tmpTtsAudioDir, "cue-02.mp3"));
-    const corruptedNar = {
-      ...after1,
-      cues: [
-        {
-          id: 1,
-          videoStartMs: 200,
-          startMs: 200,
-          endMs: 2000,
-          text: "두 번째 안내 문장입니다.",
-          audioFile: `narration/${tmpTtsSlug}/cue-02.mp3`,
-          audioDurationMs: 9999,
-          _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|두 번째 안내 문장입니다.",
-        },
-        {
-          id: 2,
-          videoStartMs: 3000,
-          startMs: 3000,
-          endMs: 5000,
-          text: "세 번째 안내 문장입니다.",
-          audioFile: `narration/${tmpTtsSlug}/ins_src_1_0.mp3`,
-          audioDurationMs: 9999,
-          _ttsSig: "ko-KR-SunHiNeural|+5%|+0Hz|세 번째 안내 문장입니다.",
-        },
-        {
-          id: 3,
-          videoStartMs: 6000,
-          startMs: 6000,
-          endMs: 8000,
-          text: "반복되는 동일 문장 테스트입니다.",
-        },
-        {
-          id: 4,
-          videoStartMs: 9000,
-          startMs: 9000,
-          endMs: 11000,
-          text: "반복되는 동일 문장 테스트입니다.",
-        },
-      ],
-    };
-    fs.writeFileSync(narPath, JSON.stringify(corruptedNar, null, 2), "utf-8");
-    assert(
-      hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, corruptedNar as any) === true,
-      "hasCorruptedOrMissingNarrationAudio detects legacy slot-shift/missing/mismatched audio"
-    );
-
-    const after2 = runSynth();
-    assert(
-      hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, after2 as any) === false,
-      "hasCorruptedOrMissingNarrationAudio clears after TTS hash repair"
-    );
-    const renderRunnerGuardSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "renderRunner.ts"), "utf-8");
-    assert(
-      renderRunnerGuardSrc.includes("hasCorruptedOrMissingNarrationAudio"),
-      "renderRunner.ts wires shared hasCorruptedOrMissingNarrationAudio before Remotion render"
-    );
-    const b1 = path.basename(String(after2.cues[0].audioFile || ""));
-    const b2 = path.basename(String(after2.cues[1].audioFile || ""));
-    const b3 = path.basename(String(after2.cues[2].audioFile || ""));
-    const b4 = path.basename(String(after2.cues[3].audioFile || ""));
-    assert(/^tts-[0-9a-f]{12}\.mp3$/.test(b1), `repaired cue #1 must be tts-<12hex>.mp3, got ${b1}`);
-    assert(/^ins_tts-[0-9a-f]{12}\.mp3$/.test(b2), `inserted cue #2 must preserve ins_ prefix, got ${b2}`);
-    assert(b3 === b4 && /^tts-[0-9a-f]{12}\.mp3$/.test(b3), `duplicate text cues must share identical hash file (${b3} vs ${b4})`);
-    for (const c of after2.cues) {
-      const mp3Path = path.join(tmpTtsAudioDir, path.basename(String(c.audioFile)));
-      const realMs = probeDurMs(mp3Path);
+      const after2 = runSynth();
       assert(
-        realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
-        `repaired duration mismatch for ${c.audioFile}: real=${realMs}ms json=${c.audioDurationMs}ms`
+        hasCorruptedOrMissingNarrationAudio(tmpTtsSlug, after2 as any) === false,
+        "hasCorruptedOrMissingNarrationAudio clears after TTS hash repair"
       );
+      const b1 = path.basename(String(after2.cues[0].audioFile || ""));
+      const b2 = path.basename(String(after2.cues[1].audioFile || ""));
+      const b3 = path.basename(String(after2.cues[2].audioFile || ""));
+      const b4 = path.basename(String(after2.cues[3].audioFile || ""));
+      assert(/^tts-[0-9a-f]{12}\.mp3$/.test(b1), `repaired cue #1 must be tts-<12hex>.mp3, got ${b1}`);
+      assert(/^ins_tts-[0-9a-f]{12}\.mp3$/.test(b2), `inserted cue #2 must preserve ins_ prefix, got ${b2}`);
+      assert(b3 === b4 && /^tts-[0-9a-f]{12}\.mp3$/.test(b3), `duplicate text cues must share identical hash file (${b3} vs ${b4})`);
+      for (const c of after2.cues) {
+        const mp3Path = path.join(tmpTtsAudioDir, path.basename(String(c.audioFile)));
+        const realMs = probeDurMs(mp3Path);
+        assert(
+          realMs > 0 && Math.abs(realMs - Number(c.audioDurationMs || 0)) <= 150,
+          `repaired duration mismatch for ${c.audioFile}: real=${realMs}ms json=${c.audioDurationMs}ms`
+        );
+      }
+    } else {
+      console.log(`  ⚠️ edge_tts(${hasPythonEdgeTts}) or ffprobe(${hasFfprobe}) unavailable — skipping live synthesis portion of [16/16]`);
     }
   } finally {
     fs.rmSync(tmpTtsDir, { recursive: true, force: true });
