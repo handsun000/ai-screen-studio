@@ -154,12 +154,28 @@ export interface VideoMergeResult {
 export interface ActiveMergeJobState {
   outputSlug: string;
   slugs: string[];
+  mergeMode?: "single" | "chapters";
   status: "running" | "completed" | "stopped" | "failed";
   percent: number;
   stage: string;
   startTime: number;
   endTime?: number;
   error?: string;
+  logs?: string[];
+  outputSizeBytes?: number;
+}
+
+function appendMergeJobLog(job: ActiveMergeJobState | null, percent: number, stage: string): void {
+  if (!job || !stage) return;
+  const cleanStage = String(stage).trim();
+  if (!cleanStage) return;
+  if (!Array.isArray(job.logs)) job.logs = [];
+  const line = `[${Math.max(0, Math.min(100, Math.round(percent)))}%] ${cleanStage}`;
+  if (job.logs[job.logs.length - 1] === line) return;
+  job.logs.push(line);
+  if (job.logs.length > 200) {
+    job.logs.splice(0, job.logs.length - 200);
+  }
 }
 
 let activeMergeChild: ChildProcess | null = null;
@@ -182,7 +198,12 @@ function killChildProcessTree(child: ChildProcess | null) {
 }
 
 export function getActiveMergeStatus(): ActiveMergeJobState | null {
-  return activeMergeJob ? { ...activeMergeJob } : null;
+  if (!activeMergeJob) return null;
+  return {
+    ...activeMergeJob,
+    slugs: Array.isArray(activeMergeJob.slugs) ? [...activeMergeJob.slugs] : [],
+    logs: Array.isArray(activeMergeJob.logs) ? [...activeMergeJob.logs] : [],
+  };
 }
 
 export function stopActiveMerge(): { stopped: boolean; state: ActiveMergeJobState | null } {
@@ -193,6 +214,7 @@ export function stopActiveMerge(): { stopped: boolean; state: ActiveMergeJobStat
   activeMergeJob.status = "stopped";
   activeMergeJob.stage = "사용자에 의해 영상 병합이 중지되었습니다.";
   activeMergeJob.endTime = Date.now();
+  appendMergeJobLog(activeMergeJob, activeMergeJob.percent, activeMergeJob.stage);
   const child = activeMergeChild;
   activeMergeChild = null;
   killChildProcessTree(child);
@@ -4112,10 +4134,12 @@ export async function mergeRenderedVideos(options: {
   activeMergeJob = {
     outputSlug: targetSlug,
     slugs: rawSlugs,
+    mergeMode: options.mergeMode === "chapters" ? "chapters" : "single",
     status: "running",
     percent: 3,
     stage: "병합 작업 초기화 중...",
     startTime: Date.now(),
+    logs: ["[3%] 병합 작업 초기화 중..."],
   };
 
   const reportProgress = (percent: number, stage: string) => {
@@ -4123,6 +4147,7 @@ export async function mergeRenderedVideos(options: {
     if (activeMergeJob && activeMergeJob.status === "running") {
       activeMergeJob.percent = clamped;
       activeMergeJob.stage = stage;
+      appendMergeJobLog(activeMergeJob, clamped, stage);
     }
     options.onProgress?.(clamped, stage);
   };
@@ -4164,6 +4189,9 @@ export async function mergeRenderedVideos(options: {
       // Case 1 (neither has slide) & Case 3 (mixed): single
       effectiveMode = allHaveSlides ? "chapters" : "single";
     }
+    if (activeMergeJob) {
+      activeMergeJob.mergeMode = effectiveMode;
+    }
     console.log(`[Video Merge] 병합 모드: ${effectiveMode.toUpperCase()} (${options.mergeMode || "auto"} 요청)`);
 
     let mergeResult: VideoMergeResult;
@@ -4197,7 +4225,9 @@ export async function mergeRenderedVideos(options: {
       activeMergeJob.status = "completed";
       activeMergeJob.percent = 100;
       activeMergeJob.stage = `'${targetSlug}' 영상 병합 완료`;
+      activeMergeJob.outputSizeBytes = mergeResult.fileSizeBytes;
       activeMergeJob.endTime = Date.now();
+      appendMergeJobLog(activeMergeJob, 100, activeMergeJob.stage);
     }
     reportProgress(100, `'${targetSlug}' 영상 병합 완료`);
     return mergeResult;
@@ -4209,6 +4239,7 @@ export async function mergeRenderedVideos(options: {
         : err?.message || "영상 병합 실패";
       activeMergeJob.error = err?.message;
       activeMergeJob.endTime = Date.now();
+      appendMergeJobLog(activeMergeJob, activeMergeJob.percent, activeMergeJob.stage);
     }
     throw err;
   } finally {

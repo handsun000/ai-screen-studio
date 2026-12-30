@@ -1087,9 +1087,11 @@ export async function ensureSyncedPureBody(slug: string): Promise<void> {
   if (fs.existsSync(narrationPath)) {
     try {
       const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
-      const isUnshifted = Boolean(nar?._cuesAreUnshiftedBody || !nar?.introBakedIntoVideo);
-      introBaked = Boolean(nar?.introBakedIntoVideo);
-      prevBakedMs = isUnshifted ? 0 : Number(nar?.bakedIntroDurationMs || 0);
+      const prevVideoIntroMs = nar?.introBakedIntoVideo
+        ? Math.max(0, Number(nar?.bakedIntroDurationMs || 0))
+        : Math.max(0, Number(nar?._prevVideoBakedIntroMs || 0));
+      introBaked = prevVideoIntroMs > 0;
+      prevBakedMs = prevVideoIntroMs;
     } catch {}
   }
 
@@ -1215,6 +1217,7 @@ export async function bakeOpeningSlideIntoRecording(
   const narration: NarrationFile & {
     _bakedSlideSig?: string;
     _cuesAreUnshiftedBody?: boolean;
+    _prevVideoBakedIntroMs?: number;
     mergedFromSlugs?: string[];
   } = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
 
@@ -1246,17 +1249,23 @@ export async function bakeOpeningSlideIntoRecording(
     fs.copyFileSync(momentsPath, bodyMomentsPath);
   }
   const isUnshiftedCues = Boolean(narration._cuesAreUnshiftedBody || !narration.introBakedIntoVideo);
-  const prevBakedMs = isUnshiftedCues ? 0 : Number(narration.bakedIntroDurationMs || 0);
+  const prevCueOffsetMs = isUnshiftedCues ? 0 : Math.max(0, Number(narration.bakedIntroDurationMs || 0));
+  const prevVideoIntroMs = options?.isNewRecording
+    ? 0
+    : narration.introBakedIntoVideo
+      ? Math.max(0, Number(narration.bakedIntroDurationMs || 0))
+      : Math.max(0, Number(narration._prevVideoBakedIntroMs || 0));
+  const hadBakedVideoIntro = prevVideoIntroMs > 0;
 
   // 만약 사용자가 구간 잘라내기(cutVideoSegment)로 recording.mp4 / moments.json을 편집한 상태라면,
   // .body_sync_needed 마커 또는 실제 길이 불일치 시에만 1회 본문(recording.body.mp4)으로 동기화
   // (기존 recording.orig.mp4 존재 여부 체크로 매 대본 저장마다 전체 재인코딩되던 병목 제거)
   const bodySyncFlagPath = path.join(sDir, ".body_sync_needed");
   const hasSyncMarker = fs.existsSync(bodySyncFlagPath);
-  if (narration.introBakedIntoVideo && prevBakedMs > 500) {
+  if (hadBakedVideoIntro && prevVideoIntroMs > 500) {
     const recProbe = probeVideoMetaQuick(recMp4Path);
     const bodyProbe = probeVideoMetaQuick(bodyMp4Path);
-    const prevBakedSec = Number((prevBakedMs / 1000).toFixed(3));
+    const prevBakedSec = Number((prevVideoIntroMs / 1000).toFixed(3));
     const recEqualsBody =
       fs.existsSync(bodyMp4Path) && Math.abs(recProbe.durationSec - bodyProbe.durationSec) <= 0.35;
     const bodyDurationMismatch = Math.abs(recProbe.durationSec - prevBakedSec - bodyProbe.durationSec) > 0.35;
@@ -1306,11 +1315,11 @@ export async function bakeOpeningSlideIntoRecording(
             calibratedToVideoDurationMs: newBodyDurMs,
           } as any,
           moments: (curMoments.moments || [])
-            .filter((m) => Number(m.timestamp || 0) >= prevBakedMs - 100)
+            .filter((m) => Number(m.timestamp || 0) >= prevVideoIntroMs - 100)
             .map((m, idx) => ({
               ...m,
               id: idx + 1,
-              timestamp: Math.max(0, Math.round(Number(m.timestamp || 0) - prevBakedMs)),
+              timestamp: Math.max(0, Math.round(Number(m.timestamp || 0) - prevVideoIntroMs)),
             })),
         };
         fs.writeFileSync(bodyMomentsPath, JSON.stringify(syncedBodyMoments, null, 2), "utf-8");
@@ -1326,17 +1335,19 @@ export async function bakeOpeningSlideIntoRecording(
 
   // 만약 사용자가 오프닝 목차 슬라이드를 비활성화한 경우 순수 본문으로 복원
   if (narration.showIntroToc === false || narration.introToc?.enabled === false || !narration.introToc) {
-    if (narration.introBakedIntoVideo) {
+    if (narration.introBakedIntoVideo || hadBakedVideoIntro) {
       linkOrCopyFileSafe(bodyMp4Path, recMp4Path);
       fs.copyFileSync(bodyMomentsPath, momentsPath);
       syncPublicRecording(slug, recMp4Path);
       narration.introBakedIntoVideo = false;
       narration.bakedIntroDurationMs = 0;
       delete narration._bakedSlideSig;
+      delete narration._cuesAreUnshiftedBody;
+      delete narration._prevVideoBakedIntroMs;
       narration.cues = (narration.cues || []).map((c, idx) => {
         if (idx === 0) return c;
-        const vStart = Math.max(0, Number(c.videoStartMs ?? c.startMs ?? 0) - prevBakedMs);
-        const vEnd = Math.max(vStart + 400, Number(c.videoEndMs ?? c.endMs ?? vStart + 2500) - prevBakedMs);
+        const vStart = Math.max(0, Number(c.videoStartMs ?? c.startMs ?? 0) - prevCueOffsetMs);
+        const vEnd = Math.max(vStart + 400, Number(c.videoEndMs ?? c.endMs ?? vStart + 2500) - prevCueOffsetMs);
         return { ...c, videoStartMs: vStart, videoEndMs: vEnd };
       });
       fs.writeFileSync(narrationPath, JSON.stringify(narration, null, 2), "utf-8");
@@ -1345,12 +1356,12 @@ export async function bakeOpeningSlideIntoRecording(
         stdio: "ignore",
         windowsHide: true,
       });
-      if (prevBakedMs > 0 && fs.existsSync(editPlanPath)) {
+      if (prevVideoIntroMs > 0 && fs.existsSync(editPlanPath)) {
         try {
           const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
           if (Array.isArray(ep?.blurRegions) && ep.blurRegions.length > 0) {
             const maxBodyMs = Number(bodyMoments?.metadata?.totalDurationMs || 0) || undefined;
-            ep.blurRegions = shiftBlurRegionsByMs(ep.blurRegions, -prevBakedMs, maxBodyMs);
+            ep.blurRegions = shiftBlurRegionsByMs(ep.blurRegions, -prevVideoIntroMs, maxBodyMs);
             fs.writeFileSync(editPlanPath, JSON.stringify(ep, null, 2), "utf-8");
           }
         } catch {}
@@ -1398,7 +1409,7 @@ export async function bakeOpeningSlideIntoRecording(
   if (
     !options?.force &&
     narration.introBakedIntoVideo &&
-    prevBakedMs === introDurationMs &&
+    prevVideoIntroMs === introDurationMs &&
     narration._bakedSlideSig === nextSlideSig
   ) {
     return {
@@ -1530,7 +1541,7 @@ export async function bakeOpeningSlideIntoRecording(
     } catch {}
   } else {
     try {
-      await ensureRenderedBaseVideo(slug, prevBakedMs);
+      await ensureRenderedBaseVideo(slug, prevVideoIntroMs);
     } catch (e) {
       console.warn(`[FastRenderBase] '${slug}' 베이스 비디오 준비 경고:`, e);
     }
@@ -1550,8 +1561,8 @@ export async function bakeOpeningSlideIntoRecording(
         effectiveDeltaMs: 0,
       };
     }
-    const baseStart = Math.max(0, Number(c.videoStartMs ?? c.startMs ?? 0) - prevBakedMs);
-    const baseEnd = Math.max(baseStart + 400, Number(c.videoEndMs ?? c.endMs ?? baseStart + 2500) - prevBakedMs);
+    const baseStart = Math.max(0, Number(c.videoStartMs ?? c.startMs ?? 0) - prevCueOffsetMs);
+    const baseEnd = Math.max(baseStart + 400, Number(c.videoEndMs ?? c.endMs ?? baseStart + 2500) - prevCueOffsetMs);
     const shiftedStart = baseStart + introDurationMs;
     const shiftedEnd = baseEnd + introDurationMs;
     const nextCue: any = {
@@ -1560,10 +1571,10 @@ export async function bakeOpeningSlideIntoRecording(
       videoEndMs: shiftedEnd,
     };
     if (typeof c.holdStartVideoMs === "number") {
-      nextCue.holdStartVideoMs = Math.max(0, c.holdStartVideoMs - prevBakedMs) + introDurationMs;
+      nextCue.holdStartVideoMs = Math.max(0, c.holdStartVideoMs - prevCueOffsetMs) + introDurationMs;
     }
     if (typeof c.holdEndVideoMs === "number") {
-      nextCue.holdEndVideoMs = Math.max(0, c.holdEndVideoMs - prevBakedMs) + introDurationMs;
+      nextCue.holdEndVideoMs = Math.max(0, c.holdEndVideoMs - prevCueOffsetMs) + introDurationMs;
     }
     return nextCue;
   });
@@ -1572,11 +1583,12 @@ export async function bakeOpeningSlideIntoRecording(
   narration.bakedIntroDurationMs = introDurationMs;
   narration._bakedSlideSig = nextSlideSig;
   delete narration._cuesAreUnshiftedBody;
+  delete narration._prevVideoBakedIntroMs;
   narration.updatedAt = new Date().toISOString();
   fs.writeFileSync(narrationPath, JSON.stringify(narration, null, 2), "utf-8");
 
   // 6. edit-plan.json 줌 세그먼트 보존(또는 최초 생성) 및 타임워프(timeRegions) 동기화
-  if (prevBakedMs <= 0 || !fs.existsSync(editPlanPath)) {
+  if (prevVideoIntroMs <= 0 || !fs.existsSync(editPlanPath)) {
     spawnSync("python", [path.join(ROOT_DIR, "scripts", "build-edit-plan.py"), slug, "--keep-last"], {
       cwd: ROOT_DIR,
       stdio: "ignore",
@@ -1591,8 +1603,8 @@ export async function bakeOpeningSlideIntoRecording(
     } catch {}
   }
   const planFps = Number(editPlan?.fps || 60);
-  if (prevBakedMs > 0 && editPlan && Array.isArray(editPlan.segments) && introDurationMs !== prevBakedMs) {
-    const deltaFrames = Math.round(((introDurationMs - prevBakedMs) / 1000) * planFps);
+  if (prevVideoIntroMs > 0 && editPlan && Array.isArray(editPlan.segments) && introDurationMs !== prevVideoIntroMs) {
+    const deltaFrames = Math.round(((introDurationMs - prevVideoIntroMs) / 1000) * planFps);
     editPlan.segments = editPlan.segments.map((seg: any) => ({
       ...seg,
       startFrame: Math.max(0, Number(seg.startFrame || 0) + deltaFrames),
@@ -1609,8 +1621,8 @@ export async function bakeOpeningSlideIntoRecording(
   fs.writeFileSync(narrationPath, JSON.stringify(narration, null, 2), "utf-8");
 
   if (editPlan) {
-    if (Array.isArray(editPlan.blurRegions) && editPlan.blurRegions.length > 0 && introDurationMs !== prevBakedMs) {
-      editPlan.blurRegions = shiftBlurRegionsByMs(editPlan.blurRegions, introDurationMs - prevBakedMs, newTotalMs);
+    if (Array.isArray(editPlan.blurRegions) && editPlan.blurRegions.length > 0 && introDurationMs !== prevVideoIntroMs) {
+      editPlan.blurRegions = shiftBlurRegionsByMs(editPlan.blurRegions, introDurationMs - prevVideoIntroMs, newTotalMs);
     }
     editPlan.narration = narration;
     editPlan.timeRegions = timeRegions;

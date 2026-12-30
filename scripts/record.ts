@@ -5953,6 +5953,7 @@ async function main() {
           staleNar.bakedIntroDurationMs = 0;
           staleNar._cuesAreUnshiftedBody = true;
           delete staleNar._bakedSlideSig;
+          delete staleNar._prevVideoBakedIntroMs;
           fs.writeFileSync(existingNarPath, JSON.stringify(staleNar, null, 2), "utf-8");
         }
       } catch {}

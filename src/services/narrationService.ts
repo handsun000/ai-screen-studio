@@ -1271,6 +1271,10 @@ ${JSON.stringify(
     text: generatedLines[i] || w.fallbackLine,
   }));
 
+  const prevVideoBakedIntroMs = existing?.introBakedIntoVideo
+    ? Math.max(0, Number(existing.bakedIntroDurationMs || 0))
+    : Math.max(0, Number((existing as any)?._prevVideoBakedIntroMs || 0));
+
   const narrationFile: NarrationFile = {
     slug,
     voice,
@@ -1290,6 +1294,9 @@ ${JSON.stringify(
     cues,
   };
   (narrationFile as any)._cuesAreUnshiftedBody = true;
+  if (prevVideoBakedIntroMs > 0) {
+    (narrationFile as any)._prevVideoBakedIntroMs = prevVideoBakedIntroMs;
+  }
 
   saveNarrationFile(slug, narrationFile);
 
@@ -1650,6 +1657,13 @@ export function saveNarrationFile(slug: string, narration: NarrationFile): Narra
   }
   if (narration.bakedIntroDurationMs === undefined && existingDisk?.bakedIntroDurationMs !== undefined) {
     narration.bakedIntroDurationMs = existingDisk.bakedIntroDurationMs;
+  }
+  if (
+    narration.introBakedIntoVideo === false &&
+    (narration as any)._prevVideoBakedIntroMs === undefined &&
+    Number((existingDisk as any)?._prevVideoBakedIntroMs || 0) > 0
+  ) {
+    (narration as any)._prevVideoBakedIntroMs = Number((existingDisk as any)._prevVideoBakedIntroMs);
   }
   if (narration.briefHint === undefined && existingDisk?.briefHint) {
     narration.briefHint = existingDisk.briefHint;

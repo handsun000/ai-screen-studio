@@ -230,14 +230,13 @@ const mergeQueue = createMergeQueueController({
   renderScenarioList: () => renderScenarioList(),
   fetchScenarios: () => fetchScenarios(),
   selectScenario: (slug, mode) => selectScenario(slug, mode),
-  startStudioInlineProgress: (jobType, label) => startStudioInlineProgress(jobType, label),
-  stopStudioInlineProgress: (jobType, ok) => stopStudioInlineProgress(jobType, ok),
   updateRenderUI: (force) => updateRenderUI(force),
   onMergeStarted: () => renderTerminal.markMergeStarted(),
 });
 const toggleScenarioInMergeQueue = (slug) => mergeQueue.toggleScenarioInMergeQueue(slug);
 const renderMergeQueueUI = () => mergeQueue.renderMergeQueueUI();
 const handleStopVideoMerge = () => mergeQueue.handleStopVideoMerge();
+const positionMergeDrawer = () => mergeQueue.positionMergeDrawer();
 
 const videoCutEditor = createVideoCutEditorController({
   getCurrentRawVideoTimeSec: () => getCurrentRawVideoTimeSec(),
@@ -315,8 +314,6 @@ const brandToc = createBrandTocController({
   stopRealtimeHoldAndAudio: (keep) => stopRealtimeHoldAndAudio(keep),
   releaseVideoFileLock: () => releaseVideoFileLock(),
   restoreVideoFileLockIfReleased: () => restoreVideoFileLockIfReleased(),
-  startStudioInlineProgress: (jobType, label) => startStudioInlineProgress(jobType, label),
-  stopStudioInlineProgress: (jobType, ok) => stopStudioInlineProgress(jobType, ok),
   updateRenderUI: (force) => updateRenderUI(force),
   onMergeStarted: () => renderTerminal.markMergeStarted(),
 });
@@ -455,6 +452,9 @@ function switchTab(tabId) {
   const isTerminal = tabId === "tab-terminal";
   if (gridEl) {
     gridEl.classList.toggle("terminal-fullscreen", isTerminal);
+  }
+  if (isTerminal) {
+    mergeQueue.toggleMergeDrawer(false);
   }
   if (expandBtn && gridEl) {
     const isCollapsed = gridEl.classList.contains("library-collapsed");
@@ -676,40 +676,82 @@ async function handleApplyUnappliedNarration() {
   const applyBtn = document.getElementById("btn-apply-unapplied-narration");
   const prevSec = videoPlayer && Number.isFinite(videoPlayer.currentTime) ? videoPlayer.currentTime : 0;
   const needsSlideBake = Boolean(unappliedNarrationState.needsSlideBake);
+  const rInfo = unappliedNarrationState.renderInfo || {};
+  const needsBlurRender = Boolean(rInfo.blurOutdated);
+  const needsNarrationSync = Boolean(
+    unappliedNarrationState.dirty || rInfo.hasUnsynthesizedCues || !needsBlurRender
+  );
 
   if (applyBtn) {
     applyBtn.disabled = true;
-    applyBtn.innerHTML = `${uiIcon("clock")}<span>영상·음성·슬라이드 반영 중...</span>`;
+    applyBtn.innerHTML = needsBlurRender
+      ? `${uiIcon("clock")}<span>${needsNarrationSync ? "대본 반영 및 " : ""}블러 렌더링 시작 중...</span>`
+      : `${uiIcon("clock")}<span>영상·음성·슬라이드 반영 중...</span>`;
   }
   stopRealtimeHoldAndAudio();
   if (typeof releaseVideoFileLock === "function") {
     await releaseVideoFileLock();
   }
 
+  let renderTriggered = false;
   try {
-    const narration = collectNarrationFromUI({ sortByStartTime: true });
-    const res = await fetch(`/api/narration/${slug}/save`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        narration,
-        synthesize: true,
-        bakeSlide: needsSlideBake,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "반영 실패");
-
     const details = scenarioDetailsCache[slug];
-    if (details) {
-      markLocalScenarioMutation(slug);
-      if (data.narration) details.narration = data.narration;
-      if (data.moments) details.moments = data.moments;
-      if (data.editPlan) details.editPlan = data.editPlan;
-      syncScenarioTimelineInMemory(details);
-      if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
-        loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+    if (needsNarrationSync) {
+      const narration = collectNarrationFromUI({ sortByStartTime: true });
+      const res = await fetch(`/api/narration/${slug}/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          narration,
+          synthesize: true,
+          bakeSlide: needsSlideBake,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "반영 실패");
+
+      if (details) {
+        markLocalScenarioMutation(slug);
+        if (data.narration) details.narration = data.narration;
+        if (data.moments) details.moments = data.moments;
+        if (data.editPlan) details.editPlan = data.editPlan;
+        syncScenarioTimelineInMemory(details);
+        if (typeof loadBlurRegionsForScenario === "function" && !(typeof isBlurEditingBusy === "function" && isBlurEditingBusy())) {
+          loadBlurRegionsForScenario(slug, details.editPlan?.blurRegions);
+        }
       }
+    }
+
+    if (needsBlurRender) {
+      const fpsSelectEl = document.getElementById("render-fps-select");
+      const targetFps = fpsSelectEl && fpsSelectEl.value === "60" ? 60 : 30;
+      const rRes = await fetch("/api/render/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, fps: targetFps }),
+      });
+      const rData = await rRes.json();
+      if (!rRes.ok) throw new Error(rData.error || "블러 적용 렌더링 시작 실패");
+      if (rData.task) {
+        if (rData.task.status === "running" || !activeRenderTask) {
+          activeRenderTask = rData.task;
+        }
+        updateRenderUI(true);
+      }
+      renderTriggered = true;
+      unappliedNarrationState.dirty = false;
+      unappliedNarrationState.needsSlideBake = false;
+      unappliedNarrationState.reason = "";
+      unappliedNarrationState.dismissed = true;
+      updatePlayerStatusAndModeBadges(details, unappliedNarrationState.renderInfo);
+      if (needsNarrationSync) {
+        renderNarrationStudio(details);
+        renderTimelineVisual(details);
+        renderMomentsStepList(details);
+        updateJsonViewer("narration");
+      }
+      fetchScenarios();
+      return;
     }
 
     await clearNarrationUnapplied();
@@ -732,9 +774,16 @@ async function handleApplyUnappliedNarration() {
     showAppAlert(`변경 사항 영상 반영 오류: ${err.message}`);
   } finally {
     restoreVideoFileLockIfReleased();
-    if (applyBtn) {
+    if (applyBtn && !renderTriggered) {
+      const curInfo = unappliedNarrationState.renderInfo || {};
+      const curNeedsBlur = Boolean(curInfo.blurOutdated);
+      const curIsBlurOnly = curNeedsBlur && !unappliedNarrationState.dirty && !curInfo.hasUnsynthesizedCues;
       applyBtn.disabled = false;
-      applyBtn.innerHTML = `${uiIcon("zap")}<span>지금 영상에 즉시 반영</span>`;
+      applyBtn.innerHTML = curIsBlurOnly
+        ? `<span>🎬 블러 적용 MP4 렌더링</span>`
+        : curNeedsBlur
+          ? `${uiIcon("zap")}<span>대본 반영 후 블러 MP4 렌더링</span>`
+          : `${uiIcon("zap")}<span>지금 영상에 즉시 반영</span>`;
     }
   }
 }
@@ -877,16 +926,26 @@ function updatePlayerStatusAndModeBadges(details, renderInfo = null) {
         (hasUnsynthesized
           ? "아직 음성(TTS)이 합성되지 않은 대본 구간이 있습니다."
           : rInfo.outdatedReason || "대본·슬라이드 수정 사항이 아직 최종 영상에 반영되지 않았습니다.");
+      const needsBlurRender = Boolean(rInfo.blurOutdated);
+      const isBlurOnlyOutdated = needsBlurRender && !unappliedNarrationState.dirty && !hasUnsynthesized;
+      const applyBtnLabel = isBlurOnlyOutdated
+        ? "🎬 블러 적용 MP4 렌더링"
+        : needsBlurRender
+          ? "⚡ 대본 반영 후 블러 MP4 렌더링"
+          : "⚡ 지금 영상에 즉시 반영 (TTS·슬라이드 재합성)";
+      const bannerSubText = needsBlurRender
+        ? "변경된 블러 영역을 최종 MP4 영상에 바로 렌더링하여 반영합니다."
+        : "원본·최종 영상 파일에 변경 사항을 즉시 동기화할 수 있습니다.";
       bannerEl.classList.remove("hidden");
       bannerEl.innerHTML = `
         <div class="unapplied-banner-left">
           <span class="unapplied-banner-icon">⚠️</span>
           <span class="unapplied-banner-text" id="narration-unapplied-text">${escapeHtmlAttr(bannerReason)}</span>
-          <span class="unapplied-banner-sub">원본·최종 영상 파일에 변경 사항을 즉시 동기화할 수 있습니다.</span>
+          <span class="unapplied-banner-sub">${escapeHtmlAttr(bannerSubText)}</span>
         </div>
         <div class="unapplied-banner-actions">
           <button type="button" class="btn btn-sm btn-primary" id="btn-apply-unapplied-narration" style="padding:4px 11px;font-size:11.5px;font-weight:700;">
-            ⚡ 지금 영상에 즉시 반영 (TTS·슬라이드 재합성)
+            ${escapeHtmlAttr(applyBtnLabel)}
           </button>
           <button type="button" class="btn btn-sm btn-outline" id="btn-dismiss-unapplied-banner" title="이 알림 닫기" style="padding:4px 8px;font-size:11px;">
             ✕ 닫기
@@ -1122,13 +1181,19 @@ function bindEvents() {
   if (btnCollapseLibrary) {
     btnCollapseLibrary.addEventListener("click", () => {
       applyLibraryCollapsed(true);
-      requestAnimationFrame(autoFitStudioLeftWidth);
+      requestAnimationFrame(() => {
+        autoFitStudioLeftWidth();
+        positionMergeDrawer();
+      });
     });
   }
   if (btnExpandLibrary) {
     btnExpandLibrary.addEventListener("click", () => {
       applyLibraryCollapsed(false);
-      requestAnimationFrame(autoFitStudioLeftWidth);
+      requestAnimationFrame(() => {
+        autoFitStudioLeftWidth();
+        positionMergeDrawer();
+      });
     });
   }
   document.querySelectorAll('[data-tab="tab-scenarios"]').forEach((tabBtn) => {
@@ -1357,6 +1422,11 @@ function bindEvents() {
       const storageDrawer = document.getElementById("storage-optimizer-drawer");
       if (storageDrawer && !storageDrawer.classList.contains("hidden")) {
         toggleStorageDrawer(false);
+        return;
+      }
+      const mergeDrawer = document.getElementById("video-merge-drawer");
+      if (mergeDrawer && !mergeDrawer.classList.contains("hidden")) {
+        mergeQueue.toggleMergeDrawer(false);
         return;
       }
     }

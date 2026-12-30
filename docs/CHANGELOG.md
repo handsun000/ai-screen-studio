@@ -2,6 +2,12 @@
 
 ## v0.4.2 (2026-12-30)
 
+* **후속 패치 (2026-12-30)**:
+  * **AI 대본 재생성 시 블러 이중 시프트(Double-Shift) 버그 수정 (`narrationService.ts`, `slideVideoComposer.ts`, `scripts/record.ts`)**: `generateNarrationScript`에서 기존 영상 오프닝 길이(`_prevVideoBakedIntroMs`)를 보존하고 `bakeOpeningSlideIntoRecording`·`ensureSyncedPureBody`에서 대본 큐 기준점(`prevCueOffsetMs`)과 영상/블러/세그먼트 기준점(`prevVideoIntroMs`)을 분리해 오프닝 길이가 바뀌어도 기존 블러 위치가 1:1 유지되도록 수정 + `test:core [18/18]` 회귀 가드 추가
+  * **본문 기준 블러 변경 감지 & 상단 배너 렌더 분기 (`partialBlurRenderer.ts`, `renderRunner.ts`, `dashboard/app.js`, `scripts/dashboard-server.ts`)**: `areBlurRegionsBodyEqual()` 도입으로 오프닝 길이 변화에 따른 블러 변경 오탐을 제거하고, 실제 블러 변경 시 상단 배너 버튼을 `블러 적용 MP4 렌더링`(`POST /api/render/start`)으로 분기 + `test:core [19/19]` 회귀 가드 추가
+  * **플로팅 챕터 합치기 패널 & `Tab 3` 병합 상세 모니터 통합 (`dashboard/index.html`, `style.css`, `app.js`, `merge-queue.js`, `render-terminal.js`, `brand-toc-editor.js`, `video-cut-editor.js`, `videoEditorService.ts`, `dashboard-server.ts`)**: `#video-merge-drawer`를 좌측 시나리오 라이브러리 우측 플로팅 패널로 분리(목록 높이 100% 유지, `✕`/`Esc` 닫기, 버튼 오버플로우 해소), 패널 내 중복 진행바 제거, 하단 도크 `[상세]` 및 `Tab 3` 5단계 스텝퍼·로그·중지 UI 통합
+  * **사용자 매뉴얼 최신화 (`docs/USER_MANUAL.md`, `docs/USER_MANUAL.html`, `docs/manual-images/06-*.png`, `08-*.png`)**: 신규 플로팅 합치기 패널·`Tab 3` 병합 상세 모니터 스크린샷 교체 및 블러 자동 정렬 안내 반영
+
 1. **내용 해시 기반 불변 TTS 음성 & 자동 복구 가드 (`scripts/synthesize-tts.py`, `narrationService.ts`, `slideVideoComposer.ts`, `renderRunner.ts`)**:
    * 순번 기반 `cue-XX.mp3`를 `tts-<sha1_12>.mp3` / `ins_tts-<sha1_12>.mp3`로 전환해 끼워넣기·컷·되돌리기 시 대본 음성 밀림·겹침을 원천 차단
    * `hasCorruptedOrMissingNarrationAudio()` 공용 가드로 레거시 순번 밀림·누락·길이 불일치를 자동 감지·재합성 복구 및 재녹화 시 stale 오프닝 플래그 초기화(`recEqualsBody` 가드)

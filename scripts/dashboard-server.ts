@@ -127,6 +127,10 @@ function emitStudioJobProgress(
     startTime?: number;
     endTime?: number;
     error?: string;
+    mergeMode?: "single" | "chapters";
+    slugs?: string[];
+    logs?: string[];
+    outputSizeBytes?: number;
   } = {}
 ) {
   studioJobBus.emit("progress", { jobType, slug, percent, stage, done, ...extra });
@@ -1901,10 +1905,12 @@ app.post("/api/scenarios/:slug/blurs", (req: Request, res: Response) => {
       renderTask = renderRunner.startRender(slug, targetFps ? { fps: targetFps } : undefined);
     }
 
+    const renderInfoAfterSave = renderRunner.getRenderInfo(slug);
     res.json({
       success: true,
       blurRegions: editPlan.blurRegions,
-      isOutdatedRender: hasOutMp4,
+      isOutdatedRender: hasOutMp4 && Boolean(renderInfoAfterSave.isOutdated),
+      blurOutdated: Boolean(renderInfoAfterSave.blurOutdated),
       renderStarted: Boolean(renderTask),
       renderTask,
     });
@@ -2616,12 +2622,17 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
       return;
     }
     lastProgressSlug = cleanOutputSlug || "merged-demo";
+    const initMergeMode = mergeMode === "chapters" ? "chapters" : mergeMode === "single" ? "single" : undefined;
+    const initSlugs = slugs.map((s: string) => s.trim());
     emitStudioJobProgress("video-merge", lastProgressSlug, 3, "병합 작업 시작 중...", false, {
       status: "running",
       startTime: startedAt,
+      mergeMode: initMergeMode,
+      slugs: initSlugs,
+      logs: ["[3%] 병합 작업 시작 중..."],
     });
     const result = await mergeRenderedVideos({
-      slugs: slugs.map((s: string) => s.trim()),
+      slugs: initSlugs,
       outputSlug: cleanOutputSlug,
       mergeMode,
       onProgress: (percent, stage) => {
@@ -2630,13 +2641,21 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
         emitStudioJobProgress("video-merge", lastProgressSlug, percent, stage, false, {
           status: "running",
           startTime: st?.startTime || startedAt,
+          mergeMode: st?.mergeMode || initMergeMode,
+          slugs: st?.slugs || initSlugs,
+          logs: st?.logs,
         });
       },
     });
+    const completedSt = getActiveMergeStatus();
     emitStudioJobProgress("video-merge", result.outputSlug, 100, `'${result.outputSlug}' 영상 병합 완료`, true, {
       status: "completed",
-      startTime: startedAt,
-      endTime: Date.now(),
+      startTime: completedSt?.startTime || startedAt,
+      endTime: completedSt?.endTime || Date.now(),
+      mergeMode: completedSt?.mergeMode || initMergeMode,
+      slugs: completedSt?.slugs || initSlugs,
+      logs: completedSt?.logs,
+      outputSizeBytes: result.fileSizeBytes ?? completedSt?.outputSizeBytes,
     });
     res.json(result);
   } catch (err: any) {
@@ -2654,6 +2673,9 @@ app.post("/api/video-edit/merge", async (req: Request, res: Response) => {
         startTime: st?.startTime || startedAt,
         endTime: Date.now(),
         error: err?.message,
+        mergeMode: st?.mergeMode,
+        slugs: st?.slugs,
+        logs: st?.logs,
       }
     );
     console.error("[Video Merge Error]", err);

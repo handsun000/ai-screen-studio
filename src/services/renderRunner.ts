@@ -11,6 +11,7 @@ import {
   synthesizeNarrationAudioAsync,
 } from "./narrationService";
 import {
+  areBlurRegionsBodyEqual,
   areBlurRegionsVisuallyEqual,
   cloneBlurRegionsSnapshot,
   planPartialBlurRender,
@@ -57,6 +58,7 @@ export interface RenderInfo {
   videoUrl?: string;
   downloadUrl?: string;
   isOutdated?: boolean;
+  blurOutdated?: boolean;
   outdatedReason?: string;
   hasUnsynthesizedCues?: boolean;
 }
@@ -225,13 +227,14 @@ class RenderRunner extends EventEmitter {
 
     let hasUnsynthesizedCues = false;
     let narMtimeMs = 0;
+    let narObj: any = null;
     if (fs.existsSync(narrationPath)) {
       try {
         const narStat = fs.statSync(narrationPath);
         narMtimeMs = narStat.mtimeMs;
-        const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
-        if (nar && nar.enabled !== false && Array.isArray(nar.cues) && nar.cues.length > 0) {
-          hasUnsynthesizedCues = nar.cues.some(
+        narObj = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
+        if (narObj && narObj.enabled !== false && Array.isArray(narObj.cues) && narObj.cues.length > 0) {
+          hasUnsynthesizedCues = narObj.cues.some(
             (c: any) => String(c?.text || "").trim().length > 0 && !c.audioFile
           );
         }
@@ -243,6 +246,7 @@ class RenderRunner extends EventEmitter {
         const stat = fs.statSync(outputPath);
         const outMtimeMs = stat.mtimeMs;
         let isOutdated = false;
+        let blurOutdated = false;
         let outdatedReason: string | undefined;
 
         if (hasUnsynthesizedCues) {
@@ -263,49 +267,57 @@ class RenderRunner extends EventEmitter {
           outdatedReason = "나레이션 대본·목차 또는 브랜드 설정이 최종 MP4 생성 이후 변경되었습니다.";
         }
 
-        if (!isOutdated) {
-          try {
-            const baseJsonPath = path.join(rootDir, "data", slug, "rendered.base.json");
-            const baseMp4Path = path.join(rootDir, "data", slug, "rendered.base.mp4");
-            const editPlanPath = path.join(rootDir, "data", slug, "edit-plan.json");
-            if (fs.existsSync(baseJsonPath) && fs.existsSync(editPlanPath)) {
-              const baseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
-              const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
-              if (Array.isArray(baseMeta?.blurRegionsSnapshot)) {
-                if (!areBlurRegionsVisuallyEqual(baseMeta.blurRegionsSnapshot, ep?.blurRegions)) {
-                  isOutdated = true;
-                  outdatedReason = "블러 영역이 변경되어 최종 MP4 재적용이 필요합니다.";
-                }
+        try {
+          const baseJsonPath = path.join(rootDir, "data", slug, "rendered.base.json");
+          const baseMp4Path = path.join(rootDir, "data", slug, "rendered.base.mp4");
+          const editPlanPath = path.join(rootDir, "data", slug, "edit-plan.json");
+          if (fs.existsSync(baseJsonPath) && fs.existsSync(editPlanPath)) {
+            const baseMeta = JSON.parse(fs.readFileSync(baseJsonPath, "utf-8"));
+            const ep = JSON.parse(fs.readFileSync(editPlanPath, "utf-8"));
+            if (Array.isArray(baseMeta?.blurRegionsSnapshot)) {
+              const baseBakedIntroMs = Math.max(0, Number(baseMeta?.bakedIntroDurationMs || 0));
+              const currentBakedIntroMs = narObj?.introBakedIntoVideo
+                ? Math.max(0, Number(narObj.bakedIntroDurationMs || 0))
+                : ep?.narration?.introBakedIntoVideo
+                  ? Math.max(0, Number(ep.narration.bakedIntroDurationMs || 0))
+                  : 0;
+              blurOutdated = !areBlurRegionsBodyEqual(
+                baseMeta.blurRegionsSnapshot,
+                baseBakedIntroMs,
+                ep?.blurRegions,
+                currentBakedIntroMs
+              );
+              if (!isOutdated && blurOutdated) {
+                isOutdated = true;
+                outdatedReason = "블러 영역이 변경되어 최종 MP4 재적용이 필요합니다.";
               }
-              if (!isOutdated && fs.existsSync(narrationPath)) {
-                const nar = JSON.parse(fs.readFileSync(narrationPath, "utf-8"));
-                const narActive =
-                  nar &&
-                  Array.isArray(nar.cues) &&
-                  nar.cues.length > 0 &&
-                  (nar.enabled !== false || nar.showSubtitles !== false);
-                if (narActive) {
-                  if (
-                    typeof baseMeta?.outputNarrationSignature === "string" &&
-                    baseMeta.outputNarrationSignature.length > 0
-                  ) {
-                    const currentSig = computeOutputNarrationSignature(nar, ep, baseMeta.fps || 30);
-                    if (currentSig !== baseMeta.outputNarrationSignature) {
-                      isOutdated = true;
-                      outdatedReason = "대본·자막·브랜드 설정이 최종 MP4와 일치하지 않습니다.";
-                    }
-                  } else if (fs.existsSync(baseMp4Path)) {
-                    const baseStat = fs.statSync(baseMp4Path);
-                    if (baseStat.size === stat.size && Math.abs(stat.mtimeMs - baseStat.mtimeMs) < 5000) {
-                      isOutdated = true;
-                      outdatedReason = "최종 MP4에 대본·자막 합성이 누락되어 재합성이 필요합니다.";
-                    }
+            }
+            if (!isOutdated && narObj) {
+              const narActive =
+                Array.isArray(narObj.cues) &&
+                narObj.cues.length > 0 &&
+                (narObj.enabled !== false || narObj.showSubtitles !== false);
+              if (narActive) {
+                if (
+                  typeof baseMeta?.outputNarrationSignature === "string" &&
+                  baseMeta.outputNarrationSignature.length > 0
+                ) {
+                  const currentSig = computeOutputNarrationSignature(narObj, ep, baseMeta.fps || 30);
+                  if (currentSig !== baseMeta.outputNarrationSignature) {
+                    isOutdated = true;
+                    outdatedReason = "대본·자막·브랜드 설정이 최종 MP4와 일치하지 않습니다.";
+                  }
+                } else if (fs.existsSync(baseMp4Path)) {
+                  const baseStat = fs.statSync(baseMp4Path);
+                  if (baseStat.size === stat.size && Math.abs(stat.mtimeMs - baseStat.mtimeMs) < 5000) {
+                    isOutdated = true;
+                    outdatedReason = "최종 MP4에 대본·자막 합성이 누락되어 재합성이 필요합니다.";
                   }
                 }
               }
             }
-          } catch {}
-        }
+          }
+        } catch {}
 
         return {
           exists: true,
@@ -316,6 +328,7 @@ class RenderRunner extends EventEmitter {
           videoUrl: `/api/rendered-video/${slug}`,
           downloadUrl: `/api/download/${slug}`,
           isOutdated,
+          blurOutdated,
           outdatedReason,
           hasUnsynthesizedCues,
         };

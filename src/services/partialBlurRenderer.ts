@@ -87,6 +87,53 @@ export function areBlurRegionsVisuallyEqual(a?: BlurRegion[], b?: BlurRegion[]):
   return JSON.stringify(stableSortJson(listA)) === JSON.stringify(stableSortJson(listB));
 }
 
+export function normalizeBlurRegionsToBodyTime(
+  regions: BlurRegion[] | undefined,
+  introDurationMs: number
+): BlurRegion[] {
+  if (!Array.isArray(regions)) return [];
+  const offsetMs = Math.max(0, Math.round(Number(introDurationMs) || 0));
+  const offsetSec = offsetMs / 1000;
+  return regions.map((r) => {
+    const next: BlurRegion & { startSec?: number; endSec?: number } = { ...r };
+    const usesMs = r.startMs != null || r.endMs != null;
+    if (usesMs) {
+      if (r.startMs != null && Number(r.startMs) > 0) {
+        next.startMs = Math.max(0, Math.round(Number(r.startMs) - offsetMs));
+      }
+      if (r.endMs != null && Number(r.endMs) > 0) {
+        next.endMs = Math.max(0, Math.round(Number(r.endMs) - offsetMs));
+      }
+    } else if (next.startSec != null || next.endSec != null) {
+      if (next.startSec != null && Number(next.startSec) > 0) {
+        next.startSec = Number(Math.max(0, Number(next.startSec) - offsetSec).toFixed(2));
+      }
+      if (next.endSec != null && Number(next.endSec) > 0) {
+        next.endSec = Number(Math.max(0, Number(next.endSec) - offsetSec).toFixed(2));
+      }
+    }
+    if (Array.isArray(r.keyframes) && r.keyframes.length > 0) {
+      next.keyframes = r.keyframes.map((kf) => ({
+        ...kf,
+        ms: Math.max(0, Math.round(Number(kf?.ms || 0) - offsetMs)),
+      }));
+    }
+    return next;
+  });
+}
+
+export function areBlurRegionsBodyEqual(
+  a: BlurRegion[] | undefined,
+  introAMs: number,
+  b: BlurRegion[] | undefined,
+  introBMs: number
+): boolean {
+  return areBlurRegionsVisuallyEqual(
+    normalizeBlurRegionsToBodyTime(a, introAMs),
+    normalizeBlurRegionsToBodyTime(b, introBMs)
+  );
+}
+
 export function computeNonBlurSignature(params: {
   fps: 30 | 60;
   width?: number;

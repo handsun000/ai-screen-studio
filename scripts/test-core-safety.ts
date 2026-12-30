@@ -26,7 +26,9 @@ import { DEFAULT_GROUPWARE_PROJECTS } from "../src/services/configManager";
 import { listScenarios } from "../src/services/scenarioManager";
 import { computeSmartPostClickWaitMs, ActionRecorderService } from "../src/services/actionRecorderService";
 import { buildAutoLoadingCutRanges } from "../src/services/recorder/loadingUtils";
-import { resolveCoverSlideCopy, ensureSyncedPureBody } from "../src/services/slideVideoComposer";
+import { resolveCoverSlideCopy, ensureSyncedPureBody, bakeOpeningSlideIntoRecording, computeOutputNarrationSignature } from "../src/services/slideVideoComposer";
+import { normalizeBlurRegionsToBodyTime, areBlurRegionsBodyEqual } from "../src/services/partialBlurRenderer";
+import { renderRunner } from "../src/services/renderRunner";
 import { hasCorruptedOrMissingNarrationAudio } from "../src/services/narrationService";
 import type { SelfHealResolutionType } from "../src/services/elementSelfHealer";
 import {
@@ -979,8 +981,363 @@ async function runTests() {
     "verify-sync.ts passes inputProps and exits non-zero on error"
   );
 
+  // 18. Narration regeneration blur-region double-shift guard (_prevVideoBakedIntroMs vs prevCueOffsetMs)
+  console.log("\n[18/18] Checking narration regeneration blur double-shift guard...");
+  const narrationSvcSrc = fs.readFileSync(path.join(ROOT_DIR, "src", "services", "narrationService.ts"), "utf-8");
+  assert(
+    narrationSvcSrc.includes("_prevVideoBakedIntroMs") &&
+      narrationSvcSrc.includes("existing?.introBakedIntoVideo"),
+    "narrationService.ts preserves existing baked video intro as _prevVideoBakedIntroMs across regeneration"
+  );
+  assert(
+    composerSrc.includes("const prevCueOffsetMs =") &&
+      composerSrc.includes("const prevVideoIntroMs =") &&
+      composerSrc.includes("shiftBlurRegionsByMs(editPlan.blurRegions, introDurationMs - prevVideoIntroMs"),
+    "slideVideoComposer.ts separates prevCueOffsetMs (cues) from prevVideoIntroMs (video/blurs/segments)"
+  );
+  assert(
+    recordGuardSrc.includes("delete staleNar._prevVideoBakedIntroMs"),
+    "scripts/record.ts clears stale _prevVideoBakedIntroMs on fresh recordings"
+  );
+
+  const tmpBlurSlug = `tmp-blur-regen-guard-${Date.now()}`;
+  const tmpBlurDir = path.join(ROOT_DIR, "data", tmpBlurSlug);
+  const tmpBlurPubRec = path.join(ROOT_DIR, "public", "recordings", `${tmpBlurSlug}.mp4`);
+  const tmpBlurPubNar = path.join(ROOT_DIR, "public", "narration", tmpBlurSlug);
+  const tmpBrandHost = "tmp-guard-local.invalid";
+  const tmpBrandDir = path.join(ROOT_DIR, "data", "_site_brands", tmpBrandHost);
+  const tmpBrandPubDir = path.join(ROOT_DIR, "public", "assets", "sites", tmpBrandHost);
+  const tmpBrandDashDir = path.join(ROOT_DIR, "dashboard", "assets", "sites", tmpBrandHost);
+  const hasFfmpegBin = spawnSync("ffmpeg", ["-version"], { encoding: "utf-8", windowsHide: true }).status === 0;
+  let hasPlaywrightChromium = false;
+  try {
+    const pw = require("playwright");
+    const execPath = pw?.chromium?.executablePath?.();
+    hasPlaywrightChromium = Boolean(execPath && fs.existsSync(execPath));
+  } catch {
+    hasPlaywrightChromium = false;
+  }
+
+  try {
+    if (hasFfmpegBin && hasPlaywrightChromium) {
+      fs.mkdirSync(tmpBlurDir, { recursive: true });
+      fs.mkdirSync(tmpBrandDir, { recursive: true });
+      const recPath = path.join(tmpBlurDir, "recording.mp4");
+      const bodyPath = path.join(tmpBlurDir, "recording.body.mp4");
+      const ffRes = spawnSync(
+        "ffmpeg",
+        ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=10:r=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", recPath],
+        { encoding: "utf-8", windowsHide: true }
+      );
+      assert(ffRes.status === 0 && fs.existsSync(recPath), "ffmpeg generated 10s test clip for [18/18]");
+      fs.copyFileSync(recPath, bodyPath);
+
+      const mockBrand = {
+        hostKey: tmpBrandHost,
+        originUrl: `https://${tmpBrandHost}/`,
+        siteName: "테스트 포털",
+        manualBadge: "사용 매뉴얼",
+        tagline: "",
+        primaryColor: "#2563EB",
+        secondaryColor: "#1D4ED8",
+        accentColor: "#60A5FA",
+        logoUrl: "",
+        heroThumbUrl: "",
+        createdAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(tmpBrandDir, "brand.json"), JSON.stringify(mockBrand, null, 2), "utf-8");
+
+      const bodyMoments = {
+        metadata: {
+          url: `https://${tmpBrandHost}/`,
+          viewportWidth: 320,
+          viewportHeight: 180,
+          totalDurationMs: 10000,
+          recordingStart: new Date().toISOString(),
+        },
+        moments: [
+          { id: 1, planStepIndex: 1, type: "click", timestamp: 2000, description: "첫 클릭" },
+          { id: 2, planStepIndex: 2, type: "click", timestamp: 6000, description: "둘째 클릭" },
+        ],
+      };
+      fs.writeFileSync(path.join(tmpBlurDir, "moments.json"), JSON.stringify(bodyMoments, null, 2), "utf-8");
+      fs.writeFileSync(path.join(tmpBlurDir, "moments.body.json"), JSON.stringify(bodyMoments, null, 2), "utf-8");
+
+      const oldBakedIntroMs = 15000;
+      const bodyBlurStartMs = 3000;
+      const bodyBlurEndMs = 7000;
+      const bodyCue2StartMs = 2000;
+      const bodyCue2EndMs = 5000;
+
+      // Pre-existing edit-plan whose blurRegion is aligned to oldBakedIntroMs (15000ms) + body (3000..7000ms)
+      fs.writeFileSync(
+        path.join(tmpBlurDir, "edit-plan.json"),
+        JSON.stringify(
+          {
+            fps: 30,
+            totalDurationFrames: 750,
+            rawDurationFrames: 750,
+            defaultZoom: 1,
+            segments: [{ momentId: 1, startFrame: 510, endFrame: 540, speed: 1, zoom: 1.1 }],
+            blurRegions: [
+              {
+                id: "blur-test-1",
+                name: "테스트 블러",
+                x: 20,
+                y: 20,
+                width: 80,
+                height: 30,
+                startMs: oldBakedIntroMs + bodyBlurStartMs,
+                endMs: oldBakedIntroMs + bodyBlurEndMs,
+                blurRadius: 6,
+                style: "frosted",
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        "utf-8"
+      );
+
+      // Simulate narration.json immediately after generateNarrationScript():
+      // body-relative unshifted cues + _prevVideoBakedIntroMs preserved from prior baked video
+      fs.writeFileSync(
+        path.join(tmpBlurDir, "narration.json"),
+        JSON.stringify(
+          {
+            slug: tmpBlurSlug,
+            voice: "ko-KR-SunHiNeural",
+            rate: "+5%",
+            pitch: "+0Hz",
+            style: "manual",
+            enabled: true,
+            showSubtitles: true,
+            showIntroToc: true,
+            introToc: {
+              enabled: true,
+              badge: "테스트 매뉴얼",
+              title: "블러 이중 시프트 방지 테스트",
+              summary: "요약",
+              items: [{ title: "항목 1", description: "설명 1" }],
+              siteBrand: mockBrand,
+            },
+            siteBrand: mockBrand,
+            introBakedIntoVideo: false,
+            bakedIntroDurationMs: 0,
+            _cuesAreUnshiftedBody: true,
+            _prevVideoBakedIntroMs: oldBakedIntroMs,
+            cues: [
+              { id: 1, startMs: 0, endMs: 4000, videoStartMs: 0, videoEndMs: 4000, isIntro: true, text: "오프닝", audioDurationMs: 4500 },
+              { id: 2, startMs: bodyCue2StartMs, endMs: bodyCue2EndMs, videoStartMs: bodyCue2StartMs, videoEndMs: bodyCue2EndMs, isIntro: false, text: "본문 안내" },
+            ],
+          },
+          null,
+          2
+        ),
+        "utf-8"
+      );
+
+      const bakedRes = await bakeOpeningSlideIntoRecording(tmpBlurSlug, { force: true });
+      const epAfterBake = JSON.parse(fs.readFileSync(path.join(tmpBlurDir, "edit-plan.json"), "utf-8"));
+      const narAfterBake = JSON.parse(fs.readFileSync(path.join(tmpBlurDir, "narration.json"), "utf-8"));
+      const blurAfter = epAfterBake.blurRegions[0];
+      assert(
+        blurAfter.startMs === bodyBlurStartMs + bakedRes.introDurationMs &&
+          blurAfter.endMs === bodyBlurEndMs + bakedRes.introDurationMs,
+        `blur shifted by newIntro-oldIntro (no double-shift): got ${blurAfter.startMs}..${blurAfter.endMs}, expected ${bodyBlurStartMs + bakedRes.introDurationMs}..${bodyBlurEndMs + bakedRes.introDurationMs}`
+      );
+      assert(
+        narAfterBake.cues[1].videoStartMs === bodyCue2StartMs + bakedRes.introDurationMs,
+        `body-relative cue #2 shifted cleanly by +newIntro (${narAfterBake.cues[1].videoStartMs} vs ${bodyCue2StartMs + bakedRes.introDurationMs})`
+      );
+      assert(
+        narAfterBake._prevVideoBakedIntroMs === undefined && narAfterBake._cuesAreUnshiftedBody === undefined,
+        "_prevVideoBakedIntroMs and _cuesAreUnshiftedBody are cleaned up after bake"
+      );
+
+      // Simulate disabling intro right after another regeneration (unshifted body cues + _prevVideoBakedIntroMs)
+      fs.writeFileSync(
+        path.join(tmpBlurDir, "narration.json"),
+        JSON.stringify(
+          {
+            ...narAfterBake,
+            showIntroToc: false,
+            introToc: { ...narAfterBake.introToc, enabled: false },
+            introBakedIntoVideo: false,
+            bakedIntroDurationMs: 0,
+            _cuesAreUnshiftedBody: true,
+            _prevVideoBakedIntroMs: bakedRes.introDurationMs,
+            cues: [
+              { id: 1, startMs: 0, endMs: 4000, videoStartMs: 0, videoEndMs: 4000, isIntro: true, text: "오프닝", audioDurationMs: 4500 },
+              { id: 2, startMs: bodyCue2StartMs, endMs: bodyCue2EndMs, videoStartMs: bodyCue2StartMs, videoEndMs: bodyCue2EndMs, isIntro: false, text: "본문 안내" },
+            ],
+          },
+          null,
+          2
+        ),
+        "utf-8"
+      );
+
+      const disableRes = await bakeOpeningSlideIntoRecording(tmpBlurSlug, { force: true });
+      const epAfterDisable = JSON.parse(fs.readFileSync(path.join(tmpBlurDir, "edit-plan.json"), "utf-8"));
+      const narAfterDisable = JSON.parse(fs.readFileSync(path.join(tmpBlurDir, "narration.json"), "utf-8"));
+      const blurDisabled = epAfterDisable.blurRegions[0];
+      assert(
+        disableRes.baked === false &&
+          blurDisabled.startMs === bodyBlurStartMs &&
+          blurDisabled.endMs === bodyBlurEndMs,
+        `disabling intro after regen unshifts blur back to pure body: got ${blurDisabled.startMs}..${blurDisabled.endMs}, expected ${bodyBlurStartMs}..${bodyBlurEndMs}`
+      );
+      assert(
+        narAfterDisable.cues[1].videoStartMs === bodyCue2StartMs,
+        `disabling intro after regen keeps unshifted body cue #2 intact: got ${narAfterDisable.cues[1].videoStartMs}, expected ${bodyCue2StartMs}`
+      );
+    } else {
+      console.log(`  ⚠️ ffmpeg(${hasFfmpegBin}) or playwright chromium(${hasPlaywrightChromium}) unavailable — skipping live bake portion of [18/18]`);
+    }
+  } finally {
+    fs.rmSync(tmpBlurDir, { recursive: true, force: true });
+    fs.rmSync(tmpBlurPubRec, { force: true });
+    fs.rmSync(tmpBlurPubNar, { recursive: true, force: true });
+    fs.rmSync(tmpBrandDir, { recursive: true, force: true });
+    fs.rmSync(tmpBrandPubDir, { recursive: true, force: true });
+    fs.rmSync(tmpBrandDashDir, { recursive: true, force: true });
+  }
+
+  // 19. Body-relative blur outdated detection & dashboard banner render routing guard
+  console.log("\n[19/19] Checking body-relative blur outdated check and banner render routing...");
+  const baseBlurs = [
+    {
+      id: "blur-a",
+      name: "작성자",
+      x: 100,
+      y: 200,
+      width: 300,
+      height: 40,
+      startMs: 21452,
+      endMs: 30252,
+      blurRadius: 4,
+      style: "frosted" as const,
+      keyframes: [{ ms: 22000, x: 100, y: 200, width: 300, height: 40, visible: true }],
+    },
+    {
+      id: "blur-b",
+      name: "끝까지",
+      x: 50,
+      y: 60,
+      width: 120,
+      height: 80,
+      startMs: 103290,
+      blurRadius: 4,
+      style: "frosted" as const,
+    },
+  ];
+  const shiftedSameBlurs = [
+    {
+      ...baseBlurs[0],
+      startMs: 17132,
+      endMs: 25932,
+      keyframes: [{ ms: 17680, x: 100, y: 200, width: 300, height: 40, visible: true }],
+    },
+    {
+      ...baseBlurs[1],
+      startMs: 98970,
+    },
+  ];
+  assert(
+    normalizeBlurRegionsToBodyTime(baseBlurs, 16848)[0].startMs === 4604 &&
+      normalizeBlurRegionsToBodyTime(baseBlurs, 16848)[1].endMs === undefined,
+    "normalizeBlurRegionsToBodyTime converts ms/keyframes to body time and preserves undefined endMs"
+  );
+  assert(
+    areBlurRegionsBodyEqual(baseBlurs, 16848, shiftedSameBlurs, 12528) === true,
+    "areBlurRegionsBodyEqual ignores pure intro duration shift (16848ms vs 12528ms)"
+  );
+  const mutatedBlurs = [{ ...shiftedSameBlurs[0], width: 340 }, shiftedSameBlurs[1]];
+  assert(
+    areBlurRegionsBodyEqual(baseBlurs, 16848, mutatedBlurs, 12528) === false,
+    "areBlurRegionsBodyEqual detects genuine blur geometry edit"
+  );
+
+  const tmpOutdatedSlug = `tmp-blur-outdated-guard-${Date.now()}`;
+  const tmpOutdatedDir = path.join(ROOT_DIR, "data", tmpOutdatedSlug);
+  const tmpOutdatedMp4 = path.join(ROOT_DIR, "output", `${tmpOutdatedSlug}.mp4`);
+  try {
+    fs.mkdirSync(tmpOutdatedDir, { recursive: true });
+    fs.mkdirSync(path.dirname(tmpOutdatedMp4), { recursive: true });
+    const mockNar = {
+      slug: tmpOutdatedSlug,
+      enabled: true,
+      showSubtitles: true,
+      showIntroToc: true,
+      introBakedIntoVideo: true,
+      bakedIntroDurationMs: 12528,
+      cues: [{ id: 1, text: "안내", audioFile: `narration/${tmpOutdatedSlug}/tts-000000000001.mp3`, compStartMs: 200, compEndMs: 2000 }],
+    };
+    const mockEp = {
+      fps: 60,
+      totalDurationFrames: 1200,
+      narration: mockNar,
+      timeRegions: [],
+      blurRegions: shiftedSameBlurs,
+    };
+    fs.writeFileSync(path.join(tmpOutdatedDir, "narration.json"), JSON.stringify(mockNar, null, 2), "utf-8");
+    fs.writeFileSync(path.join(tmpOutdatedDir, "edit-plan.json"), JSON.stringify(mockEp, null, 2), "utf-8");
+    fs.writeFileSync(
+      path.join(tmpOutdatedDir, "rendered.base.json"),
+      JSON.stringify(
+        {
+          fps: 30,
+          width: 1920,
+          height: 1080,
+          bakedIntroDurationMs: 16848,
+          totalDurationFrames: 600,
+          planFps: 60,
+          timeRegions: [],
+          blurRegionsSnapshot: baseBlurs,
+          outputNarrationSignature: computeOutputNarrationSignature(mockNar as any, mockEp, 30),
+        },
+        null,
+        2
+      ),
+      "utf-8"
+    );
+    fs.writeFileSync(tmpOutdatedMp4, Buffer.from("mock-mp4"));
+    const futureDate = new Date(Date.now() + 10_000);
+    fs.utimesSync(tmpOutdatedMp4, futureDate, futureDate);
+
+    const sameInfo = renderRunner.getRenderInfo(tmpOutdatedSlug);
+    assert(
+      sameInfo.exists === true && sameInfo.isOutdated === false && sameInfo.blurOutdated === false,
+      `renderRunner.getRenderInfo reports up-to-date for body-identical shifted blurs (got isOutdated=${sameInfo.isOutdated}, blurOutdated=${sameInfo.blurOutdated}, reason=${sameInfo.outdatedReason})`
+    );
+
+    fs.writeFileSync(
+      path.join(tmpOutdatedDir, "edit-plan.json"),
+      JSON.stringify({ ...mockEp, blurRegions: mutatedBlurs }, null, 2),
+      "utf-8"
+    );
+    const changedInfo = renderRunner.getRenderInfo(tmpOutdatedSlug);
+    assert(
+      changedInfo.exists === true && changedInfo.isOutdated === true && changedInfo.blurOutdated === true,
+      `renderRunner.getRenderInfo flags real blur edits as blurOutdated (got isOutdated=${changedInfo.isOutdated}, blurOutdated=${changedInfo.blurOutdated})`
+    );
+  } finally {
+    fs.rmSync(tmpOutdatedDir, { recursive: true, force: true });
+    fs.rmSync(tmpOutdatedMp4, { force: true });
+  }
+
+  const dashAppSrc = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "app.js"), "utf-8");
+  assert(
+    dashAppSrc.includes("rInfo.blurOutdated") &&
+      dashAppSrc.includes('fetch("/api/render/start"') &&
+      dashAppSrc.includes("블러 적용 MP4 렌더링"),
+    "dashboard/app.js routes blur-outdated unapplied banner directly to /api/render/start"
+  );
+
   console.log("\n=======================================================");
-  console.log("🎉 All 17 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut, Auto-Login, Re-Record, TTS Hash & Bugfix checks passed! (0 errors)");
+  console.log("🎉 All 19 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut, Auto-Login, Re-Record, TTS Hash, Bugfix, Blur Regen & Outdated Banner checks passed! (0 errors)");
   console.log("=======================================================\n");
 }
 

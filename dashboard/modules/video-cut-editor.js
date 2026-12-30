@@ -489,15 +489,13 @@ export function createVideoCutEditorController(deps) {
     const prefix =
       jobType === "video-cut" || jobType === "video-extend" || jobType === "video-insert" || jobType === "video-restore-edit"
         ? "video-cut-progress"
-        : jobType === "video-merge"
-        ? "video-merge-progress"
         : "narration-save-progress";
     return {
       wrap: document.getElementById(`${prefix}-wrap`),
       text: document.getElementById(`${prefix}-text`),
       pct: document.getElementById(`${prefix}-pct`),
       fill: document.getElementById(`${prefix}-fill`),
-      stopBtn: jobType === "video-merge" ? document.getElementById("btn-stop-video-merge") : null,
+      stopBtn: null,
     };
   }
 

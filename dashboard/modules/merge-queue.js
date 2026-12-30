@@ -3,6 +3,26 @@ import { escapeHtmlAttr, showAppAlert } from "./dialogs.js";
 import { studioState } from "./studio-state.js";
 
 export function createMergeQueueController(deps) {
+  function positionMergeDrawer() {
+    const drawer = document.getElementById("video-merge-drawer");
+    if (!drawer || drawer.classList.contains("hidden")) return;
+    const sidebar = document.getElementById("scenario-list-card");
+    const rect = sidebar ? sidebar.getBoundingClientRect() : null;
+    if (rect && rect.width > 0) {
+      const drawerWidth = drawer.offsetWidth || 400;
+      const left = Math.min(Math.max(16, window.innerWidth - drawerWidth - 16), Math.round(rect.right + 12));
+      const top = Math.max(16, Math.round(rect.top));
+      const maxHeight = Math.max(320, Math.round(window.innerHeight - top - 20));
+      drawer.style.left = `${left}px`;
+      drawer.style.top = `${top}px`;
+      drawer.style.maxHeight = `${maxHeight}px`;
+    } else {
+      drawer.style.left = "16px";
+      drawer.style.top = "72px";
+      drawer.style.maxHeight = "calc(100vh - 92px)";
+    }
+  }
+
   function toggleMergeDrawer(forceOpen = null) {
     const drawer = document.getElementById("video-merge-drawer");
     const btn = document.getElementById("btn-toggle-merge-drawer");
@@ -11,6 +31,9 @@ export function createMergeQueueController(deps) {
     drawer.classList.toggle("hidden", !shouldOpen);
     if (btn) btn.classList.toggle("active", shouldOpen);
     renderMergeQueueUI();
+    if (shouldOpen) {
+      requestAnimationFrame(positionMergeDrawer);
+    }
   }
 
   function toggleScenarioInMergeQueue(slug) {
@@ -81,7 +104,7 @@ export function createMergeQueueController(deps) {
     listEl.innerHTML = "";
 
     if (studioState.videoMergeQueue.length === 0) {
-      listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 아래 시나리오 카드에서 [합치기]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
+      listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 좌측 시나리오 카드에서 [합치기]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
       return;
     }
 
@@ -112,18 +135,16 @@ export function createMergeQueueController(deps) {
   }
 
   async function handleStopVideoMerge() {
-    const stopBtn = document.getElementById("btn-stop-video-merge");
-    if (stopBtn) stopBtn.disabled = true;
-    if (document.getElementById("btn-stop-render-dock") && studioState.activeMergeProgressState?.status === "running") {
-      document.getElementById("btn-stop-render-dock").disabled = true;
+    const dockStopBtn = document.getElementById("btn-stop-render-dock");
+    if (dockStopBtn && studioState.activeMergeProgressState?.status === "running") {
+      dockStopBtn.disabled = true;
     }
     try {
       await fetch("/api/video-edit/merge/stop", { method: "POST" });
     } catch (err) {
       console.error("영상 병합 중지 오류:", err);
     } finally {
-      if (stopBtn) stopBtn.disabled = false;
-      if (document.getElementById("btn-stop-render-dock")) document.getElementById("btn-stop-render-dock").disabled = false;
+      if (dockStopBtn) dockStopBtn.disabled = false;
     }
   }
 
@@ -144,20 +165,22 @@ export function createMergeQueueController(deps) {
       execBtn.disabled = true;
       execBtn.innerHTML =
         mergeMode === "single"
-          ? "⏳ 단일 통합 슬라이드·음성 생성 및 영상 병합 중..."
-          : "⏳ 전체 통합 대목차 슬라이드·음성 생성 및 영상 병합 중...";
+          ? "⏳ 단일 통합 슬라이드·영상 병합 중..."
+          : "⏳ 대목차 슬라이드·영상 병합 중...";
     }
 
     deps.onMergeStarted?.();
     studioState.activeMergeProgressState = {
       slug: outputSlug || "merged-demo",
+      slugs: [...studioState.videoMergeQueue],
+      mergeMode,
       percent: 3,
       stage: "영상 병합 준비 중...",
       status: "running",
       startTime: Date.now(),
       done: false,
+      logs: ["[3%] 영상 병합 준비 중..."],
     };
-    deps.startStudioInlineProgress?.("video-merge", "영상 병합 준비 중...");
     deps.updateRenderUI?.(false);
 
     try {
@@ -173,7 +196,6 @@ export function createMergeQueueController(deps) {
       const data = await res.json();
       if (!res.ok || !data.success) {
         if (data.stopped) {
-          deps.stopStudioInlineProgress?.("video-merge", false);
           return;
         }
         throw new Error(data.error || "영상 합치기 실패");
@@ -185,14 +207,19 @@ export function createMergeQueueController(deps) {
       await deps.selectScenario?.(mergedSlug, "rendered");
       if (slugInputEl) slugInputEl.value = mergedSlug;
     } catch (err) {
+      const prevLogs = Array.isArray(studioState.activeMergeProgressState?.logs)
+        ? [...studioState.activeMergeProgressState.logs]
+        : [];
+      const errLine = `[오류] ${err.message}`;
+      if (prevLogs[prevLogs.length - 1] !== errLine) prevLogs.push(errLine);
       studioState.activeMergeProgressState = {
         ...(studioState.activeMergeProgressState || { slug: outputSlug || "merged-demo" }),
         status: "failed",
         error: err.message,
         endTime: Date.now(),
         done: true,
+        logs: prevLogs,
       };
-      deps.stopStudioInlineProgress?.("video-merge", false);
       deps.updateRenderUI?.(true);
       void showAppAlert(`영상 합치기 오류: ${err.message}`);
     } finally {
@@ -209,6 +236,13 @@ export function createMergeQueueController(deps) {
       btnToggleMergeDrawer.addEventListener("click", () => toggleMergeDrawer());
     }
 
+    const btnCloseMergeDrawer = document.getElementById("btn-close-merge-drawer");
+    if (btnCloseMergeDrawer) {
+      btnCloseMergeDrawer.addEventListener("click", () => toggleMergeDrawer(false));
+    }
+
+    window.addEventListener("resize", positionMergeDrawer);
+
     const btnClearMergeQueue = document.getElementById("btn-clear-merge-queue");
     if (btnClearMergeQueue) {
       btnClearMergeQueue.addEventListener("click", clearMergeQueue);
@@ -218,15 +252,11 @@ export function createMergeQueueController(deps) {
     if (btnExecuteVideoMerge) {
       btnExecuteVideoMerge.addEventListener("click", handleExecuteVideoMerge);
     }
-
-    const btnStopVideoMerge = document.getElementById("btn-stop-video-merge");
-    if (btnStopVideoMerge) {
-      btnStopVideoMerge.addEventListener("click", handleStopVideoMerge);
-    }
   }
 
   return {
     toggleMergeDrawer,
+    positionMergeDrawer,
     toggleScenarioInMergeQueue,
     moveMergeQueueItem,
     removeMergeQueueItem,

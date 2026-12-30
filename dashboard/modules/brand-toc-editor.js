@@ -962,13 +962,14 @@ export function createBrandTocController(deps) {
     deps.onMergeStarted?.();
     studioState.activeMergeProgressState = {
       slug: targetSlug,
+      slugs: [...mergedSlugs],
       percent: 3,
       stage: "원본 챕터 병합 재빌드 준비 중...",
       status: "running",
       startTime: Date.now(),
       done: false,
+      logs: ["[3%] 원본 챕터 병합 재빌드 준비 중..."],
     };
-    deps.startStudioInlineProgress?.("video-merge", "원본 챕터 병합 재빌드 준비 중...");
     deps.updateRenderUI?.(false);
     try {
       const res = await fetch("/api/video-edit/merge", {
@@ -982,7 +983,6 @@ export function createBrandTocController(deps) {
       const data = await res.json();
       if (!res.ok) {
         if (data.stopped) {
-          deps.stopStudioInlineProgress?.("video-merge", false);
           return;
         }
         throw new Error(data.error || "병합 시나리오 재빌드 실패");

@@ -924,11 +924,15 @@ export function createRenderTerminalController(deps) {
 
     const renDot = document.getElementById("mode-dot-render");
     const renBadge = document.getElementById("mode-badge-render");
-    if (renDot) renDot.classList.toggle("hidden", !renRunning);
+    if (renDot) renDot.classList.toggle("hidden", !renRunning && !mergeRunning);
     if (renBadge) {
       if (renRunning) {
         const pct = Math.min(100, Math.max(0, Number(activeRender.progress || 0)));
         renBadge.textContent = qLen > 0 ? `${pct}% · 대기 ${qLen}` : `${pct}%`;
+        renBadge.classList.remove("hidden");
+      } else if (mergeRunning) {
+        const pct = Math.min(100, Math.max(0, Number(studioState.activeMergeProgressState?.percent || 0)));
+        renBadge.textContent = `병합 ${pct}%`;
         renBadge.classList.remove("hidden");
       } else if (qLen > 0) {
         renBadge.textContent = `대기 ${qLen}`;
@@ -976,11 +980,15 @@ export function createRenderTerminalController(deps) {
       if (!userPinnedTerminalMode) {
         const recRunning = isPipelineRunning();
         const renRunning = Boolean(getActiveOrQueuedRenderTask());
+        const mergeRunning = isMergeRunning();
         if (recRunning) {
           setTerminalMonitorMode("record", false);
         } else if (
           renRunning ||
-          (currentPipelineStage === "idle" && terminalEntries.length === 0 && lastCompletedRenderTask)
+          mergeRunning ||
+          (currentPipelineStage === "idle" &&
+            terminalEntries.length === 0 &&
+            (lastCompletedRenderTask || studioState.activeMergeProgressState))
         ) {
           setTerminalMonitorMode("render", false);
         }
@@ -1138,13 +1146,121 @@ export function createRenderTerminalController(deps) {
     return items.slice(-60);
   }
 
+  function getDisplayMonitorJob() {
+    const activeRender = getActiveOrQueuedRenderTask();
+    if (activeRender) return { kind: "render", task: activeRender };
+    if (isMergeRunning()) return { kind: "merge", merge: studioState.activeMergeProgressState };
+    if (lastDockActivityKind === "merge" && studioState.activeMergeProgressState) {
+      return { kind: "merge", merge: studioState.activeMergeProgressState };
+    }
+    if (lastCompletedRenderTask) return { kind: "render", task: lastCompletedRenderTask };
+    if (studioState.activeMergeProgressState) return { kind: "merge", merge: studioState.activeMergeProgressState };
+    return null;
+  }
+
+  function setRenderStepperLabels(kind) {
+    const isMerge = kind === "merge";
+    const names = isMerge
+      ? {
+          prepare: "챕터·메타 분석",
+          render: "슬라이드·음성",
+          merge: "영상 병합",
+          compose: "타임라인·저장",
+          done: "완료",
+        }
+      : {
+          prepare: "번들·에셋 준비",
+          render: "영상 렌더링",
+          merge: "구간 병합",
+          compose: "자막·음성 합성",
+          done: "완료",
+        };
+    document.querySelectorAll("#render-monitor-stepper .terminal-step").forEach((el) => {
+      const key = el.dataset.rstage;
+      const nameEl = el.querySelector(".step-name");
+      if (nameEl && names[key]) nameEl.textContent = names[key];
+    });
+    const actTitle = document.querySelector("#render-activity-card .rec-panel-title");
+    const actSub = document.querySelector("#render-activity-card .rec-panel-subtitle");
+    const actEmpty = document.getElementById("render-activity-empty");
+    if (actTitle) actTitle.textContent = isMerge ? "실시간 영상 병합 진행 내역" : "실시간 렌더링 진행 내역";
+    if (actSub) {
+      actSub.textContent = isMerge
+        ? "챕터 확인·통합 슬라이드·FFmpeg 병합·타임라인 저장 단계를 표시합니다"
+        : "번들 준비·프레임 인코딩·자막·음성 합성 주요 단계를 표시합니다";
+    }
+    if (actEmpty) {
+      actEmpty.textContent = isMerge
+        ? "영상 합치기가 시작되면 단계별 내역이 순서대로 표시됩니다..."
+        : "렌더링이 시작되면 단계별 내역이 순서대로 표시됩니다...";
+    }
+    const resTitle = document.getElementById("render-result-title");
+    if (resTitle) {
+      resTitle.textContent = isMerge ? "영상 합치기(챕터 병합)가 완료되었습니다" : "최종 MP4 렌더링이 완료되었습니다";
+    }
+    const logsBtnText = document.querySelector("#btn-toggle-render-logs .terminal-logs-summary-left span:last-child");
+    if (logsBtnText) {
+      logsBtnText.textContent = isMerge ? "영상 병합 상세 로그 보기" : "렌더링 상세 로그 보기";
+    }
+    const kpiModeLabel = document.querySelector("#render-kpi-mode")?.parentElement?.querySelector(".rec-kpi-label");
+    const kpiFramesLabel = document.querySelector("#render-kpi-frames")?.parentElement?.querySelector(".rec-kpi-label");
+    if (kpiModeLabel) kpiModeLabel.textContent = isMerge ? "병합 방식" : "렌더링 방식";
+    if (kpiFramesLabel) kpiFramesLabel.textContent = isMerge ? "포함 챕터" : "프레임 · FPS";
+    const monitorTitle = document.getElementById("render-monitor-title");
+    if (monitorTitle) monitorTitle.textContent = isMerge ? "영상 합치기 현황" : "MP4 렌더링 현황";
+    const stopBtnSpan = document.querySelector("#btn-render-monitor-stop span");
+    if (stopBtnSpan) stopBtnSpan.textContent = isMerge ? "병합 중지" : "렌더링 중단";
+  }
+
+  function classifyMergeStage(mState) {
+    if (!mState) return "prepare";
+    if (mState.status === "completed") return "done";
+    const pct = Number(mState.percent || 0);
+    const stageStr = String(mState.stage || "");
+    if (/저장|타임라인|동기화|최종|마무리/.test(stageStr) || pct >= 85) return "compose";
+    if (/FFmpeg|병합 중|시퀀스|연결|복사|concat|인코딩/i.test(stageStr) || pct >= 45) return "merge";
+    if (/슬라이드|목차|대목차|TTS|음성|오프닝|Contents/i.test(stageStr) || pct >= 18) return "render";
+    return "prepare";
+  }
+
+  function extractMergeActivitiesFromLogs(logs) {
+    const items = [];
+    for (const raw of logs) {
+      const line = String(raw || "").trim();
+      if (!line) continue;
+      let kind = "info";
+      let badge = "안내";
+      if (/오류|실패|❌/.test(line)) {
+        kind = "error";
+        badge = "오류";
+      } else if (/완료|🎉/.test(line)) {
+        kind = "ok";
+        badge = "완료";
+      } else if (/슬라이드|목차|대목차|음성|TTS|Contents/i.test(line)) {
+        kind = "step";
+        badge = "슬라이드";
+      } else if (/FFmpeg|병합|시퀀스|concat|연결/i.test(line)) {
+        kind = "step";
+        badge = "병합";
+      } else if (/타임라인|저장|동기화|최종/.test(line)) {
+        kind = "info";
+        badge = "저장";
+      } else if (/소스|확인|준비|초기화/.test(line)) {
+        kind = "info";
+        badge = "준비";
+      }
+      items.push({ kind, badge, text: line, metaTime: "" });
+    }
+    return items.slice(-60);
+  }
+
   function renderMonitorUI() {
     const emptyEl = document.getElementById("render-monitor-empty");
     const activeEl = document.getElementById("render-monitor-active");
     if (!emptyEl || !activeEl) return;
 
-    const task = getActiveOrQueuedRenderTask() || lastCompletedRenderTask;
-    if (!task) {
+    const job = getDisplayMonitorJob();
+    if (!job) {
       emptyEl.classList.remove("hidden");
       activeEl.classList.add("hidden");
       stopRenderElapsedTimer();
@@ -1153,6 +1269,218 @@ export function createRenderTerminalController(deps) {
 
     emptyEl.classList.add("hidden");
     activeEl.classList.remove("hidden");
+    setRenderStepperLabels(job.kind);
+
+    if (job.kind === "merge") {
+      const mState = job.merge;
+      const slug = mState.slug || mState.outputSlug || "merged-demo";
+      const isRunning = mState.status === "running";
+      const isCompleted = mState.status === "completed";
+      const isFailed = mState.status === "failed";
+      const isStopped = mState.status === "stopped";
+      const pct = isCompleted ? 100 : Math.min(100, Math.max(0, Number(mState.percent || 0)));
+      const stage = classifyMergeStage(mState);
+      const mergeModeLabel = mState.mergeMode === "chapters" ? "챕터 종합본" : "단일 통합 영상";
+      const chapterCount = Array.isArray(mState.slugs) ? mState.slugs.length : 0;
+      const logs = Array.isArray(mState.logs) && mState.logs.length > 0
+        ? mState.logs
+        : mState.stage
+          ? [`[${pct}%] ${mState.stage}`]
+          : [];
+
+      const livePulse = document.getElementById("render-monitor-live-pulse");
+      const statusText = document.getElementById("render-monitor-status-text");
+      const fpsBadge = document.getElementById("render-monitor-fps-badge");
+      const elapsedBadge = document.getElementById("render-monitor-elapsed");
+      const stopBtn = document.getElementById("btn-render-monitor-stop");
+      const openStudioBtn = document.getElementById("btn-render-monitor-open-studio");
+      const dlBtn = document.getElementById("btn-render-monitor-download");
+
+      if (livePulse) livePulse.classList.toggle("hidden", !isRunning);
+      if (statusText) {
+        if (isRunning) statusText.textContent = `병합 중 (${slug})`;
+        else if (isCompleted) statusText.textContent = `병합 완료 (${slug})`;
+        else if (isFailed) statusText.textContent = `병합 실패 (${slug})`;
+        else statusText.textContent = `병합 중지됨 (${slug})`;
+      }
+      if (fpsBadge) fpsBadge.textContent = "병합";
+      if (stopBtn) {
+        stopBtn.disabled = !isRunning;
+        stopBtn.classList.toggle("btn-danger", isRunning);
+        stopBtn.classList.toggle("btn-tier-danger-subtle", !isRunning);
+      }
+      if (openStudioBtn) {
+        openStudioBtn.classList.toggle("hidden", !isCompleted);
+        openStudioBtn.dataset.slug = slug;
+      }
+      if (dlBtn) {
+        dlBtn.classList.toggle("hidden", !isCompleted);
+        if (isCompleted && slug) {
+          dlBtn.href = `/api/download/${slug}`;
+          dlBtn.download = `${slug}-final.mp4`;
+        }
+      }
+
+      if (isRunning) {
+        startRenderElapsedTimer(mState);
+      } else {
+        stopRenderElapsedTimer();
+        if (elapsedBadge) {
+          if (mState.startTime && mState.endTime) {
+            elapsedBadge.textContent = formatElapsedMMSS(Math.max(0, mState.endTime - mState.startTime));
+            elapsedBadge.classList.remove("hidden");
+          } else {
+            elapsedBadge.classList.add("hidden");
+          }
+        }
+      }
+
+      const headlineEl = document.getElementById("render-monitor-headline");
+      if (headlineEl) {
+        if (isCompleted) {
+          headlineEl.textContent = `'${slug}' 영상 병합과 통합 슬라이드·타임라인 동기화가 완료되었습니다!`;
+        } else if (isFailed) {
+          headlineEl.textContent = mState.error
+            ? `병합 실패: ${mState.error}`
+            : "영상 병합 중 오류가 발생했습니다. 아래 상세 로그를 확인해 주세요.";
+        } else if (isStopped) {
+          headlineEl.textContent = "사용자에 의해 영상 병합 작업이 중단되었습니다.";
+        } else {
+          headlineEl.textContent = mState.stage || "챕터 영상을 하나로 병합하고 있습니다...";
+        }
+      }
+
+      const framesMetric = document.getElementById("render-metric-frames");
+      const modeMetric = document.getElementById("render-metric-mode");
+      const queueMetric = document.getElementById("render-metric-queue");
+      if (framesMetric) framesMetric.textContent = chapterCount > 0 ? `챕터 ${chapterCount}개` : "챕터 -";
+      if (modeMetric) modeMetric.textContent = `모드 ${mergeModeLabel}`;
+      if (queueMetric) queueMetric.textContent = "대기 0";
+
+      const fillEl = document.getElementById("render-monitor-progress-fill");
+      const pctEl = document.getElementById("render-monitor-progress-pct");
+      if (fillEl) {
+        fillEl.style.width = `${pct}%`;
+        fillEl.classList.toggle("is-done", isCompleted);
+        fillEl.classList.toggle("is-failed", isFailed);
+      }
+      if (pctEl) pctEl.textContent = `${pct}%`;
+
+      const qBar = document.getElementById("render-monitor-queue-bar");
+      if (qBar) qBar.classList.add("hidden");
+
+      const stageIdx = RENDER_STAGE_ORDER.indexOf(stage);
+      document.querySelectorAll("#render-monitor-stepper .terminal-step").forEach((el) => {
+        const s = el.dataset.rstage;
+        const idx = RENDER_STAGE_ORDER.indexOf(s);
+        el.classList.remove("is-done", "is-active", "is-failed", "is-skipped");
+        if (isCompleted) {
+          el.classList.add("is-done");
+        } else if (isFailed || isStopped) {
+          if (idx >= 0 && idx < stageIdx) el.classList.add("is-done");
+          else if (idx === stageIdx) el.classList.add("is-failed");
+        } else if (stageIdx >= 0) {
+          if (idx < stageIdx) el.classList.add("is-done");
+          else if (idx === stageIdx) el.classList.add("is-active");
+        }
+      });
+
+      const setStepMeta = (key, timeText, detailText) => {
+        const tEl = document.getElementById(`rstep-time-${key}`);
+        const dEl = document.getElementById(`rstep-detail-${key}`);
+        if (tEl && timeText !== undefined) tEl.textContent = timeText;
+        if (dEl && detailText !== undefined) dEl.textContent = detailText;
+      };
+      setStepMeta("prepare", stageIdx > 0 || isCompleted ? "완료 ✓" : isRunning ? "진행 중" : "-", chapterCount > 0 ? `소스 ${chapterCount}개 확인` : "챕터 정보 확인");
+      setStepMeta("render", stageIdx > 1 || isCompleted ? "완료 ✓" : stage === "render" && isRunning ? `${pct}%` : "-", "통합 표지·목차·TTS");
+      setStepMeta("merge", stageIdx > 2 || isCompleted ? "완료 ✓" : stage === "merge" && isRunning ? `${pct}%` : "-", "FFmpeg 시퀀스 결합");
+      setStepMeta("compose", isCompleted ? "완료 ✓" : stage === "compose" && isRunning ? `${pct}%` : isFailed && stage === "compose" ? "실패" : "-", "edit-plan·자막 저장");
+      setStepMeta("done", isCompleted ? "완료 ✓" : "-", "최종 병합 MP4 확인");
+
+      const actCard = document.getElementById("render-activity-card");
+      const resCard = document.getElementById("render-result-summary-card");
+      if (actCard) actCard.classList.toggle("hidden", isCompleted);
+      if (resCard) resCard.classList.toggle("hidden", !isCompleted);
+
+      if (isCompleted) {
+        const sizeMb = mState.outputSizeBytes
+          ? `${(mState.outputSizeBytes / (1024 * 1024)).toFixed(2)}MB`
+          : "-";
+        const elapsedStr =
+          mState.startTime && mState.endTime
+            ? formatStageSec(Math.max(0, mState.endTime - mState.startTime))
+            : "-";
+        if (document.getElementById("render-result-slug")) document.getElementById("render-result-slug").textContent = slug;
+        if (document.getElementById("render-kpi-elapsed")) document.getElementById("render-kpi-elapsed").textContent = elapsedStr;
+        if (document.getElementById("render-kpi-size")) document.getElementById("render-kpi-size").textContent = sizeMb;
+        if (document.getElementById("render-kpi-frames")) document.getElementById("render-kpi-frames").textContent = chapterCount > 0 ? `${chapterCount}개 챕터` : "-";
+        if (document.getElementById("render-kpi-mode")) document.getElementById("render-kpi-mode").textContent = mergeModeLabel;
+        if (document.getElementById("btn-render-summary-open-studio")) {
+          document.getElementById("btn-render-summary-open-studio").dataset.slug = slug;
+        }
+        if (document.getElementById("btn-render-summary-download") && slug) {
+          const sdl = document.getElementById("btn-render-summary-download");
+          sdl.href = `/api/download/${slug}`;
+          sdl.download = `${slug}-final.mp4`;
+        }
+      } else {
+        const activities = extractMergeActivitiesFromLogs(logs);
+        const listEl = document.getElementById("render-activity-list");
+        const emptyActEl = document.getElementById("render-activity-empty");
+        const countEl = document.getElementById("render-activity-count");
+        if (countEl) countEl.textContent = `${activities.length}건`;
+        if (listEl) {
+          listEl.querySelectorAll(".rec-activity-item").forEach((el) => el.remove());
+          if (emptyActEl) emptyActEl.classList.toggle("hidden", activities.length > 0);
+          if (activities.length > 0) {
+            const frag = document.createDocumentFragment();
+            activities.forEach((item, idx) => {
+              frag.appendChild(createActivityItemEl(item, isRunning && idx === activities.length - 1));
+            });
+            listEl.appendChild(frag);
+            listEl.scrollTop = listEl.scrollHeight;
+          }
+        }
+      }
+
+      const logMetaEl = document.getElementById("render-log-summary-meta");
+      if (logMetaEl) {
+        logMetaEl.textContent = isFailed ? `${logs.length}줄 · 실패` : `${logs.length}줄`;
+      }
+      const logKey = `merge|${slug}|${mState.status || ""}|${logs.length}|${logs[logs.length - 1] || ""}`;
+      if (logKey !== lastRenderLogRenderedKey) {
+        lastRenderLogRenderedKey = logKey;
+        const outEl = document.getElementById("render-log-output");
+        if (outEl) {
+          const frag = document.createDocumentFragment();
+          for (const rawLine of logs) {
+            const meta = classifyTerminalLine(rawLine);
+            frag.appendChild(
+              createTerminalRowEl({
+                timeStr: "",
+                text: String(rawLine || ""),
+                className: meta.className,
+                category: meta.category,
+                badge: meta.badge,
+              })
+            );
+          }
+          outEl.innerHTML = "";
+          outEl.appendChild(frag);
+          if (renderLogsAutoScroll) {
+            outEl.scrollTop = outEl.scrollHeight;
+          }
+        }
+      }
+
+      if (isFailed && slug && lastFailedDrawerAutoOpenedTaskId !== `merge-${slug}-${mState.startTime || ""}`) {
+        lastFailedDrawerAutoOpenedTaskId = `merge-${slug}-${mState.startTime || ""}`;
+        setRenderLogsDrawerOpen(true, { scrollToError: true });
+      }
+      return;
+    }
+
+    const task = job.task;
 
     const isRunning = task.status === "running" || task.status === "queued";
     const isCompleted = task.status === "completed";
@@ -1709,7 +2037,7 @@ export function createRenderTerminalController(deps) {
 
     if (studioState.activeMergeProgressState && studioState.activeMergeProgressState.status === "running") {
       lastDockActivityKind = "merge";
-      if (detailDockBtn) detailDockBtn.classList.add("hidden");
+      if (detailDockBtn) detailDockBtn.classList.remove("hidden");
       dockEl.classList.remove("hidden", "dock-completed", "dock-failed");
       const pct = Math.min(100, Math.max(0, Number(studioState.activeMergeProgressState.percent || 0)));
       if (document.getElementById("render-dock-title")) document.getElementById("render-dock-title").textContent = "영상 합치기 진행 중";
@@ -1739,7 +2067,7 @@ export function createRenderTerminalController(deps) {
       !mergeDockDismissed
     ) {
       const mState = studioState.activeMergeProgressState;
-      if (detailDockBtn) detailDockBtn.classList.add("hidden");
+      if (detailDockBtn) detailDockBtn.classList.remove("hidden");
       dockEl.classList.remove("hidden");
       if (document.getElementById("render-dock-slug")) document.getElementById("render-dock-slug").textContent = mState.slug || "merged";
       if (document.getElementById("render-dock-fps")) document.getElementById("render-dock-fps").textContent = "병합";
@@ -1872,7 +2200,13 @@ export function createRenderTerminalController(deps) {
         }).catch(() => {});
         fetch("/api/video-edit/merge/status").then((r) => (r.ok ? r.json() : null)).then((d) => {
           if (d && d.job) {
-            studioState.activeMergeProgressState = d.job;
+            const j = d.job;
+            studioState.activeMergeProgressState = {
+              ...j,
+              slug: j.slug || j.outputSlug || "merged-demo",
+              done: j.status !== "running",
+              logs: Array.isArray(j.logs) ? j.logs : j.stage ? [`[${Math.round(Number(j.percent || 0))}%] ${j.stage}`] : [],
+            };
             updateRenderUI(true);
           }
         }).catch(() => {});
@@ -1896,18 +2230,36 @@ export function createRenderTerminalController(deps) {
             const isDone = Boolean(data.done);
             const mergeStatus =
               data.status || (isDone ? (data.error ? "failed" : "completed") : "running");
+            const pctNum = Math.max(0, Math.min(100, Math.round(Number(data.percent ?? 0))));
+            const prevState = studioState.activeMergeProgressState || {};
+            let nextLogs = Array.isArray(data.logs)
+              ? [...data.logs]
+              : Array.isArray(prevState.logs)
+                ? [...prevState.logs]
+                : [];
+            if (!Array.isArray(data.logs) && data.stage) {
+              const entry = `[${pctNum}%] ${String(data.stage).trim()}`;
+              if (nextLogs[nextLogs.length - 1] !== entry) {
+                nextLogs.push(entry);
+                if (nextLogs.length > 200) nextLogs = nextLogs.slice(-200);
+              }
+            }
             mergeDockDismissed = false;
             lastDockActivityKind = "merge";
             studioState.activeMergeProgressState = {
-              slug: data.slug || studioState.activeMergeProgressState?.slug || "merged-demo",
+              slug: data.slug || prevState.slug || "merged-demo",
+              slugs: Array.isArray(data.slugs) ? data.slugs : prevState.slugs,
+              mergeMode: data.mergeMode || prevState.mergeMode,
               percent: Number(data.percent ?? 0),
               stage: data.stage || "",
               status: mergeStatus,
-              startTime: data.startTime || studioState.activeMergeProgressState?.startTime || Date.now(),
+              startTime: data.startTime || prevState.startTime || Date.now(),
               endTime: data.endTime || (isDone ? Date.now() : undefined),
+              outputSizeBytes: data.outputSizeBytes ?? prevState.outputSizeBytes,
+              error: data.error || prevState.error,
+              logs: nextLogs,
               done: isDone,
             };
-            deps.updateStudioInlineProgress?.("video-merge", data.percent, data.stage, isDone);
             updateRenderUI(isDone);
             return;
           }
@@ -2151,7 +2503,6 @@ export function createRenderTerminalController(deps) {
     if (document.getElementById("render-dock-header")) {
       document.getElementById("render-dock-header").addEventListener("click", (e) => {
         if (e.target.closest("button, a")) return;
-        if (lastDockActivityKind === "merge" && !getActiveOrQueuedRenderTask() && !lastCompletedRenderTask) return;
         openRenderMonitor();
       });
     }
@@ -2207,17 +2558,26 @@ export function createRenderTerminalController(deps) {
       deps.switchTab?.("tab-scenarios");
     });
     document.getElementById("btn-render-monitor-stop")?.addEventListener("click", () => {
+      const job = getDisplayMonitorJob();
+      if (job?.kind === "merge" && job.merge?.status === "running") {
+        deps.handleStopVideoMerge?.();
+        return;
+      }
       handleStopRender();
     });
     document.getElementById("btn-render-monitor-open-studio")?.addEventListener("click", () => {
-      const slug = document.getElementById("btn-render-monitor-open-studio")?.dataset.slug || lastCompletedRenderTask?.slug;
+      const slug =
+        document.getElementById("btn-render-monitor-open-studio")?.dataset.slug ||
+        (lastDockActivityKind === "merge" ? studioState.activeMergeProgressState?.slug : lastCompletedRenderTask?.slug);
       if (slug) {
         deps.switchTab?.("tab-scenarios");
         deps.selectScenario?.(slug, "rendered");
       }
     });
     document.getElementById("btn-render-summary-open-studio")?.addEventListener("click", () => {
-      const slug = document.getElementById("btn-render-summary-open-studio")?.dataset.slug || lastCompletedRenderTask?.slug;
+      const slug =
+        document.getElementById("btn-render-summary-open-studio")?.dataset.slug ||
+        (lastDockActivityKind === "merge" ? studioState.activeMergeProgressState?.slug : lastCompletedRenderTask?.slug);
       if (slug) {
         deps.switchTab?.("tab-scenarios");
         deps.selectScenario?.(slug, "rendered");
