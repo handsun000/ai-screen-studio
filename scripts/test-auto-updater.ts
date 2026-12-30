@@ -140,8 +140,31 @@ async function runTests() {
     assert(desktopMainContent.includes(ipc), `desktop-main.cjs handles ${ipc}`);
   }
 
+  // Step 6: Atomic single-release publish & periodic auto-check / error recovery guards
+  console.log("\n[6/6] Checking atomic GitHub Release upload, periodic checks & error recovery...");
+  const releaseYml = fs.readFileSync(path.join(ROOT_DIR, ".github", "workflows", "release.yml"), "utf-8");
+  assert(
+    releaseYml.includes("--publish never") &&
+      releaseYml.includes("gh release create") &&
+      releaseYml.includes("gh release upload"),
+    "release.yml builds with --publish never and publishes all 3 artifacts into a single release"
+  );
+  assert(
+    desktopMainContent.includes("UPDATE_CHECK_INTERVAL_MS") &&
+      desktopMainContent.includes("triggerBackgroundUpdateCheck") &&
+      desktopMainContent.includes('mainWindow.on("focus"'),
+    "desktop-main.cjs runs periodic and focus-return background update checks"
+  );
+  const appUpdateJs = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "modules", "app-update.js"), "utf-8");
+  assert(
+    appUpdateJs.includes("/api/app-update/check") &&
+      appUpdateJs.includes('status === "error"') &&
+      appUpdateJs.includes("window.open(targetUrl"),
+    "app-update.js auto-checks server in web mode, recovers cleanly on error, and opens real downloadUrl"
+  );
+
   console.log("\n=======================================================");
-  console.log("🎉 All 5 verification suites passed successfully! (0 errors)");
+  console.log("🎉 All 6 verification suites passed successfully! (0 errors)");
   console.log("=======================================================\n");
 }
 

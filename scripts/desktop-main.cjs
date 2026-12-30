@@ -32,7 +32,21 @@ const PRELOAD_PATH = path.join(__dirname, "desktop-preload.cjs");
 const PORT = process.env.DASHBOARD_PORT || 3333;
 const DASHBOARD_URL = `http://localhost:${PORT}`;
 
+const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const UPDATE_FOCUS_COOLDOWN_MS = 5 * 60 * 1000;
+
 let mainWindow = null;
+let updateCheckTimer = null;
+let lastAutoUpdateCheckAt = 0;
+let isUpdateDownloadingOrReady = false;
+
+function triggerBackgroundUpdateCheck() {
+  if (!app.isPackaged || !autoUpdater || !mainWindow || mainWindow.isDestroyed() || isUpdateDownloadingOrReady) {
+    return;
+  }
+  lastAutoUpdateCheckAt = Date.now();
+  autoUpdater.checkForUpdates().catch(() => {});
+}
 let serverProcess = null;
 let spawnedByDesktop = false;
 
@@ -100,6 +114,7 @@ function setupAutoUpdater(win) {
   });
 
   autoUpdater.on("update-not-available", (info) => {
+    isUpdateDownloadingOrReady = false;
     broadcast("not-available", {
       version: info?.version || app.getVersion(),
       isSimulation: false,
@@ -107,6 +122,7 @@ function setupAutoUpdater(win) {
   });
 
   autoUpdater.on("download-progress", (progressObj) => {
+    isUpdateDownloadingOrReady = true;
     broadcast("download-progress", {
       percent: Math.round(progressObj.percent),
       bytesPerSecond: progressObj.bytesPerSecond,
@@ -116,6 +132,7 @@ function setupAutoUpdater(win) {
   });
 
   autoUpdater.on("update-downloaded", (info) => {
+    isUpdateDownloadingOrReady = true;
     broadcast("downloaded", {
       version: info.version,
       releaseName: info.releaseName,
@@ -123,6 +140,7 @@ function setupAutoUpdater(win) {
   });
 
   autoUpdater.on("error", (err) => {
+    isUpdateDownloadingOrReady = false;
     broadcast("error", {
       message: err?.message || String(err),
     });
@@ -433,16 +451,22 @@ async function createWindow() {
 
   setupAutoUpdater(mainWindow);
 
-  // Check for updates in background shortly after startup
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isDestroyed() && autoUpdater) {
-      if (app.isPackaged) {
-        autoUpdater.checkForUpdates().catch(() => {});
-      }
+  // Check for updates in background shortly after startup, periodically, and on focus return
+  setTimeout(triggerBackgroundUpdateCheck, 4000);
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  updateCheckTimer = setInterval(triggerBackgroundUpdateCheck, UPDATE_CHECK_INTERVAL_MS);
+
+  mainWindow.on("focus", () => {
+    if (Date.now() - lastAutoUpdateCheckAt >= UPDATE_FOCUS_COOLDOWN_MS) {
+      triggerBackgroundUpdateCheck();
     }
-  }, 4000);
+  });
 
   mainWindow.on("closed", () => {
+    if (updateCheckTimer) {
+      clearInterval(updateCheckTimer);
+      updateCheckTimer = null;
+    }
     mainWindow = null;
   });
 }
@@ -455,5 +479,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
   stopBackendServer();
 });

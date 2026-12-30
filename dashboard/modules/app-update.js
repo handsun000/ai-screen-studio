@@ -13,9 +13,14 @@ let appUpdateState = {
   htmlUrl: "",
   downloadProgress: null,
   isSimulation: false,
+  error: "",
 };
 
 let appUpdatePollTimer = null;
+let appUpdateCheckTimer = null;
+let lastWebUpdateCheckAt = 0;
+const WEB_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const WEB_UPDATE_FOCUS_COOLDOWN_MS = 5 * 60 * 1000;
 
 function formatReleaseNotesMarkdown(md) {
   if (!md) return "";
@@ -46,7 +51,8 @@ function renderAppUpdateModalContent() {
   const progressSpeed = document.getElementById("app-update-progress-speed");
   const btnAction = document.getElementById("btn-action-app-update");
 
-  const { status, latestVersion, currentVersion, publishedAt, releaseNotes, downloadProgress, isSimulation } = appUpdateState;
+  const { status, latestVersion, currentVersion, publishedAt, releaseNotes, downloadProgress, isSimulation, error, downloadUrl } = appUpdateState;
+  const isDesktop = Boolean(window.electronAPI && window.electronAPI.appUpdate);
 
   if (tagEl) tagEl.textContent = latestVersion ? `v${latestVersion}` : (currentVersion ? `v${currentVersion}` : "-");
   if (curVerEl) curVerEl.textContent = `현재 버전: ${currentVersion ? `v${currentVersion}` : "확인 중"}${isSimulation ? " (🧪 시뮬레이션 모드)" : ""}`;
@@ -102,11 +108,29 @@ function renderAppUpdateModalContent() {
       btnAction.style.background = "#10b981";
       btnAction.style.borderColor = "#10b981";
     }
-  } else {
-    if (progressWrap) progressWrap.classList.add("hidden");
+  } else if (status === "error") {
+    if (progressWrap) progressWrap.classList.remove("hidden");
+    if (progressStatus) progressStatus.textContent = error ? `업데이트 오류: ${error}` : "업데이트 다운로드 중 오류가 발생했습니다.";
+    if (progressPercent) progressPercent.textContent = "!";
+    if (progressFill) {
+      progressFill.style.width = "100%";
+      progressFill.style.background = "#ef4444";
+    }
+    if (progressSpeed) progressSpeed.textContent = "네트워크 상태를 확인한 뒤 다시 시도해 주세요.";
+
     if (btnAction) {
       btnAction.disabled = false;
-      btnAction.textContent = "지금 다운로드";
+      btnAction.textContent = "다시 시도";
+      btnAction.className = "btn btn-primary btn-glow";
+      btnAction.style.background = "";
+      btnAction.style.borderColor = "";
+    }
+  } else {
+    if (progressWrap) progressWrap.classList.add("hidden");
+    if (progressFill) progressFill.style.background = "";
+    if (btnAction) {
+      btnAction.disabled = false;
+      btnAction.textContent = !isDesktop && !isSimulation && downloadUrl ? "설치 파일 다운로드 (.exe)" : "지금 다운로드";
       btnAction.className = "btn btn-primary btn-glow";
       btnAction.style.background = "";
       btnAction.style.borderColor = "";
@@ -177,11 +201,30 @@ async function fetchAppUpdateStatus() {
   }
 }
 
+async function checkAppUpdateFromServer(force = false) {
+  if (appUpdateState.isSimulation) return;
+  if (appUpdateState.status === "downloading" || appUpdateState.status === "downloaded") return;
+  lastWebUpdateCheckAt = Date.now();
+  try {
+    const res = await fetch("/api/app-update/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: Boolean(force) }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      updateAppUpdateState(data);
+    }
+  } catch {
+    // offline
+  }
+}
+
 function handleAppUpdateEvent(eventName, payload) {
   console.log(`[AppUpdate Event] ${eventName}:`, payload);
   switch (eventName) {
     case "checking":
-      updateAppUpdateState({ status: "checking" });
+      updateAppUpdateState({ status: "checking", error: "" });
       break;
     case "available":
       updateAppUpdateState({
@@ -192,6 +235,7 @@ function handleAppUpdateEvent(eventName, payload) {
         releaseNotes: payload.releaseNotes || "",
         publishedAt: payload.releaseDate || "",
         isSimulation: Boolean(payload.isSimulation),
+        error: "",
       });
       break;
     case "not-available":
@@ -199,6 +243,7 @@ function handleAppUpdateEvent(eventName, payload) {
         status: "not-available",
         updateAvailable: false,
         currentVersion: payload.version || appUpdateState.currentVersion,
+        error: "",
       });
       break;
     case "download-progress":
@@ -206,6 +251,7 @@ function handleAppUpdateEvent(eventName, payload) {
         status: "downloading",
         updateAvailable: true,
         downloadProgress: payload,
+        error: "",
       });
       break;
     case "downloaded":
@@ -214,10 +260,16 @@ function handleAppUpdateEvent(eventName, payload) {
         updateAvailable: true,
         latestVersion: payload.version,
         downloadProgress: { percent: 100 },
+        error: "",
       });
       break;
     case "error":
       console.warn("[AppUpdate] Error:", payload.message);
+      updateAppUpdateState({
+        status: "error",
+        updateAvailable: Boolean(appUpdateState.latestVersion),
+        error: payload?.message || "업데이트 다운로드 중 오류가 발생했습니다.",
+      });
       break;
   }
 }
@@ -262,9 +314,16 @@ async function handleAppUpdateAction() {
 
   if (isDesktop && !isSimulation) {
     window.electronAPI.appUpdate.downloadUpdate();
-    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
+    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 }, error: "" });
+  } else if (!isSimulation) {
+    const targetUrl = appUpdateState.downloadUrl || appUpdateState.htmlUrl;
+    if (targetUrl) {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    } else {
+      await showFluentDialog("다운로드할 최신 설치 파일 URL을 찾지 못했습니다. GitHub Releases 페이지를 확인해 주세요.", { title: "다운로드 안내" });
+    }
   } else {
-    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 } });
+    updateAppUpdateState({ status: "downloading", downloadProgress: { percent: 0 }, error: "" });
     try {
       await fetch("/api/app-update/simulate-download", { method: "POST" });
       pollSimulationDownloadProgress();
@@ -318,9 +377,17 @@ export function initAppUpdateWidget() {
     } catch (err) {
       console.warn("[AppUpdate] Electron IPC listener registration failed:", err);
     }
+    fetchAppUpdateStatus();
+  } else {
+    fetchAppUpdateStatus().then(() => checkAppUpdateFromServer(false));
+    if (appUpdateCheckTimer) clearInterval(appUpdateCheckTimer);
+    appUpdateCheckTimer = setInterval(() => checkAppUpdateFromServer(false), WEB_UPDATE_CHECK_INTERVAL_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && Date.now() - lastWebUpdateCheckAt >= WEB_UPDATE_FOCUS_COOLDOWN_MS) {
+        checkAppUpdateFromServer(false);
+      }
+    });
   }
-
-  fetchAppUpdateStatus();
 
   btnUpdate.addEventListener("click", openAppUpdateModal);
   btnUpdate.addEventListener("contextmenu", (e) => {

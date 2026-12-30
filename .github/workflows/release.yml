@@ -57,5 +57,28 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          $publishMode = if ($env:GITHUB_REF -like "refs/tags/v*") { "always" } else { "never" }
-          npx electron-builder --win --publish $publishMode
+          npx electron-builder --win --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
+
+          $exe = Get-ChildItem -Path "dist" -Filter "*.exe" | Where-Object { $_.Name -notlike "*uninstaller*" } | Select-Object -First 1
+          $blockmap = Get-ChildItem -Path "dist" -Filter "*.exe.blockmap" | Select-Object -First 1
+          $latestYml = Get-Item -Path "dist\latest.yml" -ErrorAction SilentlyContinue
+
+          if (-not $exe) { throw "Built installer .exe not found under dist/" }
+          if (-not $blockmap) { throw "Built installer .exe.blockmap not found under dist/" }
+          if (-not $latestYml) { throw "Generated latest.yml not found at dist/latest.yml" }
+
+          Write-Host "Artifacts ready: $($exe.Name), $($blockmap.Name), $($latestYml.Name)"
+
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tag = $env:GITHUB_REF_NAME
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Uploading artifacts to existing release $tag..."
+              gh release upload $tag $exe.FullName $blockmap.FullName $latestYml.FullName --clobber
+            } else {
+              Write-Host "Creating single GitHub Release $tag with all artifacts..."
+              gh release create $tag $exe.FullName $blockmap.FullName $latestYml.FullName --title "$tag" --generate-notes --latest
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release publish failed with exit code $LASTEXITCODE" }
+          }
