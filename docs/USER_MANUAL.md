@@ -1,7 +1,7 @@
 # Screen Demo Studio 사용자 매뉴얼
 
 > **누구나 클릭 몇 번으로 전문가급 매뉴얼 영상을 만드는 완전 가이드**
-> 대상 버전: `v0.4.2` · 대화형 단일 HTML 버전: [`docs/USER_MANUAL.html`](USER_MANUAL.html)
+> 대상 버전: `v0.4.3` · 대화형 단일 HTML 버전: [`docs/USER_MANUAL.html`](USER_MANUAL.html)
 
 브라우저에서 화면을 직접 시연(스포이드 캡처)하기만 하면, **자동 줌/팬 · 가상 커서 · AI 매뉴얼 대본 & 한국어 TTS 음성 · 오프닝/목차 슬라이드 · 민감정보 블러 · 구간 컷/끼워넣기 · 다중 챕터 병합 · Full HD MP4 렌더링**까지 하나의 스튜디오에서 자동으로 완성해 줍니다.
 

@@ -2,7 +2,7 @@
 
 브라우저 자동화 동작을 **1:1로 정밀 캡처·재현**하고, **시선 추적 줌/팬 · 가상 커서 · AI 매뉴얼 대본 & Edge-TTS 음성 · 오프닝/목차 슬라이드 · 부분 블러 · 구간 편집/병합 · Remotion MP4 렌더링**까지 하나의 스튜디오에서 완성하는 AI 매뉴얼 영상 제작 플랫폼입니다.
 
-> 📦 **최신 버전 `v0.4.2`** — [GitHub Releases에서 Windows 설치 파일(`.exe`) 다운로드](https://github.com/handsun000/ai-screen-studio/releases/latest)
+> 📦 **최신 버전 `v0.4.3`** — [GitHub Releases에서 Windows 설치 파일(`.exe`) 다운로드](https://github.com/handsun000/ai-screen-studio/releases/latest)
 > 📖 **사용자 매뉴얼**: [Markdown 매뉴얼 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [인터랙티브 단일 HTML 매뉴얼 (`docs/USER_MANUAL.html`)](docs/USER_MANUAL.html)
 
 ---
