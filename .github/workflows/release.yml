@@ -68,7 +68,22 @@ jobs:
           if (-not $blockmap) { throw "Built installer .exe.blockmap not found under dist/" }
           if (-not $latestYml) { throw "Generated latest.yml not found at dist/latest.yml" }
 
-          Write-Host "Artifacts ready: $($exe.Name), $($blockmap.Name), $($latestYml.Name)"
+          if ($exe.Name -match '\s' -or $blockmap.Name -match '\s') {
+            throw "Artifact filenames must not contain spaces: exe='$($exe.Name)', blockmap='$($blockmap.Name)'"
+          }
+          $ymlContent = Get-Content -Path $latestYml.FullName -Raw
+          if ($ymlContent -notmatch '-\s*url:\s*(\S+)') {
+            throw "Could not parse '- url:' entry from dist/latest.yml"
+          }
+          $ymlUrl = $Matches[1].Trim()
+          if ($ymlUrl -ne $exe.Name) {
+            throw "latest.yml url ('$ymlUrl') does not match actual installer filename ('$($exe.Name)')"
+          }
+          if ($blockmap.Name -ne "$($exe.Name).blockmap") {
+            throw "Blockmap filename ('$($blockmap.Name)') does not match '$($exe.Name).blockmap'"
+          }
+
+          Write-Host "Artifacts verified & ready: $($exe.Name), $($blockmap.Name), $($latestYml.Name)"
 
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $tag = $env:GITHUB_REF_NAME

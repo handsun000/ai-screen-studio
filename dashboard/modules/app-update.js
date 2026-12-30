@@ -24,16 +24,48 @@ const WEB_UPDATE_FOCUS_COOLDOWN_MS = 5 * 60 * 1000;
 
 function formatReleaseNotesMarkdown(md) {
   if (!md) return "";
-  const safe = escapeHtmlAttr(md);
+  // electron-updater는 GitHub Release 노트를 HTML로 전달할 수 있으므로
+  // 먼저 안전한 마크다운/텍스트 형태로 정규화한 뒤 이스케이프합니다.
+  let normalized = String(md)
+    .replace(/\r\n/g, "\n")
+    .replace(/<a\b[^>]*href=["'](https:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+      const cleanLabel = String(label || "").replace(/<[^>]+>/g, "").trim() || href;
+      return `[${cleanLabel}](${href})`;
+    })
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(?:p|div)[^>]*>/gi, "\n\n")
+    .replace(/<\/?(?:ul|ol)[^>]*>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "\n- ")
+    .replace(/<\/li>/gi, "")
+    .replace(/<\/?(?:strong|b)[^>]*>/gi, "**")
+    .replace(/<\/?(?:em|i)[^>]*>/gi, "*")
+    .replace(/<\/?(?:code|tt)[^>]*>/gi, "`")
+    .replace(/<h1[^>]*>/gi, "\n# ")
+    .replace(/<h2[^>]*>/gi, "\n## ")
+    .replace(/<h3[^>]*>/gi, "\n### ")
+    .replace(/<\/h[1-6]>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const safe = escapeHtmlAttr(normalized);
   return safe
     .replace(/^### (.*$)/gim, "<h3>$1</h3>")
     .replace(/^## (.*$)/gim, "<h2>$1</h2>")
     .replace(/^# (.*$)/gim, "<h1>$1</h1>")
-    .replace(/^\s*\-\s+(.*$)/gim, "<li>$1</li>")
-    .replace(/\*\*(.*?)\*\*/gim, "<strong>$1</strong>")
-    .replace(/\*(.*?)\*/gim, "<em>$1</em>")
-    .replace(/\n\n/gim, "<br><br>")
-    .replace(/<\/li><br><br><li>/gim, "</li><li>");
+    .replace(/^\s*-\s+(.*$)/gim, "<li>$1</li>")
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+    .replace(/\n\n/g, "<br><br>")
+    .replace(/\n/g, "<br>")
+    .replace(/<\/li>(?:<br>)+<li>/gi, "</li><li>");
 }
 
 function renderAppUpdateModalContent() {

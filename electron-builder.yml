@@ -39,6 +39,7 @@ extraResources:
       - "**/*"
 
 win:
+  artifactName: "Screen-Demo-Studio-Setup-${version}.${ext}"
   target:
     - target: nsis
       arch:

@@ -1,5 +1,13 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.5 (2026-12-30)
+
+1. **설치 파일명 공백 제거 및 `latest.yml` 1:1 일치 보장 (`electron-builder.yml`, `.github/workflows/release.yml`)**:
+   * `win.artifactName: "Screen-Demo-Studio-Setup-${version}.${ext}"` 고정으로 `gh release create`(점 치환)와 `electron-builder`(하이픈 치환) 간 404 불일치를 근본 차단
+   * CI 업로드 직전 파일명 공백 부재 및 `dist/latest.yml` `url:` ↔ 실제 `.exe`/`.blockmap` 파일명 일치 검증 추가
+2. **업데이트 모달 HTML 릴리스 노트 정제 (`dashboard/modules/app-update.js`, `scripts/test-auto-updater.ts`)**:
+   * `electron-updater`가 HTML로 전달하는 릴리스 노트의 원시 태그(`<p>`, `<strong>`, `<a>` 등)를 안전하게 정규화·이스케이프해 깔끔한 텍스트/링크로 표시 + `test:update [6/6]` 회귀 가드 확장
+
 ## v0.4.4 (2026-12-30)
 
 1. **단일 GitHub Release 원자적 업로드 (`.github/workflows/release.yml`)**:

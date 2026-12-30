@@ -144,10 +144,15 @@ async function runTests() {
   console.log("\n[6/6] Checking atomic GitHub Release upload, periodic checks & error recovery...");
   const releaseYml = fs.readFileSync(path.join(ROOT_DIR, ".github", "workflows", "release.yml"), "utf-8");
   assert(
+    builderYaml.includes('artifactName: "Screen-Demo-Studio-Setup-${version}.${ext}"'),
+    "electron-builder.yml pins space-free hyphenated artifactName"
+  );
+  assert(
     releaseYml.includes("--publish never") &&
       releaseYml.includes("gh release create") &&
-      releaseYml.includes("gh release upload"),
-    "release.yml builds with --publish never and publishes all 3 artifacts into a single release"
+      releaseYml.includes("gh release upload") &&
+      releaseYml.includes("$ymlUrl -ne $exe.Name"),
+    "release.yml builds with --publish never, verifies latest.yml url matches installer filename, and publishes into a single release"
   );
   assert(
     desktopMainContent.includes("UPDATE_CHECK_INTERVAL_MS") &&
@@ -159,8 +164,10 @@ async function runTests() {
   assert(
     appUpdateJs.includes("/api/app-update/check") &&
       appUpdateJs.includes('status === "error"') &&
-      appUpdateJs.includes("window.open(targetUrl"),
-    "app-update.js auto-checks server in web mode, recovers cleanly on error, and opens real downloadUrl"
+      appUpdateJs.includes("window.open(targetUrl") &&
+      appUpdateJs.includes("let normalized = String(md)") &&
+      appUpdateJs.includes(".replace(/<[^>]+>/g"),
+    "app-update.js auto-checks server in web mode, recovers cleanly on error, opens real downloadUrl, and normalizes HTML release notes"
   );
 
   console.log("\n=======================================================");
