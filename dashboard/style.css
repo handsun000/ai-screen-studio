@@ -8571,7 +8571,7 @@ body.is-resizing-split .moment-step-card {
 
 /* Update Modal Specifics */
 .app-update-modal-dialog {
-  max-width: 540px !important;
+  max-width: 580px !important;
   width: 92% !important;
 }
 
@@ -8610,44 +8610,126 @@ body.is-resizing-split .moment-step-card {
   background: var(--subtle-1);
   border: 1px solid var(--stroke);
   border-radius: var(--r-card);
-  padding: 14px 16px;
+  padding: 14px 18px;
   margin-bottom: 14px;
-  max-height: 220px;
+  max-height: 310px;
   overflow-y: auto;
 }
 
 .app-update-notes-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  color: var(--text-2);
-  margin-bottom: 8px;
+  color: var(--text-3);
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--stroke);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
 }
 
 .app-update-notes-body {
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--text-1);
-  white-space: pre-wrap;
-  word-break: break-word;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
-.app-update-notes-body h1,
-.app-update-notes-body h2,
-.app-update-notes-body h3 {
-  font-size: 13.5px;
-  margin: 8px 0 4px;
-  color: var(--text-1);
+.app-update-notes-body .update-notes-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent);
+  margin: 10px 0 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
 }
 
-.app-update-notes-body ul {
-  margin: 4px 0 8px 18px;
+.app-update-notes-body .update-notes-heading:first-child {
+  margin-top: 0;
+}
+
+.app-update-notes-body .update-notes-para {
+  margin: 0 0 8px;
+  color: var(--text-2);
+}
+
+.app-update-notes-body .update-notes-para:last-child {
+  margin-bottom: 0;
+}
+
+.app-update-notes-body .update-notes-list {
+  list-style: none;
+  margin: 0 0 10px;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
-.app-update-notes-body li {
-  margin-bottom: 4px;
+.app-update-notes-body .update-notes-list:last-child {
+  margin-bottom: 0;
+}
+
+.app-update-notes-body .update-notes-list li {
+  position: relative;
+  padding-left: 14px;
+  margin: 0;
+  color: var(--text-1);
+}
+
+.app-update-notes-body .update-notes-list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.app-update-notes-body code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--subtle-2);
+  border: 1px solid var(--stroke);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-1);
+}
+
+.app-update-error-banner {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-ctl);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+[data-theme="dark"] .app-update-error-banner {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.app-update-error-banner.is-warning {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+
+[data-theme="dark"] .app-update-error-banner.is-warning {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.4);
 }
 
 /* Progress Section */

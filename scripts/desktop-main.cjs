@@ -6,9 +6,11 @@ const { spawn, execSync } = require("child_process");
 const { setupBundledEnvironment } = require("./bundled-env.cjs");
 
 let autoUpdater = null;
+let CancellationToken = null;
 try {
   const updaterModule = require("electron-updater");
   autoUpdater = updaterModule.autoUpdater;
+  CancellationToken = updaterModule.CancellationToken || null;
   if (autoUpdater) {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
@@ -39,6 +41,7 @@ let mainWindow = null;
 let updateCheckTimer = null;
 let lastAutoUpdateCheckAt = 0;
 let isUpdateDownloadingOrReady = false;
+let activeDownloadCancelToken = null;
 
 function triggerBackgroundUpdateCheck() {
   if (!app.isPackaged || !autoUpdater || !mainWindow || mainWindow.isDestroyed() || isUpdateDownloadingOrReady) {
@@ -140,9 +143,16 @@ function setupAutoUpdater(win) {
   });
 
   autoUpdater.on("error", (err) => {
+    if (activeDownloadCancelToken && activeDownloadCancelToken.cancelled) {
+      return;
+    }
+    const msg = err?.message || String(err);
+    if (/cancel(?:led|ed)/i.test(msg)) {
+      return;
+    }
     isUpdateDownloadingOrReady = false;
     broadcast("error", {
-      message: err?.message || String(err),
+      message: msg,
     });
   });
 }
@@ -174,12 +184,48 @@ ipcMain.on("desktop:app-update-check", async () => {
 
 ipcMain.on("desktop:app-update-download", async () => {
   if (!autoUpdater) return;
+  const token = CancellationToken ? new CancellationToken() : null;
+  activeDownloadCancelToken = token;
+  isUpdateDownloadingOrReady = true;
   try {
-    await autoUpdater.downloadUpdate();
-  } catch (err) {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("app-update-event", "error", { message: err.message });
+    if (token) {
+      await autoUpdater.downloadUpdate(token);
+    } else {
+      await autoUpdater.downloadUpdate();
     }
+  } catch (err) {
+    const msg = err?.message || String(err);
+    const wasCancelled = Boolean(token && token.cancelled) || /cancel(?:led|ed)/i.test(msg);
+    isUpdateDownloadingOrReady = false;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (wasCancelled) {
+        mainWindow.webContents.send("app-update-event", "cancelled", {
+          message: "업데이트 다운로드가 취소되었습니다.",
+        });
+      } else {
+        mainWindow.webContents.send("app-update-event", "error", { message: msg });
+      }
+    }
+  } finally {
+    if (activeDownloadCancelToken === token) {
+      activeDownloadCancelToken = null;
+    }
+  }
+});
+
+ipcMain.on("desktop:app-update-cancel", () => {
+  const token = activeDownloadCancelToken;
+  if (token && typeof token.cancel === "function") {
+    try {
+      token.cancel();
+    } catch {}
+  }
+  activeDownloadCancelToken = null;
+  isUpdateDownloadingOrReady = false;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("app-update-event", "cancelled", {
+      message: "업데이트 다운로드가 취소되었습니다.",
+    });
   }
 });
 

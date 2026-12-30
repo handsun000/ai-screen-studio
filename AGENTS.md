@@ -140,4 +140,4 @@ npm run test:safety
 
 ## 5. 현재 프로젝트 상태
 
-* **완료 상태**: `v0.4.5` 기준 `[1번]~[19번]` 마일스톤, 15개 ES 모듈 분해·`timeline-adapter.js` 시간축 단일화, P1 UI/UX 전면 고도화, `🎯 영상 의도` & `용어·말투`, Tab 3 진행률 모니터(병합 통합), 1·2차 전수 점검 보안·안정성 강화(35건), 내용 해시 TTS·호버 선노출·병합 컷 PTS 수정, 대본 재생성 블러 유지·본문 기준 블러 감지·플로팅 합치기 패널, 단일 GitHub Release·하이픈 파일명 일치·15분/포커스 주기 자동 업데이트 감지(`test:update` 6/6 · `test:core` 19/19 · `test:safety` 9/9), 일반 사용자 매뉴얼(`docs/USER_MANUAL.md`/`.html`), GitHub Actions Windows 릴리스 워크플로우(`.github/workflows/release.yml`) 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).
+* **완료 상태**: `v0.4.6` 기준 `[1번]~[19번]` 마일스톤, 15개 ES 모듈 분해·`timeline-adapter.js` 시간축 단일화, P1 UI/UX 전면 고도화, `🎯 영상 의도` & `용어·말투`, Tab 3 진행률 모니터(병합 통합), 1·2차 전수 점검 보안·안정성 강화(35건), 내용 해시 TTS·호버 선노출·병합 컷 PTS 수정, 대본 재생성 블러 유지·본문 기준 블러 감지·플로팅 합치기 패널, 단일 GitHub Release·하이픈 파일명 일치·업데이트 모달 리디자인(실제 다운로드 취소·정체 감지·오류 배너·한국어 릴리스 노트, `test:update` 6/6 · `test:core` 19/19 · `test:safety` 9/9), 일반 사용자 매뉴얼(`docs/USER_MANUAL.md`/`.html`), GitHub Actions Windows 릴리스 워크플로우(`.github/workflows/release.yml`) 구현·검증 완료 (상세 이력: [docs/CHANGELOG.md](docs/CHANGELOG.md)).

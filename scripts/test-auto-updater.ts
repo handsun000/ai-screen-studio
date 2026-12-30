@@ -114,7 +114,8 @@ async function runTests() {
     "app-update-notes-body",
     "app-update-progress-wrap",
     "app-update-progress-fill",
-    "btn-simulate-update-test",
+    "app-update-error-banner",
+    "btn-cancel-app-update",
     "btn-dismiss-app-update",
     "btn-action-app-update",
   ];
@@ -132,6 +133,7 @@ async function runTests() {
   const ipcEvents = [
     "desktop:app-update-check",
     "desktop:app-update-download",
+    "desktop:app-update-cancel",
     "desktop:app-update-quit-and-install",
     "desktop:app-update-simulate",
   ];
@@ -151,23 +153,32 @@ async function runTests() {
     releaseYml.includes("--publish never") &&
       releaseYml.includes("gh release create") &&
       releaseYml.includes("gh release upload") &&
-      releaseYml.includes("$ymlUrl -ne $exe.Name"),
-    "release.yml builds with --publish never, verifies latest.yml url matches installer filename, and publishes into a single release"
+      releaseYml.includes("$ymlUrl -ne $exe.Name") &&
+      releaseYml.includes("--notes-file $notesPath") &&
+      !releaseYml.includes("--generate-notes"),
+    "release.yml builds with --publish never, verifies latest.yml url matches installer filename, publishes Korean CHANGELOG notes, and uses a single release"
   );
   assert(
     desktopMainContent.includes("UPDATE_CHECK_INTERVAL_MS") &&
       desktopMainContent.includes("triggerBackgroundUpdateCheck") &&
-      desktopMainContent.includes('mainWindow.on("focus"'),
-    "desktop-main.cjs runs periodic and focus-return background update checks"
+      desktopMainContent.includes('mainWindow.on("focus"') &&
+      desktopMainContent.includes("CancellationToken"),
+    "desktop-main.cjs runs periodic/focus checks and supports real download cancellation via CancellationToken"
   );
   const appUpdateJs = fs.readFileSync(path.join(ROOT_DIR, "dashboard", "modules", "app-update.js"), "utf-8");
   assert(
     appUpdateJs.includes("/api/app-update/check") &&
       appUpdateJs.includes('status === "error"') &&
       appUpdateJs.includes("window.open(targetUrl") &&
-      appUpdateJs.includes("let normalized = String(md)") &&
-      appUpdateJs.includes(".replace(/<[^>]+>/g"),
-    "app-update.js auto-checks server in web mode, recovers cleanly on error, opens real downloadUrl, and normalizes HTML release notes"
+      appUpdateJs.includes("translateUpdateError") &&
+      appUpdateJs.includes('case "cancelled":') &&
+      appUpdateJs.includes("DOWNLOAD_STALL_TIMEOUT_MS") &&
+      appUpdateJs.includes("full\\s*changelog"),
+    "app-update.js auto-checks server, translates errors, supports cancel/stall watchdog, strips GitHub URLs/Full Changelog, and opens real downloadUrl"
+  );
+  assert(
+    !htmlContent.includes('id="btn-simulate-update-test"'),
+    "index.html removes end-user simulate button from update modal"
   );
 
   console.log("\n=======================================================");

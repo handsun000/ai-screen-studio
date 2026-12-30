@@ -1,5 +1,14 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.6 (2026-12-30)
+
+1. **업데이트 안내 창 디자인 전면 개선 및 불필요한 버튼 제거 (`dashboard/index.html`, `dashboard/style.css`, `dashboard/modules/app-update.js`, `.github/workflows/release.yml`)**:
+   * 업데이트 릴리스 노트에 GitHub 주소·원시 HTML 태그·개발용 파일명이 노출되지 않도록 정제하고, 한국어 변경 내역을 깔끔한 제목·목록 스타일로 표시
+   * 일반 사용자 화면에서 불필요한 `시뮬레이션 테스트` 버튼을 제거하고 창 너비·스크롤 영역을 개선해 변경 내역을 한눈에 확인 가능
+2. **실제 다운로드 취소 및 오류·정체 감지 강화 (`scripts/desktop-preload.cjs`, `scripts/desktop-main.cjs`, `dashboard/modules/app-update.js`, `scripts/test-auto-updater.ts`)**:
+   * 다운로드 진행 중 언제든 중단할 수 있는 `다운로드 취소` 버튼(`CancellationToken` 연동)과 `백그라운드에서 받기` 동작 추가
+   * 용량·속도(`MB / 전체 MB · MB/s`) 실시간 표시, 20초 정체 감지, 오류 원인을 쉬운 한국어로 안내하는 경고 배너(404·해시 불일치·시간 초과·네트워크 오류) 및 `다시 시도` 복구 지원
+
 ## v0.4.5 (2026-12-30)
 
 1. **설치 파일명 공백 제거 및 `latest.yml` 1:1 일치 보장 (`electron-builder.yml`, `.github/workflows/release.yml`)**:

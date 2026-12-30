@@ -1574,6 +1574,7 @@
             최신 버전 정보를 불러오는 중...
           </div>
         </div>
+        <div class="app-update-error-banner hidden" id="app-update-error-banner" role="alert"></div>
         <div class="app-update-progress-wrap hidden" id="app-update-progress-wrap">
           <div class="app-update-progress-info">
             <span id="app-update-progress-status">다운로드 준비 중...</span>
@@ -1587,8 +1588,8 @@
       </div>
       <div class="login-modal-footer app-update-footer">
         <div class="app-update-footer-left">
-          <button type="button" class="btn btn-inspector-ghost btn-sm" id="btn-simulate-update-test" title="실제 릴리즈 배포 전 UI/UX 및 상태 머신을 시뮬레이션 테스트합니다">
-            시뮬레이션 테스트
+          <button type="button" class="btn btn-sm btn-tier-danger-subtle hidden" id="btn-cancel-app-update" title="진행 중인 업데이트 다운로드를 중단합니다">
+            다운로드 취소
           </button>
         </div>
         <div class="app-update-footer-right">

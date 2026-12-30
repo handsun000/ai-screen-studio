@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     downloadUpdate: () => {
       ipcRenderer.send("desktop:app-update-download");
     },
+    cancelDownload: () => {
+      ipcRenderer.send("desktop:app-update-cancel");
+    },
     quitAndInstall: () => {
       ipcRenderer.send("desktop:app-update-quit-and-install");
     },

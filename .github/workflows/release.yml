@@ -87,13 +87,42 @@ jobs:
 
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $tag = $env:GITHUB_REF_NAME
+            $notesPath = "dist\release-notes.md"
+            $notesLines = @()
+            if (Test-Path "docs\CHANGELOG.md") {
+              $changelogLines = Get-Content -Path "docs\CHANGELOG.md" -Encoding UTF8
+              $inSection = $false
+              foreach ($line in $changelogLines) {
+                if ($line -match "^##\s+$([regex]::Escape($tag))(?:\s|$)") {
+                  $inSection = $true
+                  continue
+                }
+                if ($inSection -and $line -match '^##\s+v\d') {
+                  break
+                }
+                if ($inSection) {
+                  $cleaned = $line -replace '\s*\((?:`[^`]+`(?:,\s*`[^`]+`)*)\)', ''
+                  $notesLines += $cleaned
+                }
+              }
+            }
+            if (($notesLines | Where-Object { $_.Trim() -ne "" }).Count -eq 0) {
+              $notesLines = @(
+                "- 최신 기능 개선 및 안정성 버그 수정이 포함되었습니다."
+                "- 자동 업데이트 및 렌더링 품질이 향상되었습니다."
+              )
+            }
+            Set-Content -Path $notesPath -Value ($notesLines -join "`n").Trim() -Encoding UTF8
+
             gh release view $tag *> $null
             if ($LASTEXITCODE -eq 0) {
-              Write-Host "Uploading artifacts to existing release $tag..."
+              Write-Host "Uploading artifacts & Korean notes to existing release $tag..."
               gh release upload $tag $exe.FullName $blockmap.FullName $latestYml.FullName --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+              gh release edit $tag --notes-file $notesPath
             } else {
-              Write-Host "Creating single GitHub Release $tag with all artifacts..."
-              gh release create $tag $exe.FullName $blockmap.FullName $latestYml.FullName --title "$tag" --generate-notes --latest
+              Write-Host "Creating single GitHub Release $tag with Korean notes & all artifacts..."
+              gh release create $tag $exe.FullName $blockmap.FullName $latestYml.FullName --title "$tag" --notes-file $notesPath --latest
             }
             if ($LASTEXITCODE -ne 0) { throw "gh release publish failed with exit code $LASTEXITCODE" }
           }
