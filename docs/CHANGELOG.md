@@ -1,5 +1,15 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.4 (2026-12-30)
+
+1. **단일 GitHub Release 원자적 업로드 (`.github/workflows/release.yml`)**:
+   * `electron-builder --win --publish never`로 `.exe` · `.exe.blockmap` · `latest.yml` 3개 파일을 모두 생성·검증한 뒤 `gh release create`(또는 기존 릴리스 시 `gh release upload --clobber`)로 **단일 릴리스에 한 번에 업로드**하여 중복 릴리스 생성 및 `.blockmap` 404 차단
+2. **Antigravity 스타일 인앱 자동 업데이트 강화 (`scripts/desktop-main.cjs`, `dashboard/modules/app-update.js`)**:
+   * 앱 시작 4초 후 1회 체크에 더해 **15분 주기 자동 체크** 및 **창 포커스 복귀 체크(5분 쿨다운)** 추가(웹 모드 동일 적용)
+   * 다운로드 오류(`status === "error"`) 시 `0%` 멈춤 대신 오류 안내 및 `다시 시도` 복구 지원, 웹 모드에서 실제 새 버전일 때 실제 `.exe` 다운로드 링크(`downloadUrl`) 연결
+3. **자동 업데이트 회귀 가드 확장 (`scripts/test-auto-updater.ts`)**:
+   * `[6/6]` 추가 — CI 단일 릴리스 업로드 · 주기 체크 · 오류 복구 · 실다운로드 검증
+
 ## v0.4.3 (2026-12-30)
 
 1. **AI 대본 재생성 시 블러 이중 시프트(Double-Shift) 버그 수정 (`narrationService.ts`, `slideVideoComposer.ts`, `scripts/record.ts`)**:
