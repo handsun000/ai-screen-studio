@@ -1041,6 +1041,32 @@ export function getInjectedEyedropperScript(): string {
   let lastFlushedTime = 0;
   let lastKeydownEnterTime = 0;
   let lastKeydownEnterEl = null;
+  let lastFormEnterTime = 0;
+  let lastFormEnterEl = null;
+  let pendingTextareaEnter = null;
+
+  function cancelPendingTextareaEnter() {
+    if (pendingTextareaEnter && pendingTextareaEnter.timer) {
+      clearTimeout(pendingTextareaEnter.timer);
+    }
+    pendingTextareaEnter = null;
+  }
+
+  function commitPendingTextareaEnterAsSubmit() {
+    if (!pendingTextareaEnter) return;
+    const snap = pendingTextareaEnter;
+    cancelPendingTextareaEnter();
+    if (snap.preVal && snap.preVal.trim()) {
+      lastTypedElement = snap.el;
+      lastTypedValue = snap.preVal;
+      lastTypedPressEnter = true;
+      lastKeydownEnterEl = snap.el;
+      lastKeydownEnterTime = Date.now();
+      lastFormEnterEl = snap.el;
+      lastFormEnterTime = Date.now();
+      flushPendingType();
+    }
+  }
   let lastEditorBaselineElement = null;
   let lastEditorBaselineParas = null;
   let lastEditorClickedParaIndex = undefined;
@@ -2874,6 +2900,7 @@ export function getInjectedEyedropperScript(): string {
   function isPromptOrSingleLineEditable(el) {
     if (!el || !el.tagName) return false;
     if (isHiddenImeProxyInput(el)) return false;
+    if ((el.tagName || "").toLowerCase() === "textarea") return false;
     const cls = el.classList;
     if (
       cls &&
@@ -2896,6 +2923,15 @@ export function getInjectedEyedropperScript(): string {
   function flushPendingType(exceptEl) {
     if (!lastTypedElement) return;
     if (exceptEl && lastTypedElement === exceptEl) return;
+    if (pendingTextareaEnter && pendingTextareaEnter.el === lastTypedElement) {
+      const pSnap = pendingTextareaEnter;
+      const wasCleared = !pSnap.el.isConnected || String(pSnap.el.value || "").trim() === "";
+      if (wasCleared && pSnap.preVal && pSnap.preVal.trim()) {
+        lastTypedValue = pSnap.preVal;
+        lastTypedPressEnter = true;
+      }
+      cancelPendingTextareaEnter();
+    }
     const el = lastTypedElement;
     const tag = (el.tagName || "input").toLowerCase();
     const wasProxy = lastTypedIsProxy;
@@ -3727,6 +3763,8 @@ export function getInjectedEyedropperScript(): string {
       // Korean IME Enter handling: when the user presses Enter while the last Hangul character is still composing,
       // keydown fires with e.key === "Process" (keyCode 229) and keyup fires with e.key === "Enter" (keyCode 13).
       if ((k === "Enter" || e.keyCode === 13) && !e.shiftKey && (tag === "input" || isPromptOrSingleLineEditable(t))) {
+        lastFormEnterEl = t;
+        lastFormEnterTime = Date.now();
         if (lastTypedElement === t) {
           const curVal = readEditableValue(t, rawTarget, false);
           if (curVal) lastTypedValue = curVal;
@@ -4152,10 +4190,12 @@ export function getInjectedEyedropperScript(): string {
   }, true);
 
   window.addEventListener("submit", function() {
+    commitPendingTextareaEnterAsSubmit();
     flushAllFrames();
   }, true);
 
   window.addEventListener("beforeunload", function() {
+    commitPendingTextareaEnterAsSubmit();
     flushAllFrames();
   }, true);
 
@@ -4421,8 +4461,17 @@ export function getInjectedEyedropperScript(): string {
     const rawTarget = e.target;
     if (!rawTarget || (rawTarget.closest && rawTarget.closest("#__sd_recorder_hud"))) return;
 
-    const snap =
+    const rawSnap =
       pendingMouseDown && Date.now() - pendingMouseDown.time < 800 ? pendingMouseDown : null;
+    const isDifferentKeyboardClick = Boolean(
+      rawSnap &&
+      rawSnap.committed &&
+      e.detail === 0 &&
+      rawSnap.el &&
+      rawSnap.el !== rawTarget &&
+      !(rawSnap.el.contains && rawSnap.el.contains(rawTarget))
+    );
+    const snap = isDifferentKeyboardClick ? null : rawSnap;
     if (snap && snap.committed) {
       return;
     }
@@ -4432,6 +4481,32 @@ export function getInjectedEyedropperScript(): string {
 
     // If user was typing into a DIFFERENT element (including in another iframe), flush the typed text first!
     let el = resolveInteractiveElement(rawTarget);
+
+    // Suppress browser implicit-form-submission synthetic click on submit buttons triggered by pressing Enter inside the same <form>
+    if (
+      lastFormEnterEl &&
+      Date.now() - lastFormEnterTime < 500 &&
+      e.detail === 0 &&
+      !snap &&
+      el &&
+      el !== lastFormEnterEl
+    ) {
+      const clickTag = (el.tagName || "").toLowerCase();
+      const clickTypeAttr = ((el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+      const isFormSubmitControl =
+        (clickTag === "button" && (!clickTypeAttr || clickTypeAttr === "submit")) ||
+        (clickTag === "input" && (clickTypeAttr === "submit" || clickTypeAttr === "image"));
+      const btnForm = el.form || (el.closest && el.closest("form"));
+      const enterForm = lastFormEnterEl.form || (lastFormEnterEl.closest && lastFormEnterEl.closest("form"));
+      if (isFormSubmitControl && btnForm && enterForm && btnForm === enterForm) {
+        if (lastTypedElement === lastFormEnterEl && lastTypedValue) {
+          lastTypedPressEnter = true;
+          flushPendingType();
+        }
+        return;
+      }
+    }
+
     flushAllFrames(el);
 
     if (!el || !el.tagName) return;
@@ -4913,6 +4988,32 @@ export function getInjectedEyedropperScript(): string {
       return;
     }
 
+    if (e.key === "Tab") {
+      lastFormEnterEl = null;
+      lastFormEnterTime = 0;
+    }
+
+    if (
+      (e.key === "Enter" || e.keyCode === 13 || e.code === "Enter") &&
+      !e.shiftKey &&
+      tag === "input"
+    ) {
+      const formEnterTypeAttr = ((t.getAttribute && t.getAttribute("type")) || "").toLowerCase();
+      if (
+        formEnterTypeAttr !== "checkbox" &&
+        formEnterTypeAttr !== "radio" &&
+        formEnterTypeAttr !== "button" &&
+        formEnterTypeAttr !== "submit" &&
+        formEnterTypeAttr !== "reset" &&
+        formEnterTypeAttr !== "file" &&
+        formEnterTypeAttr !== "image" &&
+        formEnterTypeAttr !== "hidden"
+      ) {
+        lastFormEnterEl = t;
+        lastFormEnterTime = Date.now();
+      }
+    }
+
     if ((e.key === "Enter" || e.keyCode === 13) && !e.shiftKey) {
       if (isProxyTarget) {
         if (lastTypedElement && lastTypedElement !== t) {
@@ -4930,7 +5031,7 @@ export function getInjectedEyedropperScript(): string {
       }
       // Flush on Enter for single-line <input> and prompt/chat contenteditable fields (e.g. AI Chat mentiony-content)
       // even if Korean IME composition is active (e.isComposing), because chat/search handlers often submit & clear DOM on Enter keydown!
-      // For multi-line <textarea>/rich editors (.se-contents, .ProseMirror), Enter inserts a newline.
+      // For multi-line <textarea>/rich editors (.se-contents, .ProseMirror), observe DOM reaction or insert newline.
       if (tag === "input" || isPromptEditable) {
         const typeAttr = ((t.getAttribute && t.getAttribute("type")) || "").toLowerCase();
         if (
@@ -4958,6 +5059,35 @@ export function getInjectedEyedropperScript(): string {
           lastKeydownEnterEl = t;
           lastKeydownEnterTime = Date.now();
           flushPendingType();
+        }
+      } else if (tag === "textarea") {
+        const preVal = readEditableValue(t, rawTarget, false) || (lastTypedElement === t ? lastTypedValue : "");
+        const preNewlines = (preVal.match(/\\n/g) || []).length;
+        if (preVal && preVal.trim()) {
+          cancelPendingTextareaEnter();
+          const snap = { el: t, preVal, preNewlines, timer: null };
+          snap.timer = setTimeout(function() {
+            if (!pendingTextareaEnter || pendingTextareaEnter.el !== t) return;
+            pendingTextareaEnter = null;
+            const isDetached = !t.isConnected;
+            const curVal = isDetached ? "" : String(t.value || "");
+            const curNewlines = (curVal.match(/\\n/g) || []).length;
+            if (!isDetached && curNewlines > snap.preNewlines && curVal.trim().length >= snap.preVal.trim().length) {
+              lastTypedElement = t;
+              lastTypedValue = curVal;
+              lastObservedDomValue = curVal;
+            } else if (isDetached || curVal.trim() === "") {
+              lastTypedElement = t;
+              lastTypedValue = snap.preVal;
+              lastTypedPressEnter = true;
+              lastKeydownEnterEl = t;
+              lastKeydownEnterTime = Date.now();
+              lastFormEnterEl = t;
+              lastFormEnterTime = Date.now();
+              flushPendingType();
+            }
+          }, 110);
+          pendingTextareaEnter = snap;
         }
       }
     }

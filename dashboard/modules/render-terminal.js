@@ -637,6 +637,13 @@ export function createRenderTerminalController(deps) {
     if (pctEl) {
       pctEl.textContent = `${pct}%`;
     }
+    if (isPipelineRunning()) {
+      const recBadgeTop = document.getElementById("mode-badge-record");
+      if (recBadgeTop) {
+        recBadgeTop.textContent = `${pct}%`;
+        recBadgeTop.classList.remove("hidden");
+      }
+    }
 
     const headlineEl = document.getElementById("terminal-hero-headline");
     if (headlineEl) {
@@ -726,12 +733,23 @@ export function createRenderTerminalController(deps) {
   function setLogsDrawerOpen(open, options = {}) {
     const drawerEl = document.getElementById("terminal-logs-drawer");
     const bodyEl = document.getElementById("terminal-logs-body");
+    const activityTabBtn = document.getElementById("btn-rec-tab-activity");
     const toggleBtn = document.getElementById("btn-toggle-terminal-logs");
     const caretEl = document.getElementById("terminal-logs-caret");
     const isOpen = Boolean(open);
-    if (drawerEl) drawerEl.classList.toggle("is-open", isOpen);
+    if (drawerEl) {
+      drawerEl.classList.toggle("is-open", isOpen);
+      drawerEl.classList.toggle("hidden", !isOpen);
+    }
     if (bodyEl) bodyEl.classList.toggle("hidden", !isOpen);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    if (activityTabBtn) {
+      activityTabBtn.classList.toggle("active", !isOpen);
+      activityTabBtn.setAttribute("aria-selected", !isOpen ? "true" : "false");
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("active", isOpen);
+      toggleBtn.setAttribute("aria-selected", isOpen ? "true" : "false");
+    }
     if (caretEl) caretEl.textContent = isOpen ? "▴" : "▾";
     updateUserSummaryPanelVisibility();
 
@@ -1030,13 +1048,24 @@ export function createRenderTerminalController(deps) {
     renderLogsDrawerOpen = Boolean(open);
     const drawerEl = document.getElementById("render-logs-drawer");
     const bodyEl = document.getElementById("render-logs-body");
+    const activityTabBtn = document.getElementById("btn-render-tab-activity");
     const toggleBtn = document.getElementById("btn-toggle-render-logs");
     const caretEl = document.getElementById("render-logs-caret");
     const summaryArea = document.getElementById("render-monitor-summary-area");
 
-    if (drawerEl) drawerEl.classList.toggle("is-open", renderLogsDrawerOpen);
+    if (drawerEl) {
+      drawerEl.classList.toggle("is-open", renderLogsDrawerOpen);
+      drawerEl.classList.toggle("hidden", !renderLogsDrawerOpen);
+    }
     if (bodyEl) bodyEl.classList.toggle("hidden", !renderLogsDrawerOpen);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", renderLogsDrawerOpen ? "true" : "false");
+    if (activityTabBtn) {
+      activityTabBtn.classList.toggle("active", !renderLogsDrawerOpen);
+      activityTabBtn.setAttribute("aria-selected", !renderLogsDrawerOpen ? "true" : "false");
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("active", renderLogsDrawerOpen);
+      toggleBtn.setAttribute("aria-selected", renderLogsDrawerOpen ? "true" : "false");
+    }
     if (caretEl) caretEl.textContent = renderLogsDrawerOpen ? "▴" : "▾";
     if (summaryArea) summaryArea.classList.toggle("hidden", renderLogsDrawerOpen);
 
@@ -1198,9 +1227,9 @@ export function createRenderTerminalController(deps) {
     if (resTitle) {
       resTitle.textContent = isMerge ? "영상 합치기(챕터 병합)가 완료되었습니다" : "최종 MP4 렌더링이 완료되었습니다";
     }
-    const logsBtnText = document.querySelector("#btn-toggle-render-logs .terminal-logs-summary-left span:last-child");
+    const logsBtnText = document.querySelector("#btn-toggle-render-logs .render-logs-tab-label");
     if (logsBtnText) {
-      logsBtnText.textContent = isMerge ? "영상 병합 상세 로그 보기" : "렌더링 상세 로그 보기";
+      logsBtnText.textContent = isMerge ? "병합 상세 로그" : "상세 로그";
     }
     const kpiModeLabel = document.querySelector("#render-kpi-mode")?.parentElement?.querySelector(".rec-kpi-label");
     const kpiFramesLabel = document.querySelector("#render-kpi-frames")?.parentElement?.querySelector(".rec-kpi-label");
@@ -1415,14 +1444,6 @@ export function createRenderTerminalController(deps) {
         if (document.getElementById("render-kpi-size")) document.getElementById("render-kpi-size").textContent = sizeMb;
         if (document.getElementById("render-kpi-frames")) document.getElementById("render-kpi-frames").textContent = chapterCount > 0 ? `${chapterCount}개 챕터` : "-";
         if (document.getElementById("render-kpi-mode")) document.getElementById("render-kpi-mode").textContent = mergeModeLabel;
-        if (document.getElementById("btn-render-summary-open-studio")) {
-          document.getElementById("btn-render-summary-open-studio").dataset.slug = slug;
-        }
-        if (document.getElementById("btn-render-summary-download") && slug) {
-          const sdl = document.getElementById("btn-render-summary-download");
-          sdl.href = `/api/download/${slug}`;
-          sdl.download = `${slug}-final.mp4`;
-        }
       } else {
         const activities = extractMergeActivitiesFromLogs(logs);
         const listEl = document.getElementById("render-activity-list");
@@ -1676,14 +1697,6 @@ export function createRenderTerminalController(deps) {
       }
       if (document.getElementById("render-kpi-mode")) {
         document.getElementById("render-kpi-mode").textContent = renderModeLabel;
-      }
-      if (document.getElementById("btn-render-summary-open-studio")) {
-        document.getElementById("btn-render-summary-open-studio").dataset.slug = task.slug || "";
-      }
-      if (document.getElementById("btn-render-summary-download") && task.slug) {
-        const sdl = document.getElementById("btn-render-summary-download");
-        sdl.href = `/api/download/${task.slug}`;
-        sdl.download = `${task.slug}-final.mp4`;
       }
     } else {
       const activities = extractRenderActivitiesFromLogs(logs);
@@ -2574,19 +2587,10 @@ export function createRenderTerminalController(deps) {
         deps.selectScenario?.(slug, "rendered");
       }
     });
-    document.getElementById("btn-render-summary-open-studio")?.addEventListener("click", () => {
-      const slug =
-        document.getElementById("btn-render-summary-open-studio")?.dataset.slug ||
-        (lastDockActivityKind === "merge" ? studioState.activeMergeProgressState?.slug : lastCompletedRenderTask?.slug);
-      if (slug) {
-        deps.switchTab?.("tab-scenarios");
-        deps.selectScenario?.(slug, "rendered");
-      }
+    document.getElementById("btn-render-tab-activity")?.addEventListener("click", () => {
+      setRenderLogsDrawerOpen(false);
     });
     document.getElementById("btn-toggle-render-logs")?.addEventListener("click", () => {
-      setRenderLogsDrawerOpen(!renderLogsDrawerOpen);
-    });
-    document.getElementById("btn-render-summary-open-logs")?.addEventListener("click", () => {
       setRenderLogsDrawerOpen(true);
     });
     document.getElementById("btn-render-autoscroll")?.addEventListener("click", (e) => {
@@ -2698,19 +2702,6 @@ export function createRenderTerminalController(deps) {
       if (currentTaskSlug) deps.selectScenario?.(currentTaskSlug, "raw");
       deps.switchTab?.("tab-scenarios");
     });
-    document.getElementById("btn-summary-open-studio")?.addEventListener("click", () => {
-      if (currentTaskSlug) deps.selectScenario?.(currentTaskSlug, "raw");
-      deps.switchTab?.("tab-scenarios");
-    });
-    document.getElementById("btn-summary-open-plan")?.addEventListener("click", () => {
-      deps.switchTab?.("tab-generator");
-    });
-    document.getElementById("btn-summary-open-logs")?.addEventListener("click", () => {
-      if (isPipelineRunning()) {
-        userOpenedLogsDuringRun = true;
-      }
-      setLogsDrawerOpen(true);
-    });
 
     if (document.getElementById("btn-clear-terminal")) {
       document.getElementById("btn-clear-terminal").addEventListener("click", () => {
@@ -2755,15 +2746,16 @@ export function createRenderTerminalController(deps) {
       });
     }
 
+    document.getElementById("btn-rec-tab-activity")?.addEventListener("click", () => {
+      setLogsDrawerOpen(false);
+    });
     const toggleLogsBtn = document.getElementById("btn-toggle-terminal-logs");
     if (toggleLogsBtn) {
       toggleLogsBtn.addEventListener("click", () => {
-        const drawerEl = document.getElementById("terminal-logs-drawer");
-        const willOpen = !drawerEl?.classList.contains("is-open");
-        if (isPipelineRunning() && willOpen) {
+        if (isPipelineRunning()) {
           userOpenedLogsDuringRun = true;
         }
-        setLogsDrawerOpen(willOpen);
+        setLogsDrawerOpen(true);
       });
     }
 

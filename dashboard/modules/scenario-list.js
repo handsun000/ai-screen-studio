@@ -413,6 +413,41 @@ export function createScenarioListController(deps) {
     });
   }
 
+  function updateFilterBadgeUI() {
+    const filterToggleBtn = document.getElementById("btn-toggle-scenario-filters");
+    const badgeEl = document.getElementById("scenario-filter-active-badge");
+    const activeBar = document.getElementById("scenario-active-filter-bar");
+    const activeText = document.getElementById("scenario-active-filter-text");
+
+    const filterLabelMap = {
+      rendered: "최종본",
+      outdated: "구버전",
+      recorded: "녹화완료",
+      unrecorded: "미녹화",
+      eyedropper: "스포이드",
+    };
+    const sortLabelMap = {
+      name: "이름순",
+      steps: "단계순",
+    };
+    const parts = [];
+    if (scenarioFilterMode !== "all") parts.push(filterLabelMap[scenarioFilterMode] || scenarioFilterMode);
+    if (scenarioDomainFilter !== "all") parts.push(scenarioDomainFilter);
+    if (scenarioLabelFilter !== "all") parts.push(`#${scenarioLabelFilter}`);
+    if (scenarioSortMode !== "recent") parts.push(sortLabelMap[scenarioSortMode] || scenarioSortMode);
+
+    const count = parts.length;
+    if (filterToggleBtn) filterToggleBtn.classList.toggle("has-active-filters", count > 0);
+    if (badgeEl) {
+      badgeEl.textContent = String(count);
+      badgeEl.classList.toggle("hidden", count === 0);
+    }
+    if (activeBar && activeText) {
+      activeText.textContent = count > 0 ? `필터: ${parts.join(" · ")}` : "";
+      activeBar.classList.toggle("hidden", count === 0);
+    }
+  }
+
   function renderScenarioList() {
     const scenarioCardsContainer = document.getElementById("scenario-cards-container");
     const scenariosCount = document.getElementById("scenarios-count");
@@ -420,6 +455,7 @@ export function createScenarioListController(deps) {
 
     renderScenarioLabelChips();
     renderScenarioDomainChips();
+    updateFilterBadgeUI();
 
     const query = (scenarioSearchQuery || "").trim().toLowerCase();
     const filtered = studioState.allScenariosList.filter((s) => {
@@ -590,7 +626,7 @@ export function createScenarioListController(deps) {
             ? `<button type="button" class="btn-card-merge ${queueIdx >= 0 ? "in-queue" : ""}" title="${queueIdx >= 0
               ? `현재 합치기 목록 #${queueIdx + 1}번에 담겨 있습니다 (클릭 시 해제)`
               : "이 영상을 통합 목차(Master Contents) 슬라이드가 포함된 합치기 목록에 추가합니다"
-            }">${queueIdx >= 0 ? `<svg class="ui-icon-xs"><use href="#ico-check"></use></svg><span>합치기 #${queueIdx + 1}</span>` : '<svg class="ui-icon-xs"><use href="#ico-link"></use></svg><span>합치기</span>'}</button>`
+            }">${queueIdx >= 0 ? `<svg class="ui-icon-xs"><use href="#ico-check"></use></svg><span>#${queueIdx + 1} 담김</span>` : '<svg class="ui-icon-xs"><use href="#ico-plus"></use></svg><span>담기</span>'}</button>`
             : "";
 
         const labelsList = Array.isArray(s.labels) ? s.labels : [];
@@ -624,7 +660,7 @@ export function createScenarioListController(deps) {
           <div class="scenario-flow-summary" title="${escapeHtmlAttr(s.flowSummary || "")}">
             ${escapeHtmlAttr(s.flowSummary || "동작 설명이 등록되지 않은 시나리오입니다.")}
           </div>
-          <div class="scenario-card-labels-row">
+          <div class="scenario-card-labels-row${labelsList.length > 0 ? " has-labels" : ""}">
             ${cardLabelsHtml}
             <button type="button" class="btn-card-label" title="이 시나리오에 라벨을 추가하거나 편집합니다">+ 라벨</button>
           </div>
@@ -831,6 +867,43 @@ export function createScenarioListController(deps) {
     if (document.getElementById("scenario-search-input")) {
       document.getElementById("scenario-search-input").addEventListener("input", (e) => {
         scenarioSearchQuery = e.target.value || "";
+        renderScenarioList();
+      });
+    }
+
+    const filterToggleBtn = document.getElementById("btn-toggle-scenario-filters");
+    const filtersPopover = document.getElementById("scenario-filters-popover");
+    if (filterToggleBtn && filtersPopover) {
+      filterToggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = !filtersPopover.classList.contains("hidden");
+        filtersPopover.classList.toggle("hidden", isOpen);
+        filterToggleBtn.setAttribute("aria-expanded", String(!isOpen));
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !filtersPopover.classList.contains("hidden")) {
+          filtersPopover.classList.add("hidden");
+          filterToggleBtn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
+
+    const resetFiltersBtn = document.getElementById("btn-reset-scenario-filters");
+    if (resetFiltersBtn) {
+      resetFiltersBtn.addEventListener("click", () => {
+        scenarioFilterMode = "all";
+        scenarioDomainFilter = "all";
+        scenarioLabelFilter = "all";
+        scenarioSortMode = "recent";
+        document.querySelectorAll(".scenario-filter-chip").forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-filter") === "all");
+        });
+        const ds = document.getElementById("scenario-domain-select");
+        const ls = document.getElementById("scenario-label-select");
+        const ss = document.getElementById("scenario-sort-select");
+        if (ds) ds.value = "all";
+        if (ls) ls.value = "all";
+        if (ss) ss.value = "recent";
         renderScenarioList();
       });
     }

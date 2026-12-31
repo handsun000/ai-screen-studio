@@ -25,6 +25,96 @@ export function createTimelinePlayerController(deps) {
   let lastActiveCueRowEl = null;
   let lastActiveChapterTabEl = null;
 
+  function getMomentActionChipMeta(type) {
+    const t = String(type || "click").toLowerCase();
+    if (t === "rightclick") return { label: "우클릭", tone: "click" };
+    if (t === "type") return { label: "입력", tone: "type" };
+    if (t === "scroll") return { label: "스크롤", tone: "scroll" };
+    if (t === "hover") return { label: "호버", tone: "hover" };
+    if (t === "select" || t === "selectoption") return { label: "선택", tone: "select" };
+    if (t === "drag" || t === "draganddrop") return { label: "드래그", tone: "drag" };
+    if (t === "upload") return { label: "업로드", tone: "upload" };
+    return { label: "클릭", tone: "click" };
+  }
+
+  function layoutZoomedMomentMarkers() {
+    const lane = document.getElementById("timeline-track-moments");
+    const stage = document.getElementById("timeline-visual-bar");
+    if (!lane || !stage) return;
+    const markers = Array.from(lane.querySelectorAll(".moment-marker"));
+    if (markers.length === 0) return;
+
+    const zoomed = (studioState.timelineZoomLevel || 1) >= 2;
+    if (!zoomed) {
+      markers.forEach((el) => el.classList.remove("compact-chip"));
+      return;
+    }
+
+    const stageW = stage.clientWidth || 1;
+    const sorted = markers
+      .map((el) => ({ el, leftPx: (parseFloat(el.style.left || "0") / 100) * stageW }))
+      .sort((a, b) => a.leftPx - b.leftPx);
+
+    let lastExpandedLeftPx = -9999;
+    sorted.forEach(({ el, leftPx }) => {
+      if (leftPx - lastExpandedLeftPx < 38) {
+        el.classList.add("compact-chip");
+      } else {
+        el.classList.remove("compact-chip");
+        lastExpandedLeftPx = leftPx;
+      }
+    });
+  }
+
+  function syncCustomVideoControls(compCurMs = null, compTotalMs = null) {
+    const videoEl = document.getElementById("demo-video-player");
+    const playIcon = document.getElementById("custom-video-play-icon");
+    const timeEl = document.getElementById("custom-video-time");
+    const fillEl = document.getElementById("custom-video-scrubber-fill");
+    const thumbEl = document.getElementById("custom-video-scrubber-thumb");
+    const volIcon = document.getElementById("custom-video-vol-icon");
+    const volSlider = document.getElementById("custom-video-volume");
+    if (!videoEl) return;
+
+    const isPlaying = !videoEl.paused || studioState.realtimeHoldState.active;
+    if (playIcon) {
+      playIcon.innerHTML = `<use href="${isPlaying ? "#ico-pause" : "#ico-play"}"></use>`;
+    }
+
+    const curMs =
+      compCurMs !== null && Number.isFinite(compCurMs)
+        ? Math.max(0, compCurMs)
+        : (videoEl.currentTime || 0) * 1000;
+    const durMs =
+      compTotalMs !== null && Number.isFinite(compTotalMs) && compTotalMs > 0
+        ? compTotalMs
+        : Number.isFinite(videoEl.duration) && videoEl.duration > 0
+          ? videoEl.duration * 1000
+          : 0;
+
+    if (timeEl) {
+      const fmtShort = (ms) => {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const m = Math.floor(totalSec / 60);
+        const s = totalSec % 60;
+        return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      };
+      timeEl.textContent = `${fmtShort(curMs)} / ${fmtShort(durMs)}`;
+    }
+
+    const pct = durMs > 0 ? Math.min(100, Math.max(0, (curMs / durMs) * 100)) : 0;
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (thumbEl) thumbEl.style.left = `${pct}%`;
+
+    const isMuted = Boolean(videoEl.muted) || videoEl.volume === 0;
+    if (volIcon) {
+      volIcon.innerHTML = `<use href="${isMuted ? "#ico-volume-x" : "#ico-volume"}"></use>`;
+    }
+    if (volSlider && document.activeElement !== volSlider) {
+      volSlider.value = isMuted ? "0" : String(videoEl.volume ?? 1);
+    }
+  }
+
   function buildMomentPlanStepIndexMap(momentsList, browsePlan) {
     const map = new Map();
     const actions = Array.isArray(browsePlan?.actions) ? browsePlan.actions : [];
@@ -680,6 +770,8 @@ export function createTimelinePlayerController(deps) {
         }
       }
     }
+
+    syncCustomVideoControls(compCurMs, compTotalMs);
   }
 
   function renderTimelineRulerTicks(totalMs) {
@@ -728,6 +820,7 @@ export function createTimelinePlayerController(deps) {
     if (studioState.lastTimelineTotalMs > 0) {
       renderTimelineRulerTicks(studioState.lastTimelineTotalMs);
     }
+    layoutZoomedMomentMarkers();
 
     if (document.getElementById("timeline-scroll-viewport") && document.getElementById("timeline-visual-bar")) {
       if (studioState.timelineZoomLevel <= 1.01) {
@@ -957,7 +1050,9 @@ export function createTimelinePlayerController(deps) {
       const compMomentMs = videoTimeMsToCompTimeMs(m.timestamp || 0, editPlan);
       const leftPercent = Math.min(99.6, Math.max(0.2, (compMomentMs / totalMs) * 100));
       const marker = document.createElement("div");
+      const chipMeta = getMomentActionChipMeta(m.type);
       marker.className = "moment-marker";
+      marker.dataset.actionTone = chipMeta.tone;
       marker.dataset.momentIdx = String(i);
       if (m.id !== undefined && m.id !== null) {
         marker.dataset.momentId = String(m.id);
@@ -966,6 +1061,7 @@ export function createTimelinePlayerController(deps) {
       marker.style.left = `${leftPercent}%`;
       const displayStepNum = markerPlanStepMap.get(m) ?? (i + 1);
       const safeMarkerDesc = redactPasswordString(m.description || "", markerKnownPwds, isPasswordLikeAction(m));
+      marker.innerHTML = `<span class="moment-marker-label">${chipMeta.label}</span>`;
       marker.title = `[#${displayStepNum} ${(m.type || "click").toUpperCase()}] ${safeMarkerDesc} (싱크 ${(
         compMomentMs / 1000
       ).toFixed(1)}s / 원본 ${((m.timestamp || 0) / 1000).toFixed(1)}s) — 클릭 시 해당 동작으로 이동`;
@@ -1054,6 +1150,7 @@ export function createTimelinePlayerController(deps) {
     if (document.getElementById("demo-video-player") && (document.getElementById("demo-video-player").currentTime > 0 || studioState.realtimeHoldState.active)) {
       updateVideoPlaybackSync();
     }
+    requestAnimationFrame(layoutZoomedMomentMarkers);
     deps.updateCutSelectionUI?.();
     deps.updateExtendMarkerUI?.();
   }
@@ -1498,6 +1595,125 @@ export function createTimelinePlayerController(deps) {
         stopRealtimeHoldAndAudio();
         updateVideoPlaybackSync();
       });
+      document.getElementById("demo-video-player").addEventListener("loadedmetadata", () => {
+        syncCustomVideoControls();
+      });
+      document.getElementById("demo-video-player").addEventListener("volumechange", () => {
+        syncCustomVideoControls();
+      });
+
+      const videoElForCustom = document.getElementById("demo-video-player");
+      const togglePlayPause = () => {
+        if (!videoElForCustom || !videoElForCustom.duration) return;
+        if (studioState.realtimeHoldState.active || !videoElForCustom.paused) {
+          studioState.cutPreviewStopRawSec = null;
+          stopRealtimeHoldAndAudio(true);
+          videoElForCustom.pause();
+          syncCustomVideoControls();
+        } else {
+          videoElForCustom.play().catch(() => {});
+        }
+      };
+
+      const btnPlayToggle = document.getElementById("btn-video-play-toggle");
+      if (btnPlayToggle) {
+        btnPlayToggle.addEventListener("click", togglePlayPause);
+      }
+
+      videoElForCustom.addEventListener("click", () => {
+        const blurLayer = document.getElementById("video-blur-layer");
+        if (blurLayer && blurLayer.classList.contains("drawing-active")) return;
+        togglePlayPause();
+      });
+
+      const scrubberEl = document.getElementById("custom-video-scrubber");
+      if (scrubberEl) {
+        const seekByScrubberClientX = (clientX) => {
+          if (!videoElForCustom.duration) return;
+          const rect = scrubberEl.getBoundingClientRect();
+          const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+          const details = studioState.scenarioDetailsCache[studioState.selectedScenario];
+          const editPlan = details?.editPlan;
+          const isMergedScenario = isMergedScenarioDetails(details);
+          if (studioState.currentVideoMode === "raw" && !isMergedScenario && editPlan?.totalDurationFrames) {
+            const fps = Number(editPlan.fps || 60);
+            const compTotalMs = (editPlan.totalDurationFrames / fps) * 1000;
+            const targetCompMs = ratio * compTotalMs;
+            const targetRawMs = compTimeMsToVideoTimeMs(targetCompMs, editPlan);
+            const targetRawSec = Math.min(videoElForCustom.duration, Math.max(0, targetRawMs / 1000));
+            syncCompletedHoldRegionsForSeek(targetRawSec, targetCompMs);
+            studioState.realtimeHoldState.isProgrammaticSeek = true;
+            videoElForCustom.currentTime = targetRawSec;
+            syncCustomVideoControls(targetCompMs, compTotalMs);
+          } else {
+            const targetSec = ratio * videoElForCustom.duration;
+            studioState.realtimeHoldState.isProgrammaticSeek = true;
+            videoElForCustom.currentTime = targetSec;
+            syncCustomVideoControls(targetSec * 1000, videoElForCustom.duration * 1000);
+          }
+          updateVideoPlaybackSync();
+        };
+
+        let isScrubbingCustom = false;
+        scrubberEl.addEventListener("mousedown", (e) => {
+          if (e.button !== 0 || !videoElForCustom.duration) return;
+          e.preventDefault();
+          isScrubbingCustom = true;
+          scrubberEl.classList.add("is-scrubbing");
+          seekByScrubberClientX(e.clientX);
+        });
+        document.addEventListener("mousemove", (e) => {
+          if (!isScrubbingCustom) return;
+          seekByScrubberClientX(e.clientX);
+        });
+        document.addEventListener("mouseup", () => {
+          if (!isScrubbingCustom) return;
+          isScrubbingCustom = false;
+          scrubberEl.classList.remove("is-scrubbing");
+        });
+      }
+
+      const btnMuteToggle = document.getElementById("btn-video-mute-toggle");
+      if (btnMuteToggle) {
+        btnMuteToggle.addEventListener("click", () => {
+          videoElForCustom.muted = !videoElForCustom.muted;
+          if (!videoElForCustom.muted && videoElForCustom.volume === 0) {
+            videoElForCustom.volume = 0.8;
+          }
+          if (studioState.activePreviewAudio) {
+            studioState.activePreviewAudio.muted = videoElForCustom.muted;
+            studioState.activePreviewAudio.volume = videoElForCustom.volume;
+          }
+          syncCustomVideoControls();
+        });
+      }
+
+      const volSlider = document.getElementById("custom-video-volume");
+      if (volSlider) {
+        volSlider.addEventListener("input", (e) => {
+          const v = Math.min(1, Math.max(0, parseFloat(e.target.value) || 0));
+          videoElForCustom.volume = v;
+          videoElForCustom.muted = v === 0;
+          if (studioState.activePreviewAudio) {
+            studioState.activePreviewAudio.volume = v;
+            studioState.activePreviewAudio.muted = v === 0;
+          }
+          syncCustomVideoControls();
+        });
+      }
+
+      const btnFullscreen = document.getElementById("btn-video-fullscreen");
+      if (btnFullscreen) {
+        btnFullscreen.addEventListener("click", () => {
+          const stage = videoElForCustom.closest(".video-container") || videoElForCustom;
+          if (document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+          } else {
+            stage.requestFullscreen?.().catch(() => {});
+          }
+        });
+      }
+      syncCustomVideoControls();
     }
 
     if (document.getElementById("video-speed-select") && document.getElementById("demo-video-player")) {

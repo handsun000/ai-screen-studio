@@ -58,6 +58,7 @@ export function createSettingsAiController(deps) {
     if (projectStatusText) {
       projectStatusText.textContent = `접속 대상: ${hostLabel}`;
     }
+    if (typeof window.syncEnvSummaryPill === "function") window.syncEnvSummaryPill();
   }
 
   async function handleSaveConfig() {
@@ -136,6 +137,7 @@ export function createSettingsAiController(deps) {
           pillAuth.title = "저장된 세션이 없습니다. 클릭하여 로그인 세션을 설정합니다.";
         }
       }
+      if (typeof window.syncEnvSummaryPill === "function") window.syncEnvSummaryPill();
     } catch (err) {
       console.error("fetchStatus failed:", err);
     }
@@ -391,6 +393,7 @@ export function createSettingsAiController(deps) {
         pillAi.title = `${activeApi.label} API Key가 설정되지 않았습니다. 클릭하여 API Key를 직접 입력하거나 [💻 CLI] 모드로 전환하세요.`;
       }
     }
+    if (typeof window.syncEnvSummaryPill === "function") window.syncEnvSummaryPill();
   }
 
   async function switchAiExecutionModeQuick(nextMode, extra = {}) {

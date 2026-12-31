@@ -69,140 +69,157 @@ const KNOWN_LOADING_SELECTORS = [
 export async function detectPageLoadingReason(
   page: Page
 ): Promise<{ busy: boolean; reason: string }> {
+  const evalScript = `(function(knownSel) {
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 944;
+
+    function isShown(el) {
+      let r = el.getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      if ((r.width <= 0 || r.height <= 0) && el.children.length > 0 && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.05) {
+        for (const ch of Array.from(el.children)) {
+          const cr = ch.getBoundingClientRect();
+          const cs = window.getComputedStyle(ch);
+          if (cr.width > 0 && cr.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0.05) {
+            r = cr;
+            break;
+          }
+        }
+      }
+      const shown =
+        r.width > 0 &&
+        r.height > 0 &&
+        s.display !== "none" &&
+        s.visibility !== "hidden" &&
+        Number(s.opacity) > 0.05;
+      return { shown, rect: r, style: s };
+    }
+
+    function isLikelyNavOrFormChrome(el) {
+      return Boolean(el.closest("header, nav, .gnb, .snb, #layout_header, #svc_lst"));
+    }
+
+    for (const el of Array.from(document.querySelectorAll(knownSel))) {
+      const { shown, rect } = isShown(el);
+      if (!shown) continue;
+      const tag = el.tagName;
+      const txt = (el.innerText || "").trim();
+      if (txt.length > 80 && rect.width > vw * 0.5 && rect.height > vh * 0.5 && !el.matches("[aria-busy='true']")) {
+        continue;
+      }
+      if (isLikelyNavOrFormChrome(el) && !el.matches("[aria-busy='true']")) {
+        continue;
+      }
+      return { busy: true, reason: String(el.className || "") || el.id || tag };
+    }
+
+    for (const el of Array.from(
+      document.querySelectorAll(
+        "[class*='loading'], [id*='loading'], [class*='spinner'], [class*='loader'], img[src*='loading' i], img[src*='spinner' i], img[src*='loader' i]"
+      )
+    )) {
+      if (el.matches("body, html, button, a, input, select, textarea")) continue;
+      const cls = String(el.className || "");
+      if (/loaded|complete|done|hide|hidden|btn_/i.test(cls)) continue;
+      if (isLikelyNavOrFormChrome(el)) continue;
+
+      const { shown, rect, style } = isShown(el);
+      if (!shown) continue;
+
+      const txt = (el.innerText || "").trim();
+      const hasShortLoadingText =
+        txt.length > 0 &&
+        txt.length <= 50 &&
+        /로딩\\s*중|불러오는\\s*중|처리\\s*중|조회\\s*중|잠시만\\s*기다려\\s*주세요|loading/i.test(txt);
+
+      if (el.tagName === "IMG") {
+        const imgSrc = el.getAttribute("src") || "";
+        const imgAlt = el.getAttribute("alt") || "";
+        if (!/loading|spinner|loader|로딩/i.test(imgSrc + " " + imgAlt)) {
+          continue;
+        }
+        return { busy: true, reason: cls || el.id || el.tagName };
+      }
+
+      if (/loading/i.test(cls) && !/spinner|loader/i.test(cls)) {
+        const isLazyMediaWrapper =
+          /(?:^|[-_\\s])(image|img|thumb|thumbnail|avatar|photo|picture|cover|poster|icon|profile)(?:$|[-_\\s])/i.test(cls) ||
+          (txt.length === 0 &&
+            Boolean(el.querySelector("img")) &&
+            !Array.from(el.querySelectorAll("img")).some(function(im) {
+              return /loading|spinner|loader/i.test(im.getAttribute("src") || "");
+            }));
+        if (isLazyMediaWrapper && style.position !== "fixed" && !hasShortLoadingText && !el.matches("[aria-busy='true']")) {
+          continue;
+        }
+      }
+
+      const isCompactBox = rect.width <= 240 && rect.height <= 240 && txt.length <= 40;
+      const isBackdropOverlay =
+        (style.position === "fixed" || style.position === "absolute") &&
+        rect.width >= vw * 0.25 &&
+        rect.height >= vh * 0.25 &&
+        el.children.length <= 4 &&
+        txt.length <= 60;
+
+      if (isCompactBox || isBackdropOverlay || hasShortLoadingText) {
+        return { busy: true, reason: cls || el.id || el.tagName };
+      }
+    }
+
+    for (const el of Array.from(document.querySelectorAll("div, span, svg, button"))) {
+      const { shown, rect, style } = isShown(el);
+      if (!shown) continue;
+      const cls = String(el.className || "");
+
+      if (
+        el.tagName === "BUTTON" &&
+        /(?:^|\\s)(?:btn_stop|ico_stop|ing|is-loading|spinner)(?:\\s|$)/i.test(cls) &&
+        !/count_ing|btn_count/i.test(cls)
+      ) {
+        if (rect.width >= 16 && rect.width <= 80 && rect.height >= 16 && rect.height <= 80) {
+          return { busy: true, reason: "active button." + cls };
+        }
+      }
+
+      if (
+        (style.position === "fixed" || style.position === "absolute") &&
+        style.animationName &&
+        style.animationName !== "none" &&
+        style.animationIterationCount === "infinite" &&
+        rect.width >= 14 &&
+        rect.width <= 160 &&
+        rect.height >= 14 &&
+        rect.height <= 160 &&
+        !isLikelyNavOrFormChrome(el)
+      ) {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const nearCenter = cx >= vw * 0.15 && cx <= vw * 0.85 && cy >= vh * 0.15 && cy <= vh * 0.85;
+        const zNum = Number(style.zIndex) || 0;
+        if (nearCenter || zNum >= 50) {
+          return { busy: true, reason: "css-spinner:" + (cls || el.tagName) };
+        }
+      }
+
+      if (rect.height <= 90 && el.children.length <= 2) {
+        const txt = (el.innerText || "").trim();
+        if (
+          txt.length > 0 &&
+          txt.length <= 60 &&
+          /계획\\s*실행\\s*중|계획\\s*수립\\s*중|답변\\s*생성\\s*중|생성\\s*중\\.\\.\\.|처리\\s*중\\.\\.\\.|불러오는\\s*중|로딩\\s*중|잠시만\\s*기다려\\s*주세요/.test(txt)
+        ) {
+          return { busy: true, reason: txt };
+        }
+      }
+    }
+
+    return { busy: false, reason: "" };
+  })(${JSON.stringify(KNOWN_LOADING_SELECTORS)})`;
+
   for (const f of page.frames()) {
     try {
-      const res = await f.evaluate((knownSel: string) => {
-        const vw = window.innerWidth || 1920;
-        const vh = window.innerHeight || 944;
-
-        const isShown = (el: Element): { shown: boolean; rect: DOMRect; style: CSSStyleDeclaration } => {
-          let r = el.getBoundingClientRect();
-          const s = window.getComputedStyle(el);
-          // Zero-size fixed/absolute wrappers (e.g. .loading_lyr { width: 0; height: 0 }) can contain visible child .img_box
-          if ((r.width <= 0 || r.height <= 0) && el.children.length > 0 && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.05) {
-            for (const ch of Array.from(el.children)) {
-              const cr = ch.getBoundingClientRect();
-              const cs = window.getComputedStyle(ch);
-              if (cr.width > 0 && cr.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0.05) {
-                r = cr;
-                break;
-              }
-            }
-          }
-          const shown =
-            r.width > 0 &&
-            r.height > 0 &&
-            s.display !== "none" &&
-            s.visibility !== "hidden" &&
-            Number(s.opacity) > 0.05;
-          return { shown, rect: r, style: s };
-        };
-
-        const isLikelyNavOrFormChrome = (el: Element): boolean => {
-          return Boolean(el.closest("header, nav, .gnb, .snb, #layout_header, #svc_lst"));
-        };
-
-        // 1) Explicit known loading/spinner/stop-button selectors
-        for (const el of Array.from(document.querySelectorAll(knownSel))) {
-          const { shown, rect } = isShown(el);
-          if (!shown) continue;
-          const tag = el.tagName;
-          const txt = ((el as HTMLElement).innerText || "").trim();
-          // Guard against huge static wrapper containers whose class contains ".loading"
-          if (txt.length > 80 && rect.width > vw * 0.5 && rect.height > vh * 0.5 && !el.matches("[aria-busy='true']")) {
-            continue;
-          }
-          if (isLikelyNavOrFormChrome(el) && !el.matches("[aria-busy='true']")) {
-            continue;
-          }
-          return { busy: true, reason: (el as HTMLElement).className || el.id || tag };
-        }
-
-        // 2) Legacy animated loading GIFs/WebPs/SVGs or custom class/id patterns
-        for (const el of Array.from(
-          document.querySelectorAll(
-            "[class*='loading'], [id*='loading'], [class*='spinner'], [class*='loader'], img[src*='loading' i], img[src*='spinner' i], img[src*='loader' i]"
-          )
-        )) {
-          if (el.matches("body, html, button, a, input, select, textarea")) continue;
-          const cls = String((el as HTMLElement).className || "");
-          if (/loaded|complete|done|hide|hidden|btn_/i.test(cls)) continue;
-          if (isLikelyNavOrFormChrome(el)) continue;
-
-          const { shown, rect, style } = isShown(el);
-          if (!shown) continue;
-
-          const txt = ((el as HTMLElement).innerText || "").trim();
-          const isCompactBox = rect.width <= 240 && rect.height <= 240 && txt.length <= 40;
-          const isBackdropOverlay =
-            (style.position === "fixed" || style.position === "absolute") &&
-            rect.width >= vw * 0.25 &&
-            rect.height >= vh * 0.25 &&
-            el.children.length <= 4 &&
-            txt.length <= 60;
-          const hasShortLoadingText =
-            txt.length > 0 &&
-            txt.length <= 50 &&
-            /로딩\s*중|불러오는\s*중|처리\s*중|조회\s*중|잠시만\s*기다려\s*주세요|loading/i.test(txt);
-
-          if (isCompactBox || isBackdropOverlay || hasShortLoadingText || el.tagName === "IMG") {
-            return { busy: true, reason: cls || el.id || el.tagName };
-          }
-        }
-
-        // 3) Centered infinite CSS/SVG overlay spinners or active streaming messages without loading class names
-        for (const el of Array.from(document.querySelectorAll("div, span, svg, button"))) {
-          const { shown, rect, style } = isShown(el);
-          if (!shown) continue;
-          const cls = String((el as HTMLElement).className || "");
-
-          if (
-            el.tagName === "BUTTON" &&
-            /(?:^|\s)(?:btn_stop|ico_stop|ing|is-loading|spinner)(?:\s|$)/i.test(cls) &&
-            !/count_ing|btn_count/i.test(cls)
-          ) {
-            if (rect.width >= 16 && rect.width <= 80 && rect.height >= 16 && rect.height <= 80) {
-              return { busy: true, reason: `active button.${cls}` };
-            }
-          }
-
-          if (
-            (style.position === "fixed" || style.position === "absolute") &&
-            style.animationName &&
-            style.animationName !== "none" &&
-            style.animationIterationCount === "infinite" &&
-            rect.width >= 14 &&
-            rect.width <= 160 &&
-            rect.height >= 14 &&
-            rect.height <= 160 &&
-            !isLikelyNavOrFormChrome(el)
-          ) {
-            const cx = rect.left + rect.width / 2;
-            const cy = rect.top + rect.height / 2;
-            const nearCenter = cx >= vw * 0.15 && cx <= vw * 0.85 && cy >= vh * 0.15 && cy <= vh * 0.85;
-            const zNum = Number(style.zIndex) || 0;
-            if (nearCenter || zNum >= 50) {
-              return { busy: true, reason: `css-spinner:${cls || el.tagName}` };
-            }
-          }
-
-          if (rect.height <= 90 && el.children.length <= 2) {
-            const txt = ((el as HTMLElement).innerText || "").trim();
-            if (
-              txt.length > 0 &&
-              txt.length <= 60 &&
-              /계획\s*실행\s*중|계획\s*수립\s*중|답변\s*생성\s*중|생성\s*중\.\.\.|처리\s*중\.\.\.|불러오는\s*중|로딩\s*중|잠시만\s*기다려\s*주세요/.test(
-                txt
-              )
-            ) {
-              return { busy: true, reason: txt };
-            }
-          }
-        }
-
-        return { busy: false, reason: "" };
-      }, KNOWN_LOADING_SELECTORS);
-
+      const res = (await f.evaluate(evalScript)) as { busy: boolean; reason: string };
       if (res?.busy) return res;
     } catch {}
   }

@@ -90,9 +90,14 @@ export async function loadStorageStats(force = false) {
       }
 
       if (toggleBtn) {
-        const safeReclaimMb = (Number(r.totalBytes || 0) / (1024 * 1024)).toFixed(0);
-        const label = Number(r.totalBytes || 0) > 10 * 1024 * 1024 ? `용량 (-${safeReclaimMb}MB)` : "용량";
+        const reclaimBytes = Math.max(0, Number(r.totalBytes || 0));
+        const hasReclaim = reclaimBytes > 10 * 1024 * 1024;
+        const reclaimFormatted = formatBytesToMbOrGb(reclaimBytes);
+        const label = hasReclaim ? `용량 · ${reclaimFormatted} 정리` : "용량";
         toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-hard-drive"></use></svg><span>${label}</span>`;
+        toggleBtn.title = hasReclaim
+          ? `불필요한 캐시·중복 파일 약 ${reclaimFormatted} 정리 가능 · 클릭하여 디스크 용량 최적화 열기`
+          : "하드링크 중복 제거 및 임시·캐시·고아 파일 원클릭 디스크 용량 최적화";
       }
 
       updateSelectedStorageReclaimUI();

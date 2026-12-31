@@ -4776,7 +4776,7 @@ async function main() {
                     }
                   }
                   if (lIdx < lines.length - 1) {
-                    const lineBreakKey = isSingleLineContentEditable ? "Shift+Enter" : "Enter";
+                    const lineBreakKey = isSingleLineContentEditable || Boolean(action.pressEnter) ? "Shift+Enter" : "Enter";
                     await el.press(lineBreakKey).catch(async () => {
                       await page.keyboard.press(lineBreakKey).catch(() => {});
                     });

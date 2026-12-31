@@ -1,5 +1,17 @@
 # Screen Demo Studio — 개발 및 완료 이력 (Changelog)
 
+## v0.4.7 (2026-12-31)
+
+1. **대시보드 현대화 UI/UX 전면 개편 (`dashboard/index.html`, `dashboard/style.css`, `dashboard/app.js`, `dashboard/modules/merge-queue.js`, `dashboard/modules/plan-editor.js`, `dashboard/modules/render-terminal.js`, `dashboard/modules/scenario-list.js`, `dashboard/modules/settings-ai-modal.js`, `dashboard/modules/storage-optimizer.js`, `dashboard/modules/timeline-player.js`)**:
+   * 상단 통합 바(1줄 52px + 환경 상태 팝오버), 시나리오 라이브러리 3줄 슬림화·필터 팝오버·합치기 문구 정돈으로 시각적 복잡도 축소
+   * 스튜디오 커스텀 비디오 컨트롤·대본 인스펙터 위계·내용 길이 맞춤 초 입력·줌 연동 타임라인 칩, 플랜 편집기 인라인 후속 대기 배지(`+ 후속 대기`)·`⋯ 보호 · 복원 · 비우기` 메뉴, 작업 진행 현황 제자리 탭(`실시간 진행 내역` / `상세 로그`) 적용
+2. **라이트 모드 가독성 및 완성도 개선 (`dashboard/index.html`, `dashboard/style.css`, `dashboard/modules/render-terminal.js`)**:
+   * 영상 스튜디오 빈 플레이어 안내 문구·아이콘에 고대비 다크 슬레이트 톤을 고정해 라이트 모드에서도 선명하게 표시
+   * 작업 완료 카드 하단의 중복 버튼 및 불필요한 여백을 제거하고, 라이트 모드 파스텔 버튼·의도 칩 테두리 대비를 보강
+3. **스포이드 엔터 입력·로딩 감지 안정화 (`src/services/actionRecorderService.ts`, `src/services/recorder/loadingUtils.ts`, `scripts/record.ts`, `scripts/test-core-safety.ts`)**:
+   * 폼 입력 후 `Enter` 제출 시 발생하는 브라우저 암묵적 클릭(고스트 클릭) 차단 및 일반·채팅 `<textarea>` 줄바꿈/제출 자동 판별 적용
+   * 지연 로딩 썸네일(`.is-loading`)로 인한 25초 오탐 로딩 대기 해소 및 `tsx` 환경 안전 평가 전환, 회귀 가드(`test:core [20/20]`) 추가
+
 ## v0.4.6 (2026-12-30)
 
 1. **업데이트 안내 창 디자인 전면 개선 및 불필요한 버튼 제거 (`dashboard/index.html`, `dashboard/style.css`, `dashboard/modules/app-update.js`, `.github/workflows/release.yml`)**:

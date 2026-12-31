@@ -92,7 +92,7 @@ export function createMergeQueueController(deps) {
     }
 
     if (toggleBtn) {
-      const label = studioState.videoMergeQueue.length > 0 ? `합치기 (${studioState.videoMergeQueue.length})` : "합치기";
+      const label = studioState.videoMergeQueue.length > 0 ? `영상 합치기 (${studioState.videoMergeQueue.length})` : "영상 합치기";
       toggleBtn.innerHTML = `<svg class="ui-icon-sm"><use href="#ico-link"></use></svg><span>${label}</span>`;
     }
 
@@ -104,7 +104,7 @@ export function createMergeQueueController(deps) {
     listEl.innerHTML = "";
 
     if (studioState.videoMergeQueue.length === 0) {
-      listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 좌측 시나리오 카드에서 [합치기]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
+      listEl.innerHTML = `<div class="merge-queue-empty">선택된 영상이 없습니다. 좌측 시나리오 카드에서 [+ 담기]를 눌러 추가하세요.<br/><span style="font-size:11px;opacity:0.8;">병합 시 제일 앞에 [전체 통합 목차 슬라이드 + 전체 오프닝 음성]이 자동 생성됩니다.</span></div>`;
       return;
     }
 

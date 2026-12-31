@@ -1123,6 +1123,73 @@ function bindEvents() {
   mergeQueue.bindEvents();
 
   // Disk Storage Optimizer Bindings
+  // Unified Top-Bar Environment Status Popover
+  const envStatusWrap = document.getElementById("env-status-wrap");
+  const btnEnvStatusTrigger = document.getElementById("btn-env-status-trigger");
+  const envStatusPopover = document.getElementById("env-status-popover");
+  const syncEnvSummaryPill = () => {
+    const summaryTextEl = document.getElementById("env-summary-text");
+    const summaryDotEl = document.getElementById("env-summary-dot");
+    if (!summaryTextEl) return;
+
+    const hostText = (document.getElementById("pill-project-name")?.textContent || "").trim();
+    const shortHost =
+      !hostText || hostText.includes("로딩")
+        ? "연결 확인 중"
+        : hostText.length > 22
+          ? hostText.slice(0, 20) + "…"
+          : hostText;
+
+    const aiData = studioState.latestAiStatusData || {};
+    const authData = studioState.latestAuthStatusData || {};
+    const isCli = aiData.aiMode === "cli";
+    const hasAuth = Boolean(authData.hasAuthSession);
+    const hasApiKey = Boolean(
+      aiData.geminiApiKeySet || aiData.openaiApiKeySet || aiData.anthropicApiKeySet || aiData.customApiKeySet
+    );
+    const aiPart = isCli ? "CLI 연결됨" : hasApiKey ? "API 연결됨" : "API 키 필요";
+    const authPart = hasAuth ? "" : " · 로그인 필요";
+    summaryTextEl.textContent = `${shortHost} · ${aiPart}${authPart}`;
+
+    if (summaryDotEl) {
+      const ok = (isCli || hasApiKey) && hasAuth;
+      summaryDotEl.style.background = !isCli && !hasApiKey ? "var(--fail)" : ok ? "var(--ok)" : "var(--warn)";
+    }
+  };
+  window.syncEnvSummaryPill = syncEnvSummaryPill;
+
+  const closeEnvStatusPopover = () => {
+    if (!envStatusPopover) return;
+    envStatusPopover.classList.add("hidden");
+    btnEnvStatusTrigger?.setAttribute("aria-expanded", "false");
+  };
+
+  if (btnEnvStatusTrigger && envStatusPopover) {
+    btnEnvStatusTrigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = envStatusPopover.classList.contains("hidden");
+      envStatusPopover.classList.toggle("hidden", !willOpen);
+      btnEnvStatusTrigger.setAttribute("aria-expanded", String(willOpen));
+    });
+    document.addEventListener("click", (e) => {
+      if (envStatusPopover.classList.contains("hidden")) return;
+      if (envStatusWrap && envStatusWrap.contains(e.target)) return;
+      closeEnvStatusPopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !envStatusPopover.classList.contains("hidden")) {
+        closeEnvStatusPopover();
+      }
+    });
+    for (const id of ["pill-ai", "pill-gw", "pill-auth", "btn-reset-ui-settings"]) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener("click", () => closeEnvStatusPopover());
+      }
+    }
+  }
+  syncEnvSummaryPill();
+
   const btnToggleStorageDrawer = document.getElementById("btn-toggle-storage-drawer");
   if (btnToggleStorageDrawer) {
     btnToggleStorageDrawer.addEventListener("click", () => toggleStorageDrawer());
@@ -1224,20 +1291,27 @@ function bindEvents() {
     const splitRect = playerStudioSplitEl.getBoundingClientRect();
     if (splitRect.width <= 600 || splitRect.height <= 300) return;
     const modeBarEl = document.getElementById("video-mode-container");
+    const controlsBarEl = document.getElementById("custom-video-controls");
     const timelineSectionEl = playerStudioSplitEl.querySelector(".timeline-visual-section");
     const unappliedBannerEl = document.getElementById("narration-unapplied-banner");
     const modeH = modeBarEl ? modeBarEl.getBoundingClientRect().height : 40;
+    const controlsH = controlsBarEl ? controlsBarEl.getBoundingClientRect().height : 38;
     const timelineH = timelineSectionEl ? timelineSectionEl.getBoundingClientRect().height : 185;
     const bannerH =
       unappliedBannerEl && !unappliedBannerEl.classList.contains("hidden")
         ? unappliedBannerEl.getBoundingClientRect().height + 6
         : 0;
-    const availVideoH = Math.max(200, splitRect.height - modeH - timelineH - bannerH - 4);
-    const idealLeftPx = availVideoH * (16 / 9) + 8;
-    const minRightPx = 485;
+    const availVideoH = Math.max(200, splitRect.height - modeH - controlsH - timelineH - bannerH - 4);
+    const vidEl = document.getElementById("demo-video-player");
+    const videoAspect =
+      vidEl && vidEl.videoWidth > 0 && vidEl.videoHeight > 0
+        ? Math.max(0.8, Math.min(2.4, vidEl.videoWidth / vidEl.videoHeight))
+        : 16 / 9;
+    const idealLeftPx = availVideoH * videoAspect + 8;
+    const minRightPx = 440;
     const maxAllowedLeftPx = Math.max(420, splitRect.width - minRightPx);
     const targetLeftPx = Math.min(maxAllowedLeftPx, idealLeftPx);
-    const idealPct = Math.min(64, Math.max(42, (targetLeftPx / splitRect.width) * 100));
+    const idealPct = Math.min(68, Math.max(42, (targetLeftPx / splitRect.width) * 100));
     playerStudioSplitEl.style.setProperty("--studio-left-width", `${idealPct.toFixed(1)}%`);
     requestAnimationFrame(() => updateLiveVideoBlurOverlay());
   };
@@ -1295,6 +1369,11 @@ function bindEvents() {
     });
   }
   window.addEventListener("resize", () => requestAnimationFrame(autoFitStudioLeftWidth));
+  const demoVideoElForFit = document.getElementById("demo-video-player");
+  if (demoVideoElForFit && !demoVideoElForFit.dataset.autoFitMetaBound) {
+    demoVideoElForFit.dataset.autoFitMetaBound = "1";
+    demoVideoElForFit.addEventListener("loadedmetadata", () => requestAnimationFrame(autoFitStudioLeftWidth));
+  }
   if (typeof ResizeObserver === "function" && playerStudioSplitEl) {
     const ro = new ResizeObserver(() => requestAnimationFrame(autoFitStudioLeftWidth));
     const tlSec = playerStudioSplitEl.querySelector(".timeline-visual-section");

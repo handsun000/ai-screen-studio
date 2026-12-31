@@ -113,11 +113,20 @@ export function createPlanEditorController(deps) {
 
   function updateEditorLockButtonUI() {
     const lockBtn = document.getElementById("btn-toggle-lock-plan");
-    if (!lockBtn) return;
+    const moreBtn = document.getElementById("btn-toggle-plan-more-actions");
+    const moreLabel = document.getElementById("plan-more-actions-label");
     const targetSlug = studioState.currentSlug || studioState.selectedScenario || "";
     const isLocked = Boolean(studioState.currentPlan?.locked || studioState.allScenariosList.find((x) => x.slug === targetSlug)?.locked);
-    lockBtn.textContent = isLocked ? "🔒 잠금됨 (해제)" : "🔓 잠금 보호";
-    lockBtn.classList.toggle("is-locked", isLocked);
+    if (lockBtn) {
+      lockBtn.textContent = isLocked ? "🔒 잠금됨 (해제)" : "🔓 잠금 보호";
+      lockBtn.classList.toggle("is-locked", isLocked);
+    }
+    if (moreBtn) {
+      moreBtn.classList.toggle("is-locked", isLocked);
+    }
+    if (moreLabel) {
+      moreLabel.textContent = isLocked ? "🔒 잠금됨 · 보호·복원·비우기" : "⋯ 보호 · 복원 · 비우기";
+    }
   }
 
   async function toggleScenarioLock(slug, nextLocked) {
@@ -879,38 +888,40 @@ export function createPlanEditorController(deps) {
           ${inlineValueHtml}
           ${healBadgeHtml}
 
-          <div class="action-floating-toolbar">
-            <button type="button" class="btn-action-float action-move-up btn-inline-icon" title="위로 이동" ${!prevGrp ? "disabled" : ""}>${uiIcon("chevron-up", "xs")}</button>
-            <button type="button" class="btn-action-float action-move-down btn-inline-icon" title="아래로 이동" ${!nextGrp ? "disabled" : ""}>${uiIcon("chevron-down", "xs")}</button>
-            <span class="cue-floating-sep"></span>
-            <button type="button" class="btn-action-float action-dup-btn btn-inline-icon" title="이 단계 복제">${uiIcon("copy", "xs")}<span>복제</span></button>
-            <button type="button" class="btn-action-float action-insert-btn btn-inline-icon" title="바로 아래에 새 단계 추가">${uiIcon("plus", "xs")}<span>추가</span></button>
-          </div>
+          <div class="action-row-right">
+            ${attachedWaits.length > 0 ? `
+            <div class="action-attached-waits-inline">
+              ${attachedWaits.map(({ waitIdx, waitAct }) => {
+                const wSec = ((waitAct.ms || 1000) / 1000).toFixed(1);
+                return `
+                  <span class="attached-wait-pill" data-wait-index="${waitIdx}" title="후속 대기 #${waitIdx + 1} (숫자 클릭하여 초 수정)">
+                    <span class="attached-wait-pill-prefix">+ 후속 대기</span>
+                    <input type="number" step="0.5" min="0.1" max="30" class="attached-wait-input" value="${wSec}" data-field="attachedWaitSec" data-wait-index="${waitIdx}" title="후속 대기 시간 (초) — 독립 wait 액션 #${waitIdx + 1}">
+                    <span class="attached-wait-unit">s</span>
+                    <button type="button" class="attached-wait-del-btn" data-wait-index="${waitIdx}" title="후속 대기(#${waitIdx + 1})만 삭제">✕</button>
+                  </span>
+                `;
+              }).join("")}
+            </div>` : ""}
 
-          <div class="action-card-controls">
-            ${act.type !== "wait" && act.type !== "closePopup" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">${uiIcon("settings", "xs")}</button>` : ""}
-            <button type="button" class="action-delete-btn" title="이 단계 삭제">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-            </button>
+            <div class="action-hover-controls">
+              <div class="action-floating-toolbar">
+                <button type="button" class="btn-action-float action-move-up btn-inline-icon" title="위로 이동" ${!prevGrp ? "disabled" : ""}>${uiIcon("chevron-up", "xs")}</button>
+                <button type="button" class="btn-action-float action-move-down btn-inline-icon" title="아래로 이동" ${!nextGrp ? "disabled" : ""}>${uiIcon("chevron-down", "xs")}</button>
+                <span class="cue-floating-sep"></span>
+                <button type="button" class="btn-action-float action-dup-btn btn-inline-icon" title="이 단계 복제">${uiIcon("copy", "xs")}<span>복제</span></button>
+                <button type="button" class="btn-action-float action-insert-btn btn-inline-icon" title="바로 아래에 새 단계 추가">${uiIcon("plus", "xs")}<span>추가</span></button>
+              </div>
+
+              <div class="action-card-controls">
+                ${act.type !== "wait" && act.type !== "closePopup" ? `<button type="button" class="action-ctrl-btn btn-toggle-raw-selector" title="고급: 내부 CSS 셀렉터 확인/수정">${uiIcon("settings", "xs")}</button>` : ""}
+                <button type="button" class="action-delete-btn" title="이 단계 삭제">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
-
-        ${attachedWaits.length > 0 ? `
-        <div class="action-attached-waits">
-          ${attachedWaits.map(({ waitIdx, waitAct }) => {
-            const wSec = ((waitAct.ms || 1000) / 1000).toFixed(1);
-            return `
-              <div class="attached-wait-row" data-wait-index="${waitIdx}">
-                <span class="attached-wait-label">${uiIcon("clock", "xs")}<span>후속 대기</span><span class="attached-wait-step-num">#${waitIdx + 1}</span></span>
-                <div class="attached-wait-controls">
-                  <input type="number" step="0.5" min="0.1" max="30" class="attached-wait-input" value="${wSec}" data-field="attachedWaitSec" data-wait-index="${waitIdx}" title="후속 대기 시간 (초) — 독립 wait 액션 #${waitIdx + 1}">
-                  <span class="attached-wait-unit">초</span>
-                  <button type="button" class="attached-wait-del-btn" data-wait-index="${waitIdx}" title="후속 대기(#${waitIdx + 1})만 삭제">✕</button>
-                </div>
-              </div>
-            `;
-          }).join("")}
-        </div>` : ""}
 
         ${act.type !== "wait" && act.type !== "closePopup" ? `
         <div class="storyboard-raw-drawer hidden">
@@ -1559,6 +1570,39 @@ export function createPlanEditorController(deps) {
         recordOptsPopover.classList.toggle("hidden", !willOpen);
         btnToggleRecordOpts.classList.toggle("active", willOpen);
       });
+    }
+
+    const btnToggleMoreActions = document.getElementById("btn-toggle-plan-more-actions");
+    const moreActionsWrap = document.getElementById("plan-more-actions-wrap");
+    const moreActionsPopover = document.getElementById("plan-more-actions-popover");
+    const closeMoreActionsPopover = () => {
+      if (!moreActionsPopover) return;
+      moreActionsPopover.classList.add("hidden");
+      btnToggleMoreActions?.setAttribute("aria-expanded", "false");
+    };
+    if (btnToggleMoreActions && moreActionsPopover) {
+      btnToggleMoreActions.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const willOpen = moreActionsPopover.classList.contains("hidden");
+        moreActionsPopover.classList.toggle("hidden", !willOpen);
+        btnToggleMoreActions.setAttribute("aria-expanded", String(willOpen));
+      });
+      document.addEventListener("click", (e) => {
+        if (moreActionsPopover.classList.contains("hidden")) return;
+        if (moreActionsWrap && moreActionsWrap.contains(e.target)) return;
+        closeMoreActionsPopover();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !moreActionsPopover.classList.contains("hidden")) {
+          closeMoreActionsPopover();
+        }
+      });
+      for (const id of ["btn-toggle-lock-plan", "btn-open-snapshots", "btn-clear-plan"]) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener("click", () => closeMoreActionsPopover());
+        }
+      }
     }
 
     document.getElementById("btn-close-snapshot-modal")?.addEventListener("click", () => {

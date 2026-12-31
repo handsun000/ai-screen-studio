@@ -72,44 +72,51 @@
       <symbol id="ico-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
       <symbol id="ico-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></symbol>
       <symbol id="ico-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></symbol>
+      <symbol id="ico-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+      <symbol id="ico-volume-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></symbol>
+      <symbol id="ico-maximize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
     </defs>
   </svg>
   <div class="app-container">
-    <!-- Top Navigation Header -->
+    <!-- Unified 1-Row Top Navigation Header -->
     <header class="top-nav">
-      <div class="brand">
-        <div class="brand-logo">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="23 7 16 12 23 17 23 7"></polygon>
-            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <h1>Screen Demo <span class="accent-text">Studio</span></h1>
-          <p class="subtitle">AI 매뉴얼 영상 자동화 스튜디오</p>
+      <div class="top-nav-left">
+        <button type="button" class="btn btn-sm btn-outline btn-expand-sidebar hidden" id="btn-expand-library" title="좌측 시나리오 라이브러리 패널 펼치기">
+          <svg class="ui-icon-sm"><use href="#ico-panel-left"></use></svg><span>목록</span>
+        </button>
+        <div class="brand">
+          <div class="brand-logo">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="23 7 16 12 23 17 23 7"></polygon>
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Screen Demo <span class="accent-text">Studio</span></h1>
+            <p class="subtitle">AI 매뉴얼 영상 자동화 스튜디오</p>
+          </div>
         </div>
       </div>
 
-      <!-- Live Environment Status Indicators -->
-      <div class="status-pills">
-        <div class="ai-mode-header-group">
-          <div class="ai-mode-seg-toggle" id="header-ai-mode-toggle" title="AI 실행 모드 원클릭 전환 (API 모드 vs 로컬 CLI 모드)">
-            <button type="button" class="ai-mode-seg-btn active" data-ai-mode="api" title="API 모드 (.env의 GEMINI_API_KEY로 직접 호출)"><svg class="ui-icon-sm"><use href="#ico-plug"></use></svg><span>API</span></button>
-            <button type="button" class="ai-mode-seg-btn" data-ai-mode="cli" title="CLI 모드 (로컬 로그인 Antigravity/Claude CLI 호출 · API 요금 ₩0)"><svg class="ui-icon-sm"><use href="#ico-terminal"></use></svg><span>CLI</span></button>
-          </div>
-          <div class="status-pill clickable-pill" id="pill-ai" title="클릭하여 AI 실행 모드 상세 설정 및 토큰/요금 내역 보기">
-            <span class="status-dot"></span>
-            <span class="pill-label">Gemini 3.8 Flash</span>
-          </div>
-        </div>
-        <div class="status-pill clickable-pill" id="pill-gw" title="클릭하여 타겟 접속 URL 설정 열기">
-          <span class="status-dot"></span>
-          <span class="pill-label" id="pill-project-name">타겟 프로젝트 로딩...</span>
-        </div>
-        <div class="status-pill clickable-pill" id="pill-auth" title="클릭하여 로그인 세션 확인 및 갱신">
-          <span class="status-dot" id="auth-status-dot"></span>
-          <span class="pill-label" id="pill-auth-label">로그인 확인 중...</span>
-        </div>
+      <!-- Integrated Navigation Tabs -->
+      <nav class="tab-bar top-nav-tabs">
+        <button class="tab-btn active" data-tab="tab-generator">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></svg>
+          <span>시나리오 녹화 &amp; 플랜 편집</span>
+        </button>
+        <button class="tab-btn" data-tab="tab-scenarios">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 8 6 4-6 4Z"/></svg>
+          <span>시나리오 &amp; 영상 스튜디오</span>
+        </button>
+        <button class="tab-btn" data-tab="tab-terminal">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>작업 진행 현황</span>
+          <span class="console-indicator" id="console-live-badge">LIVE</span>
+        </button>
+      </nav>
+
+      <!-- Compact Right Environment Controls -->
+      <div class="top-nav-right status-pills">
         <div class="app-update-widget" id="app-update-widget" style="display: none;">
           <button type="button" class="btn-app-update" id="btn-app-update" title="새 버전 업데이트 알림 (클릭하여 상세 보기)">
             <span class="update-icon" id="app-update-icon">✨</span>
@@ -117,34 +124,49 @@
             <span class="update-pulse-ring"></span>
           </button>
         </div>
+
+        <div class="env-status-wrap" id="env-status-wrap">
+          <button type="button" class="btn-env-status-trigger" id="btn-env-status-trigger" aria-expanded="false" aria-haspopup="dialog" title="AI 모드 · 타겟 URL · 로그인 세션 · 화면 초기화 설정 열기">
+            <span class="status-dot" id="env-summary-dot"></span>
+            <span class="env-summary-text" id="env-summary-text">연결 확인 중...</span>
+            <span class="env-summary-caret">▾</span>
+          </button>
+          <div class="env-status-popover hidden" id="env-status-popover" role="dialog" aria-label="환경 및 연결 설정">
+            <div class="env-popover-section">
+              <div class="env-popover-label">AI 실행 엔진</div>
+              <div class="ai-mode-seg-toggle" id="header-ai-mode-toggle" title="AI 실행 모드 원클릭 전환 (API 모드 vs 로컬 CLI 모드)">
+                <button type="button" class="ai-mode-seg-btn active" data-ai-mode="api" title="API 모드 (.env의 GEMINI_API_KEY로 직접 호출)"><svg class="ui-icon-sm"><use href="#ico-plug"></use></svg><span>API</span></button>
+                <button type="button" class="ai-mode-seg-btn" data-ai-mode="cli" title="CLI 모드 (로컬 로그인 Antigravity/Claude CLI 호출 · API 요금 ₩0)"><svg class="ui-icon-sm"><use href="#ico-terminal"></use></svg><span>CLI</span></button>
+              </div>
+              <div class="status-pill clickable-pill env-popover-row" id="pill-ai" title="클릭하여 AI 실행 모드 상세 설정 및 토큰/요금 내역 보기">
+                <span class="status-dot"></span>
+                <span class="pill-label">Gemini 3.8 Flash</span>
+              </div>
+            </div>
+            <div class="env-popover-divider"></div>
+            <div class="env-popover-section">
+              <div class="env-popover-label">연결 대상 및 세션</div>
+              <div class="status-pill clickable-pill env-popover-row" id="pill-gw" title="클릭하여 타겟 접속 URL 설정 열기">
+                <span class="status-dot"></span>
+                <span class="pill-label" id="pill-project-name">타겟 프로젝트 로딩...</span>
+              </div>
+              <div class="status-pill clickable-pill env-popover-row" id="pill-auth" title="클릭하여 로그인 세션 확인 및 갱신">
+                <span class="status-dot" id="auth-status-dot"></span>
+                <span class="pill-label" id="pill-auth-label">로그인 확인 중...</span>
+              </div>
+            </div>
+            <div class="env-popover-divider"></div>
+            <button type="button" class="status-pill clickable-pill env-popover-row ui-reset-pill" id="btn-reset-ui-settings" title="화면/UI 설정 초기화 (테마·와이드 뷰·분할 폭·사이드바·도메인 접힘·렌더 FPS 복원 · 시나리오/API 키/로그인 세션 보존)">
+              <svg class="ui-icon-sm"><use href="#ico-refresh"></use></svg><span>화면/UI 설정 초기화</span>
+            </button>
+          </div>
+        </div>
+
         <button type="button" class="status-pill clickable-pill theme-toggle-pill" id="btn-theme-toggle" title="Fluent 라이트 / 다크 테마 전환">
           <span id="theme-toggle-label"><svg class="ui-icon-sm"><use href="#ico-sun"></use></svg><span>라이트</span></span>
         </button>
-        <button type="button" class="status-pill clickable-pill ui-reset-pill" id="btn-reset-ui-settings" title="화면/UI 설정 초기화 (테마·와이드 뷰·분할 폭·사이드바·도메인 접힘·렌더 FPS 복원 · 시나리오/API 키/로그인 세션 보존)">
-          <svg class="ui-icon-sm"><use href="#ico-refresh"></use></svg>
-        </button>
       </div>
     </header>
-
-    <!-- Navigation Tabs -->
-    <nav class="tab-bar">
-      <button type="button" class="btn btn-sm btn-outline btn-expand-sidebar hidden" id="btn-expand-library" title="좌측 시나리오 라이브러리 패널 펼치기">
-                    <svg class="ui-icon-sm"><use href="#ico-panel-left"></use></svg><span>목록 열기</span>
-                  </button>
-      <button class="tab-btn active" data-tab="tab-generator">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></svg>
-        시나리오 녹화 &amp; 플랜 편집
-      </button>
-      <button class="tab-btn" data-tab="tab-scenarios">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 8 6 4-6 4Z"/></svg>
-        시나리오 &amp; 영상 스튜디오
-      </button>
-      <button class="tab-btn" data-tab="tab-terminal">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-        작업 진행 현황
-        <span class="console-indicator" id="console-live-badge">LIVE</span>
-      </button>
-    </nav>
 
     <!-- Main Content Area -->
     <main class="content-container">
@@ -165,8 +187,8 @@
                 <button type="button" class="btn-toggle-storage" id="btn-toggle-storage-drawer" title="하드링크 중복 제거 및 임시·캐시·고아 파일 원클릭 디스크 용량 최적화">
                   <svg class="ui-icon-sm"><use href="#ico-hard-drive"></use></svg><span>용량</span>
                 </button>
-                <button type="button" class="btn-toggle-merge" id="btn-toggle-merge-drawer" title="렌더링된 여러 챕터 영상을 순서대로 하나로 합칩니다">
-                  <svg class="ui-icon-sm"><use href="#ico-link"></use></svg><span>합치기</span>
+                <button type="button" class="btn-toggle-merge" id="btn-toggle-merge-drawer" title="여러 시나리오를 순서대로 병합하는 영상 합치기 패널 열기/닫기">
+                  <svg class="ui-icon-sm"><use href="#ico-link"></use></svg><span>영상 합치기</span>
                 </button>
               </div>
             </div>
@@ -217,37 +239,49 @@
               <div class="storage-cleanup-result hidden" id="storage-cleanup-result"></div>
             </div>
 
-            <!-- Search & Quick Filter Bar -->
+            <!-- Search & Compact Filter Popover Bar -->
             <div class="scenario-search-bar">
-              <div class="scenario-search-input-wrap">
-                <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="scenario-search-input" placeholder="주제, 라벨, 동작, ID 검색 (예: 위키, 결재)" autocomplete="off">
+              <div class="scenario-search-row">
+                <div class="scenario-search-input-wrap">
+                  <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="scenario-search-input" placeholder="시나리오, 라벨, ID 검색..." autocomplete="off">
+                </div>
+                <button type="button" class="btn-scenario-filter-toggle" id="btn-toggle-scenario-filters" aria-expanded="false" title="상태 · 도메인 · 라벨 · 정렬 필터 열기/닫기">
+                  <svg class="ui-icon-sm"><use href="#ico-filter"></use></svg>
+                  <span class="scenario-filter-active-badge hidden" id="scenario-filter-active-badge">0</span>
+                </button>
               </div>
-              <div class="scenario-filter-chips" id="scenario-filter-chips">
-                <button type="button" class="scenario-filter-chip active" data-filter="all">전체</button>
-                <button type="button" class="scenario-filter-chip" data-filter="rendered"><svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span>최종본</span></button>
-                <button type="button" class="scenario-filter-chip" data-filter="outdated"><svg class="ui-icon-sm"><use href="#ico-alert"></use></svg><span>구버전</span></button>
-                <button type="button" class="scenario-filter-chip" data-filter="recorded"><svg class="ui-icon-sm"><use href="#ico-video"></use></svg><span>녹화완료</span></button>
-                <button type="button" class="scenario-filter-chip" data-filter="unrecorded"><svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span>미녹화</span></button>
-                <button type="button" class="scenario-filter-chip" data-filter="eyedropper"><svg class="ui-icon-sm"><use href="#ico-droplet"></use></svg><span>스포이드</span></button>
+              <div class="scenario-active-filter-bar hidden" id="scenario-active-filter-bar">
+                <span class="scenario-active-filter-text" id="scenario-active-filter-text"></span>
+                <button type="button" class="btn-reset-scenario-filters" id="btn-reset-scenario-filters">초기화</button>
+              </div>
+              <div class="scenario-filters-popover hidden" id="scenario-filters-popover">
+                <div class="scenario-filter-chips" id="scenario-filter-chips">
+                  <button type="button" class="scenario-filter-chip active" data-filter="all">전체</button>
+                  <button type="button" class="scenario-filter-chip" data-filter="rendered"><svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span>최종본</span></button>
+                  <button type="button" class="scenario-filter-chip" data-filter="outdated"><svg class="ui-icon-sm"><use href="#ico-alert"></use></svg><span>구버전</span></button>
+                  <button type="button" class="scenario-filter-chip" data-filter="recorded"><svg class="ui-icon-sm"><use href="#ico-video"></use></svg><span>녹화완료</span></button>
+                  <button type="button" class="scenario-filter-chip" data-filter="unrecorded"><svg class="ui-icon-sm"><use href="#ico-file-text"></use></svg><span>미녹화</span></button>
+                  <button type="button" class="scenario-filter-chip" data-filter="eyedropper"><svg class="ui-icon-sm"><use href="#ico-droplet"></use></svg><span>스포이드</span></button>
+                </div>
+                <div class="scenario-compact-select-row">
+                  <select id="scenario-domain-select" class="scenario-compact-select" title="도메인/사이트별 시나리오 필터">
+                    <option value="all">도메인: 전체</option>
+                  </select>
+                  <select id="scenario-label-select" class="scenario-compact-select" title="라벨별 시나리오 필터">
+                    <option value="all">라벨: 전체</option>
+                  </select>
+                  <select id="scenario-sort-select" class="scenario-sort-select" title="시나리오 정렬 기준">
+                    <option value="recent" selected>최신순</option>
+                    <option value="name">이름순</option>
+                    <option value="steps">단계순</option>
+                  </select>
+                  <button type="button" class="btn-group-mode-toggle" id="btn-toggle-group-mode" title="도메인별 / 라벨별 책꽂이 보기 전환"><svg class="ui-icon-sm"><use href="#ico-globe"></use></svg></button>
+                </div>
+                <div class="scenario-shelf-tabs hidden" id="scenario-shelf-tabs"></div>
+                <div class="scenario-domain-chips hidden" id="scenario-domain-chips"></div>
               </div>
               <button type="button" class="btn btn-sm btn-outline btn-outdated-batch hidden" id="btn-render-all-outdated" title="구버전 최종 MP4 전체를 백그라운드 렌더링 대기열에 등록합니다"><svg class="ui-icon-sm"><use href="#ico-refresh"></use></svg><span>구버전 일괄 갱신</span></button>
-              <div class="scenario-compact-select-row">
-                <select id="scenario-domain-select" class="scenario-compact-select" title="도메인/사이트별 시나리오 필터">
-                  <option value="all">도메인: 전체</option>
-                </select>
-                <select id="scenario-label-select" class="scenario-compact-select" title="라벨별 시나리오 필터">
-                  <option value="all">라벨: 전체</option>
-                </select>
-                <select id="scenario-sort-select" class="scenario-sort-select" title="시나리오 정렬 기준">
-                  <option value="recent" selected>최신순</option>
-                  <option value="name">이름순</option>
-                  <option value="steps">단계순</option>
-                </select>
-                <button type="button" class="btn-group-mode-toggle" id="btn-toggle-group-mode" title="도메인별 / 라벨별 책꽂이 보기 전환"><svg class="ui-icon-sm"><use href="#ico-globe"></use></svg></button>
-              </div>
-              <div class="scenario-shelf-tabs hidden" id="scenario-shelf-tabs"></div>
-              <div class="scenario-domain-chips hidden" id="scenario-domain-chips"></div>
             </div>
 
             <div class="scenarios-container" id="scenario-cards-container">
@@ -338,6 +372,7 @@
                       <option value="">기존 시나리오 빠른 불러오기...</option>
                     </select>
                     <p class="card-sub" id="plan-slug-badge">시나리오 미선택</p>
+                    <div class="plan-stats-pills" id="plan-stats-pills"></div>
                   </div>
                 </div>
                 <div class="editor-header-primary-actions">
@@ -353,23 +388,30 @@
                   </div>
                   <span class="toolbar-sep" aria-hidden="true"></span>
                   <button class="btn btn-sm btn-tier-accent btn-inline-icon" id="btn-save-plan"><svg class="ui-icon-xs"><use href="#ico-save"></use></svg><span>플랜 저장</span></button>
-                  <button class="btn btn-sm btn-success btn-cta-primary btn-inline-icon" id="btn-run-pipeline" title="현재 브라우징 플랜으로 자동 브라우저 녹화를 실행합니다">
+                  <button class="btn btn-sm btn-primary btn-cta-primary btn-inline-icon" id="btn-run-pipeline" title="현재 브라우징 플랜으로 자동 브라우저 녹화를 실행합니다">
                     <svg class="ui-icon-xs"><use href="#ico-video"></use></svg><span>브라우저 녹화 실행</span>
                   </button>
                 </div>
               </div>
               <div class="editor-header-subbar">
-                <div class="plan-stats-pills" id="plan-stats-pills"></div>
-                <div class="editor-header-secondary-actions">
+                <div class="editor-header-left-tools">
                   <button class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-add-action" title="플랜 맨 끝에 새 액션 추가"><svg class="ui-icon-xs"><use href="#ico-plus"></use></svg><span>액션 추가</span></button>
                   <button class="btn btn-sm btn-inspector-subtle active-toggle btn-inline-icon" id="btn-toggle-compact-waits" type="button" title="대기(WAIT) 단계를 한 줄로 간소화하여 핵심 클릭/입력 단계의 가독성을 높입니다">
                     <svg class="ui-icon-xs"><use href="#ico-clock"></use></svg><span>대기 간소화</span>
                   </button>
-                  <span class="toolbar-sep" aria-hidden="true"></span>
-                  <button class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-toggle-lock-plan" type="button" title="시나리오 잠금 보호 토글 (잠금 시 덮어쓰기·재녹화·삭제 차단)">🔒 잠금 보호</button>
-                  <button class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-open-snapshots" type="button" title="자동 백업된 이전 버전 스냅샷 목록 보기 및 복원">🕒 이전 버전 복원</button>
-                  <span class="toolbar-sep" aria-hidden="true"></span>
-                  <button class="btn btn-sm btn-tier-danger-subtle btn-inline-icon" id="btn-clear-plan" type="button" title="현재 편집 중인 액션 목록을 모두 비우고 새 플랜으로 초기화합니다"><svg class="ui-icon-xs"><use href="#ico-trash"></use></svg><span>비우기</span></button>
+                </div>
+                <div class="editor-header-secondary-actions">
+                  <div class="plan-more-actions-wrap" id="plan-more-actions-wrap">
+                    <button type="button" class="btn btn-sm btn-inspector-subtle btn-inline-icon" id="btn-toggle-plan-more-actions" aria-expanded="false" aria-haspopup="menu" title="시나리오 잠금 보호 · 이전 버전 복원 · 플랜 비우기">
+                      <span id="plan-more-actions-label">⋯ 보호 · 복원 · 비우기</span>
+                    </button>
+                    <div class="plan-more-actions-popover hidden" id="plan-more-actions-popover" role="menu">
+                      <button class="btn btn-sm btn-inspector-ghost btn-inline-icon plan-more-menu-item" id="btn-toggle-lock-plan" type="button" role="menuitem" title="시나리오 잠금 보호 토글 (잠금 시 덮어쓰기·재녹화·삭제 차단)">🔒 잠금 보호</button>
+                      <button class="btn btn-sm btn-inspector-ghost btn-inline-icon plan-more-menu-item" id="btn-open-snapshots" type="button" role="menuitem" title="자동 백업된 이전 버전 스냅샷 목록 보기 및 복원">🕒 이전 버전 복원</button>
+                      <div class="plan-more-menu-divider" aria-hidden="true"></div>
+                      <button class="btn btn-sm btn-tier-danger-subtle btn-inline-icon plan-more-menu-item" id="btn-clear-plan" type="button" role="menuitem" title="현재 편집 중인 액션 목록을 모두 비우고 새 플랜으로 초기화합니다"><svg class="ui-icon-xs"><use href="#ico-trash"></use></svg><span>비우기</span></button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -387,7 +429,7 @@
                   <button type="button" class="plan-intent-chip" data-intent-preset="기능의 목적과 활용 시나리오를 중심으로 화면 구성과 주요 기능을 알기 쉽게 소개">+ 기능 소개·안내</button>
                 </div>
               </div>
-              <input type="text" id="plan-video-intent" class="plan-intent-input" placeholder="이 영상으로 누구에게 무엇을 보여주고 싶은지 편하게 적어주세요 (위 태그 클릭으로 빠른 입력 가능)" />
+              <textarea rows="1" id="plan-video-intent" class="plan-intent-input" placeholder="이 영상으로 누구에게 무엇을 보여주고 싶은지 편하게 적어주세요 (위 태그 클릭으로 빠른 입력 가능)"></textarea>
             </div>
 
             <!-- Action Timeline List -->
@@ -434,11 +476,11 @@
                     <option value="30" selected>30fps</option>
                     <option value="60">60fps</option>
                   </select>
-                  <button class="btn btn-sm btn-success btn-cta-primary btn-inline-icon" id="btn-player-render" title="다른 시나리오 녹화·편집과 간섭 없이 백그라운드에서 최종 MP4 비디오를 렌더링합니다">
+                  <button class="btn btn-sm btn-primary btn-cta-primary btn-inline-icon" id="btn-player-render" title="다른 시나리오 녹화·편집과 간섭 없이 백그라운드에서 최종 MP4 비디오를 렌더링합니다">
                     <svg class="ui-icon-sm"><use href="#ico-film"></use></svg><span>MP4 렌더링</span>
                   </button>
                 </div>
-                <a class="btn btn-sm btn-download btn-inline-icon hidden" id="btn-download-video" download title="완성된 최종 MP4 비디오 다운로드">
+                <a class="btn btn-sm btn-tier-save btn-inline-icon hidden" id="btn-download-video" download title="완성된 최종 MP4 비디오 다운로드">
                   <svg class="ui-icon-sm"><use href="#ico-download"></use></svg><span>다운로드</span>
                 </a>
               </div>
@@ -469,7 +511,7 @@
 
               <!-- Video Player Window -->
               <div class="video-container">
-                <video id="demo-video-player" controls preload="metadata">
+                <video id="demo-video-player" preload="metadata">
                   <p>브라우저가 HTML5 비디오를 지원하지 않습니다.</p>
                 </video>
                 <div class="live-intro-toc-overlay hidden" id="live-intro-toc-overlay"></div>
@@ -486,6 +528,29 @@
                   <p>녹화된 비디오 파일이 없습니다.</p>
                   <span>상단 [재녹화] 또는 [플랜 편집] 후 녹화를 실행하세요.</span>
                 </div>
+              </div>
+
+              <!-- Integrated Slim Custom Video Controls Bar -->
+              <div class="custom-video-controls" id="custom-video-controls">
+                <button type="button" class="btn-custom-play" id="btn-video-play-toggle" title="재생 / 일시정지 (Space)">
+                  <svg class="ui-icon-sm" id="custom-video-play-icon"><use href="#ico-play"></use></svg>
+                </button>
+                <span class="custom-video-time" id="custom-video-time">00:00 / 00:00</span>
+                <div class="custom-scrubber" id="custom-video-scrubber" title="클릭 또는 드래그하여 영상 위치 탐색">
+                  <div class="custom-scrubber-track">
+                    <div class="custom-scrubber-fill" id="custom-video-scrubber-fill" style="width: 0%;"></div>
+                    <div class="custom-scrubber-thumb" id="custom-video-scrubber-thumb" style="left: 0%;"></div>
+                  </div>
+                </div>
+                <div class="custom-volume-wrap">
+                  <button type="button" class="btn-custom-icon" id="btn-video-mute-toggle" title="음소거 / 음소거 해제">
+                    <svg class="ui-icon-sm" id="custom-video-vol-icon"><use href="#ico-volume"></use></svg>
+                  </button>
+                  <input type="range" class="custom-volume-slider" id="custom-video-volume" min="0" max="1" step="0.05" value="1" title="볼륨 조절" />
+                </div>
+                <button type="button" class="btn-custom-icon" id="btn-video-fullscreen" title="전체화면 전환">
+                  <svg class="ui-icon-sm"><use href="#ico-maximize"></use></svg>
+                </button>
               </div>
 
               <!-- Interactive Multi-Track Timeline Bar -->
@@ -951,10 +1016,10 @@
                             <button type="button" class="ai-mode-seg-btn active" data-ai-mode="api" title="API 모드 (.env의 GEMINI_API_KEY로 직접 호출)"><svg class="ui-icon-sm"><use href="#ico-plug"></use></svg><span>API</span></button>
                             <button type="button" class="ai-mode-seg-btn" data-ai-mode="cli" title="CLI 모드 (로컬 로그인 Antigravity/Claude CLI 호출 · API 요금 ₩0)"><svg class="ui-icon-sm"><use href="#ico-terminal"></use></svg><span>CLI</span></button>
                           </div>
-                          <button type="button" class="btn btn-sm btn-tier-accent btn-inline-icon" id="btn-generate-narration" title="선택한 말투 스타일과 시나리오 주제 오프닝·매뉴얼 목차를 포함하여 AI 대본 및 음성을 자동 생성합니다">
+                          <button type="button" class="btn btn-sm btn-tier-ai btn-inline-icon" id="btn-generate-narration" title="선택한 말투 스타일과 시나리오 주제 오프닝·매뉴얼 목차를 포함하여 AI 대본 및 음성을 자동 생성합니다">
                             <svg class="ui-icon-sm"><use href="#ico-sparkles"></use></svg><span>AI 대본 생성</span>
                           </button>
-                          <button type="button" class="btn btn-sm btn-success btn-cta-primary btn-inline-icon" id="btn-save-narration">
+                          <button type="button" class="btn btn-sm btn-tier-save btn-inline-icon" id="btn-save-narration">
                             <svg class="ui-icon-sm"><use href="#ico-save"></use></svg><span>저장 &amp; 재합성</span>
                           </button>
                         </div>
@@ -1126,13 +1191,13 @@
                   <span class="terminal-metric-pill" id="terminal-metric-step">단계 -</span>
                   <span class="terminal-metric-pill metric-heal" id="terminal-metric-heal">치유 0</span>
                   <span class="terminal-metric-pill metric-error" id="terminal-metric-error">오류 0</span>
+                  <span class="rec-progress-pct" id="terminal-progress-pct">0%</span>
                 </div>
               </div>
               <div class="rec-progress-row">
                 <div class="rec-progress-track">
                   <div class="rec-progress-fill" id="terminal-progress-fill" style="width: 0%;"></div>
                 </div>
-                <span class="rec-progress-pct" id="terminal-progress-pct">0%</span>
               </div>
             </div>
 
@@ -1194,86 +1259,90 @@
               </div>
             </div>
 
-            <!-- Human-Readable Live Activity Feed & Completion Summary (Hidden when detail log drawer is open) -->
-            <div class="rec-summary-area" id="terminal-user-summary-area">
-              <div class="rec-panel-card" id="rec-activity-feed-card">
-                <div class="rec-panel-head">
-                  <div class="rec-panel-title-wrap">
-                    <span class="rec-panel-title">실시간 진행 내역</span>
-                    <span class="rec-panel-subtitle" id="rec-activity-subtitle">주요 동작과 자동 보정 내역만 알기 쉽게 표시됩니다</span>
-                  </div>
-                  <span class="terminal-metric-pill" id="rec-activity-count">0건</span>
+            <!-- Unified In-Place Segmented Tabs Deck (Live Activity Feed | Detail Logs) -->
+            <div class="rec-monitor-deck">
+              <div class="rec-deck-tabs-bar">
+                <div class="rec-deck-seg-tabs" role="tablist" aria-label="녹화 진행 내역 전환">
+                  <button type="button" class="rec-deck-tab active" id="btn-rec-tab-activity" role="tab" aria-selected="true">
+                    <span>실시간 진행 내역</span>
+                    <span class="rec-deck-tab-dot">·</span>
+                    <span class="rec-deck-tab-count" id="rec-activity-count">0건</span>
+                  </button>
+                  <button type="button" class="rec-deck-tab" id="btn-toggle-terminal-logs" role="tab" aria-selected="false">
+                    <span id="terminal-logs-caret" class="hidden">▾</span>
+                    <span>상세 로그</span>
+                    <span class="rec-deck-tab-dot">·</span>
+                    <span class="rec-deck-tab-count" id="terminal-log-summary-meta">0줄</span>
+                  </button>
                 </div>
-                <div class="rec-activity-list" id="rec-activity-list">
-                  <div class="rec-activity-empty" id="rec-activity-empty">브라우저가 준비되면 진행 내역이 순서대로 표시됩니다...</div>
-                </div>
+                <span class="rec-deck-hint" id="rec-activity-subtitle">주요 동작과 자동 보정 내역을 실시간으로 표시합니다</span>
               </div>
 
-              <div class="rec-panel-card rec-result-card hidden" id="rec-result-summary-card">
-                <div class="rec-result-banner">
-                  <div class="rec-result-banner-left">
-                    <span class="rec-result-check">✓</span>
-                    <div>
-                      <div class="rec-result-title">녹화가 성공적으로 완료되었습니다</div>
-                      <div class="rec-result-slug" id="rec-result-slug">-</div>
+              <!-- Human-Readable Live Activity Feed & Completion Summary -->
+              <div class="rec-summary-area" id="terminal-user-summary-area">
+                <div class="rec-panel-card" id="rec-activity-feed-card">
+                  <div class="rec-activity-list" id="rec-activity-list">
+                    <div class="rec-activity-empty" id="rec-activity-empty">브라우저가 준비되면 진행 내역이 순서대로 표시됩니다...</div>
+                  </div>
+                </div>
+
+                <div class="rec-panel-card rec-result-card hidden" id="rec-result-summary-card">
+                  <div class="rec-result-banner">
+                    <div class="rec-result-banner-left">
+                      <span class="rec-result-check">✓</span>
+                      <div>
+                        <div class="rec-result-title">녹화가 성공적으로 완료되었습니다</div>
+                        <div class="rec-result-slug" id="rec-result-slug">-</div>
+                      </div>
+                    </div>
+                    <span class="rec-result-badge">완료</span>
+                  </div>
+                  <div class="rec-result-kpis">
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">총 소요 시간</span>
+                      <strong class="rec-kpi-value" id="rec-kpi-elapsed">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">녹화 영상 길이</span>
+                      <strong class="rec-kpi-value" id="rec-kpi-duration">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">실행 동작 · 감지 이벤트</span>
+                      <strong class="rec-kpi-value" id="rec-kpi-actions">-</strong>
+                    </div>
+                    <div class="rec-kpi-tile">
+                      <span class="rec-kpi-label">자동 보정 (자가 치유)</span>
+                      <strong class="rec-kpi-value" id="rec-kpi-heals">0건</strong>
                     </div>
                   </div>
-                  <span class="rec-result-badge">완료</span>
-                </div>
-                <div class="rec-result-kpis">
-                  <div class="rec-kpi-tile">
-                    <span class="rec-kpi-label">총 소요 시간</span>
-                    <strong class="rec-kpi-value" id="rec-kpi-elapsed">-</strong>
+                  <div class="rec-result-artifacts-wrap">
+                    <div class="rec-artifacts-heading">생성된 결과물</div>
+                    <div class="rec-result-artifacts" id="rec-result-artifacts"></div>
                   </div>
-                  <div class="rec-kpi-tile">
-                    <span class="rec-kpi-label">녹화 영상 길이</span>
-                    <strong class="rec-kpi-value" id="rec-kpi-duration">-</strong>
-                  </div>
-                  <div class="rec-kpi-tile">
-                    <span class="rec-kpi-label">실행 동작 · 감지 이벤트</span>
-                    <strong class="rec-kpi-value" id="rec-kpi-actions">-</strong>
-                  </div>
-                  <div class="rec-kpi-tile">
-                    <span class="rec-kpi-label">자동 보정 (자가 치유)</span>
-                    <strong class="rec-kpi-value" id="rec-kpi-heals">0건</strong>
-                  </div>
-                </div>
-                <div class="rec-result-artifacts-wrap">
-                  <div class="rec-artifacts-heading">생성된 결과물</div>
-                  <div class="rec-result-artifacts" id="rec-result-artifacts"></div>
-                </div>
-                <div class="rec-result-actions">
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-summary-open-studio">스튜디오에서 영상 확인·편집 ↗</button>
-                  <button type="button" class="btn btn-sm btn-secondary" id="btn-summary-open-plan">플랜 편집기로 이동</button>
-                  <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-summary-open-logs">상세 로그 펼치기</button>
                 </div>
               </div>
-            </div>
 
-            <!-- Collapsible Detail Log Drawer (Collapsed by default, auto-opens on failure) -->
-            <div class="terminal-logs-drawer" id="terminal-logs-drawer">
-              <button type="button" class="terminal-logs-summary" id="btn-toggle-terminal-logs" aria-expanded="false">
-                <span class="terminal-logs-summary-left"><span id="terminal-logs-caret">▾</span> <span>상세 로그 보기</span></span>
-                <span class="terminal-logs-summary-meta" id="terminal-log-summary-meta">0줄</span>
-              </button>
-              <div class="terminal-logs-body hidden" id="terminal-logs-body">
-                <div class="terminal-log-toolbar">
-                  <div class="terminal-filter-chips" id="terminal-filter-chips">
-                    <button type="button" class="terminal-filter-chip active" data-log-filter="all">전체 <span class="tf-count" id="tf-count-all">0</span></button>
-                    <button type="button" class="terminal-filter-chip" data-log-filter="step">핵심 단계 <span class="tf-count" id="tf-count-step">0</span></button>
-                    <button type="button" class="terminal-filter-chip" data-log-filter="heal">자가 치유 <span class="tf-count" id="tf-count-heal">0</span></button>
-                    <button type="button" class="terminal-filter-chip" data-log-filter="error">오류 <span class="tf-count" id="tf-count-error">0</span></button>
+              <!-- In-Place Detail Logs Pane -->
+              <div class="rec-deck-logs-pane hidden" id="terminal-logs-drawer">
+                <div class="terminal-logs-body hidden" id="terminal-logs-body">
+                  <div class="terminal-log-toolbar">
+                    <div class="terminal-filter-chips" id="terminal-filter-chips">
+                      <button type="button" class="terminal-filter-chip active" data-log-filter="all">전체 <span class="tf-count" id="tf-count-all">0</span></button>
+                      <button type="button" class="terminal-filter-chip" data-log-filter="step">핵심 단계 <span class="tf-count" id="tf-count-step">0</span></button>
+                      <button type="button" class="terminal-filter-chip" data-log-filter="heal">자가 치유 <span class="tf-count" id="tf-count-heal">0</span></button>
+                      <button type="button" class="terminal-filter-chip" data-log-filter="error">오류 <span class="tf-count" id="tf-count-error">0</span></button>
+                    </div>
+                    <div class="terminal-log-utils">
+                      <input type="text" id="terminal-search-input" class="terminal-search-input" placeholder="로그 검색..." autocomplete="off" />
+                      <button type="button" class="btn btn-sm btn-inspector-subtle active-toggle" id="btn-terminal-autoscroll" title="새 로그가 들어오면 자동으로 맨 아래로 스크롤">자동 스크롤</button>
+                      <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-copy-terminal" title="현재 표시된 로그를 클립보드에 복사"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>복사</span></button>
+                      <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-clear-terminal">지우기</button>
+                    </div>
                   </div>
-                  <div class="terminal-log-utils">
-                    <input type="text" id="terminal-search-input" class="terminal-search-input" placeholder="로그 검색..." autocomplete="off" />
-                    <button type="button" class="btn btn-sm btn-inspector-subtle active-toggle" id="btn-terminal-autoscroll" title="새 로그가 들어오면 자동으로 맨 아래로 스크롤">자동 스크롤</button>
-                    <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-copy-terminal" title="현재 표시된 로그를 클립보드에 복사"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>복사</span></button>
-                    <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-clear-terminal">지우기</button>
+                  <div class="terminal-viewport-wrap">
+                    <div class="terminal-window" id="terminal-output" tabindex="0"></div>
+                    <button type="button" class="terminal-jump-bottom hidden" id="btn-terminal-jump-bottom">↓ 최신 로그로</button>
                   </div>
-                </div>
-                <div class="terminal-viewport-wrap">
-                  <div class="terminal-window" id="terminal-output" tabindex="0"></div>
-                  <button type="button" class="terminal-jump-bottom hidden" id="btn-terminal-jump-bottom">↓ 최신 로그로</button>
                 </div>
               </div>
             </div>
@@ -1314,13 +1383,13 @@
                     <span class="terminal-metric-pill" id="render-metric-frames">프레임 -</span>
                     <span class="terminal-metric-pill" id="render-metric-mode">모드 -</span>
                     <span class="terminal-metric-pill" id="render-metric-queue">대기 0</span>
+                    <span class="rec-progress-pct" id="render-monitor-progress-pct">0%</span>
                   </div>
                 </div>
                 <div class="rec-progress-row">
                   <div class="rec-progress-track">
                     <div class="rec-progress-fill" id="render-monitor-progress-fill" style="width: 0%;"></div>
                   </div>
-                  <span class="rec-progress-pct" id="render-monitor-progress-pct">0%</span>
                 </div>
               </div>
 
@@ -1372,71 +1441,74 @@
                 </div>
               </div>
 
-              <div class="rec-summary-area" id="render-monitor-summary-area">
-                <div class="rec-panel-card" id="render-activity-card">
-                  <div class="rec-panel-head">
-                    <div class="rec-panel-title-wrap">
-                      <span class="rec-panel-title">실시간 렌더링 진행 내역</span>
-                      <span class="rec-panel-subtitle">번들 준비·프레임 인코딩·자막·음성 합성 주요 단계를 표시합니다</span>
-                    </div>
-                    <span class="terminal-metric-pill" id="render-activity-count">0건</span>
+              <div class="rec-monitor-deck">
+                <div class="rec-deck-tabs-bar">
+                  <div class="rec-deck-seg-tabs" role="tablist" aria-label="렌더링 진행 내역 전환">
+                    <button type="button" class="rec-deck-tab active" id="btn-render-tab-activity" role="tab" aria-selected="true">
+                      <span>실시간 진행 내역</span>
+                      <span class="rec-deck-tab-dot">·</span>
+                      <span class="rec-deck-tab-count" id="render-activity-count">0건</span>
+                    </button>
+                    <button type="button" class="rec-deck-tab" id="btn-toggle-render-logs" role="tab" aria-selected="false">
+                      <span id="render-logs-caret" class="hidden">▾</span>
+                      <span class="render-logs-tab-label">상세 로그</span>
+                      <span class="rec-deck-tab-dot">·</span>
+                      <span class="rec-deck-tab-count" id="render-log-summary-meta">0줄</span>
+                    </button>
                   </div>
-                  <div class="rec-activity-list" id="render-activity-list">
-                    <div class="rec-activity-empty" id="render-activity-empty">렌더링이 시작되면 단계별 내역이 순서대로 표시됩니다...</div>
-                  </div>
+                  <span class="rec-deck-hint">번들 준비·프레임 인코딩·자막·음성 합성 주요 단계를 표시합니다</span>
                 </div>
 
-                <div class="rec-panel-card rec-result-card hidden" id="render-result-summary-card">
-                  <div class="rec-result-banner">
-                    <div class="rec-result-banner-left">
-                      <span class="rec-result-check">✓</span>
-                      <div>
-                        <div class="rec-result-title" id="render-result-title">최종 MP4 렌더링이 완료되었습니다</div>
-                        <div class="rec-result-slug" id="render-result-slug">-</div>
+                <div class="rec-summary-area" id="render-monitor-summary-area">
+                  <div class="rec-panel-card" id="render-activity-card">
+                    <div class="rec-activity-list" id="render-activity-list">
+                      <div class="rec-activity-empty" id="render-activity-empty">렌더링이 시작되면 단계별 내역이 순서대로 표시됩니다...</div>
+                    </div>
+                  </div>
+
+                  <div class="rec-panel-card rec-result-card hidden" id="render-result-summary-card">
+                    <div class="rec-result-banner">
+                      <div class="rec-result-banner-left">
+                        <span class="rec-result-check">✓</span>
+                        <div>
+                          <div class="rec-result-title" id="render-result-title">최종 MP4 렌더링이 완료되었습니다</div>
+                          <div class="rec-result-slug" id="render-result-slug">-</div>
+                        </div>
+                      </div>
+                      <span class="rec-result-badge" id="render-result-badge">완료</span>
+                    </div>
+                    <div class="rec-result-kpis">
+                      <div class="rec-kpi-tile">
+                        <span class="rec-kpi-label">총 소요 시간</span>
+                        <strong class="rec-kpi-value" id="render-kpi-elapsed">-</strong>
+                      </div>
+                      <div class="rec-kpi-tile">
+                        <span class="rec-kpi-label">출력 파일 크기</span>
+                        <strong class="rec-kpi-value" id="render-kpi-size">-</strong>
+                      </div>
+                      <div class="rec-kpi-tile">
+                        <span class="rec-kpi-label">프레임 · FPS</span>
+                        <strong class="rec-kpi-value" id="render-kpi-frames">-</strong>
+                      </div>
+                      <div class="rec-kpi-tile">
+                        <span class="rec-kpi-label">렌더링 방식</span>
+                        <strong class="rec-kpi-value" id="render-kpi-mode">-</strong>
                       </div>
                     </div>
-                    <span class="rec-result-badge" id="render-result-badge">완료</span>
-                  </div>
-                  <div class="rec-result-kpis">
-                    <div class="rec-kpi-tile">
-                      <span class="rec-kpi-label">총 소요 시간</span>
-                      <strong class="rec-kpi-value" id="render-kpi-elapsed">-</strong>
-                    </div>
-                    <div class="rec-kpi-tile">
-                      <span class="rec-kpi-label">출력 파일 크기</span>
-                      <strong class="rec-kpi-value" id="render-kpi-size">-</strong>
-                    </div>
-                    <div class="rec-kpi-tile">
-                      <span class="rec-kpi-label">프레임 · FPS</span>
-                      <strong class="rec-kpi-value" id="render-kpi-frames">-</strong>
-                    </div>
-                    <div class="rec-kpi-tile">
-                      <span class="rec-kpi-label">렌더링 방식</span>
-                      <strong class="rec-kpi-value" id="render-kpi-mode">-</strong>
-                    </div>
-                  </div>
-                  <div class="rec-result-actions">
-                    <button type="button" class="btn btn-sm btn-primary" id="btn-render-summary-open-studio">스튜디오에서 최종 MP4 보기 ↗</button>
-                    <a class="btn btn-sm btn-download btn-inline-icon" id="btn-render-summary-download" download><svg class="ui-icon-xs"><use href="#ico-download"></use></svg><span>다운로드</span></a>
-                    <button type="button" class="btn btn-sm btn-inspector-ghost" id="btn-render-summary-open-logs">상세 로그 펼치기</button>
                   </div>
                 </div>
-              </div>
 
-              <div class="terminal-logs-drawer" id="render-logs-drawer">
-                <button type="button" class="terminal-logs-summary" id="btn-toggle-render-logs" aria-expanded="false">
-                  <span class="terminal-logs-summary-left"><span id="render-logs-caret">▾</span> <span>렌더링 상세 로그 보기</span></span>
-                  <span class="terminal-logs-summary-meta" id="render-log-summary-meta">0줄</span>
-                </button>
-                <div class="terminal-logs-body hidden" id="render-logs-body">
-                  <div class="terminal-log-toolbar">
-                    <div class="terminal-log-utils" style="margin-left: auto;">
-                      <button type="button" class="btn btn-sm btn-inspector-subtle active-toggle" id="btn-render-autoscroll" title="새 로그가 들어오면 자동으로 맨 아래로 스크롤">자동 스크롤</button>
-                      <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-copy-render-logs" title="렌더링 로그를 클립보드에 복사"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>복사</span></button>
+                <div class="rec-deck-logs-pane hidden" id="render-logs-drawer">
+                  <div class="terminal-logs-body hidden" id="render-logs-body">
+                    <div class="terminal-log-toolbar">
+                      <div class="terminal-log-utils" style="margin-left: auto;">
+                        <button type="button" class="btn btn-sm btn-inspector-subtle active-toggle" id="btn-render-autoscroll" title="새 로그가 들어오면 자동으로 맨 아래로 스크롤">자동 스크롤</button>
+                        <button type="button" class="btn btn-sm btn-inspector-ghost btn-inline-icon" id="btn-copy-render-logs" title="렌더링 로그를 클립보드에 복사"><svg class="ui-icon-xs"><use href="#ico-copy"></use></svg><span>복사</span></button>
+                      </div>
                     </div>
-                  </div>
-                  <div class="terminal-viewport-wrap">
-                    <div class="terminal-window" id="render-log-output" tabindex="0"></div>
+                    <div class="terminal-viewport-wrap">
+                      <div class="terminal-window" id="render-log-output" tabindex="0"></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1458,10 +1530,10 @@
           </div>
         </div>
         <p class="merge-drawer-desc">
-          좌측 목록에서 <strong>[최종본]</strong> 시나리오의 <strong>[합치기+]</strong> 버튼을 눌러 합칠 순서대로 담으세요.
+          좌측 목록에서 <strong>[최종본]</strong> 시나리오의 <strong>[+ 담기]</strong> 버튼을 눌러 합칠 순서대로 담으세요.
         </p>
         <div class="merge-queue-list" id="merge-queue-list">
-          <div class="merge-queue-empty">선택된 영상이 없습니다. 좌측 시나리오 카드에서 [합치기+]를 눌러 추가하세요.</div>
+          <div class="merge-queue-empty">선택된 영상이 없습니다. 좌측 시나리오 카드에서 [+ 담기]를 눌러 추가하세요.</div>
         </div>
         <div class="merge-drawer-controls">
           <div class="merge-mode-selector">

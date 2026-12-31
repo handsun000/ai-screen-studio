@@ -24,8 +24,8 @@ import {
 } from "../src/components/FrameMapper";
 import { DEFAULT_GROUPWARE_PROJECTS } from "../src/services/configManager";
 import { listScenarios } from "../src/services/scenarioManager";
-import { computeSmartPostClickWaitMs, ActionRecorderService } from "../src/services/actionRecorderService";
-import { buildAutoLoadingCutRanges } from "../src/services/recorder/loadingUtils";
+import { computeSmartPostClickWaitMs, ActionRecorderService, getInjectedEyedropperScript } from "../src/services/actionRecorderService";
+import { buildAutoLoadingCutRanges, detectPageLoadingReason } from "../src/services/recorder/loadingUtils";
 import { resolveCoverSlideCopy, ensureSyncedPureBody, bakeOpeningSlideIntoRecording, computeOutputNarrationSignature } from "../src/services/slideVideoComposer";
 import { normalizeBlurRegionsToBodyTime, areBlurRegionsBodyEqual } from "../src/services/partialBlurRenderer";
 import { renderRunner } from "../src/services/renderRunner";
@@ -1336,8 +1336,240 @@ async function runTests() {
     "dashboard/app.js routes blur-outdated unapplied banner directly to /api/render/start"
   );
 
+  // 20. Enter implicit-form-submit ghost click suppression & textarea newline-vs-submit detection
+  console.log("\n[20/20] Checking Enter implicit-form-submit ghost click suppression & textarea Enter detection...");
+  const recorderScript = getInjectedEyedropperScript();
+  new Function(recorderScript);
+  console.log("  ✓ getInjectedEyedropperScript() parses cleanly with zero syntax errors");
+
+  const recordLineBreakSrc = fs.readFileSync(path.join(ROOT_DIR, "scripts", "record.ts"), "utf-8");
+  assert(
+    recordLineBreakSrc.includes("isSingleLineContentEditable || Boolean(action.pressEnter)"),
+    "scripts/record.ts uses Shift+Enter for multi-line pressEnter fields"
+  );
+
+  if (hasPlaywrightChromium) {
+    const pw = require("playwright");
+    const browser = await pw.chromium.launch({ headless: true });
+    try {
+      const makeTestPage = async (html: string) => {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+        const page = await context.newPage();
+        const events: any[] = [];
+        await page.exposeFunction("__screenDemoRecordAction", (ev: any) => {
+          events.push(ev);
+        });
+        await page.addInitScript(recorderScript);
+        await page.goto("data:text/html;charset=utf-8," + encodeURIComponent(html), { waitUntil: "domcontentloaded" });
+        await page.waitForTimeout(80);
+        const installed = await page.evaluate(() => Boolean((window as any).__sdEyedropperInstalled));
+        assert(installed, "Eyedropper script must be installed in test page");
+        return { context, page, events };
+      };
+
+      // Case 1: <form> search input + <button type="submit"> + Enter -> no ghost click on #search-btn
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <form id="search-form">
+              <input id="query" type="text" placeholder="검색어" />
+              <button id="search-btn" type="submit">검색</button>
+            </form>
+            <script>
+              window.__nativeBtnClicks = 0;
+              window.__nativeSubmits = 0;
+              document.getElementById("search-btn").addEventListener("click", function() {
+                window.__nativeBtnClicks++;
+              });
+              document.getElementById("search-form").addEventListener("submit", function(e) {
+                window.__nativeSubmits++;
+                e.preventDefault();
+              });
+            </script>
+          </body></html>
+        `);
+        await page.click("#query");
+        await page.keyboard.type("날씨", { delay: 15 });
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(200);
+        const nativeStats = await page.evaluate(() => ({
+          btnClicks: (window as any).__nativeBtnClicks,
+          submits: (window as any).__nativeSubmits,
+        }));
+        assert(
+          nativeStats.btnClicks >= 1 && nativeStats.submits >= 1,
+          `Case 1 precondition: expected Chromium implicit submit click & submit, got ${JSON.stringify(nativeStats)}`
+        );
+        const typeEv = events.find((e) => e.kind === "type" && e.text === "날씨");
+        const ghostClick = events.find((e) => e.kind === "click" && String(e.selector || "").includes("search-btn"));
+        assert(Boolean(typeEv && typeEv.pressEnter === true), `Case 1 expected type('날씨', pressEnter:true), got ${JSON.stringify(events)}`);
+        assert(!ghostClick, `Case 1 must NOT record ghost click on #search-btn, got ${JSON.stringify(events)}`);
+        await context.close();
+      }
+
+      // Case 2: <form> chat input + <button> (omitted type -> default submit) + Enter -> no ghost click on #chat-send
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <form id="chat-form">
+              <input id="chat-in" type="text" placeholder="메시지" />
+              <button id="chat-send">전송</button>
+            </form>
+            <script>
+              document.getElementById("chat-form").addEventListener("submit", function(e) {
+                e.preventDefault();
+                document.getElementById("chat-in").value = "";
+              });
+            </script>
+          </body></html>
+        `);
+        await page.click("#chat-in");
+        await page.keyboard.type("안녕하세요", { delay: 15 });
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(200);
+        const typeEv = events.find((e) => e.kind === "type" && e.text === "안녕하세요");
+        const ghostClick = events.find((e) => e.kind === "click" && String(e.selector || "").includes("chat-send"));
+        assert(Boolean(typeEv && typeEv.pressEnter === true), `Case 2 expected type('안녕하세요', pressEnter:true), got ${JSON.stringify(events)}`);
+        assert(!ghostClick, `Case 2 must NOT record ghost click on #chat-send, got ${JSON.stringify(events)}`);
+        await context.close();
+      }
+
+      // Case 3: Manual mouse click on #search-btn after typing (without Enter) -> BOTH type and click recorded
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <form id="search-form">
+              <input id="query" type="text" placeholder="검색어" />
+              <button id="search-btn" type="submit">검색</button>
+            </form>
+            <script>
+              document.getElementById("search-form").addEventListener("submit", function(e) {
+                e.preventDefault();
+              });
+            </script>
+          </body></html>
+        `);
+        await page.click("#query");
+        await page.keyboard.type("뉴스", { delay: 15 });
+        await page.click("#search-btn");
+        await page.waitForTimeout(200);
+        const typeEv = events.find((e) => e.kind === "type" && e.text === "뉴스");
+        const clickEv = events.find((e) => e.kind === "click" && String(e.selector || "").includes("search-btn"));
+        assert(Boolean(typeEv && !typeEv.pressEnter), `Case 3 expected type('뉴스', !pressEnter), got ${JSON.stringify(events)}`);
+        assert(Boolean(clickEv), `Case 3 must record manual click on #search-btn, got ${JSON.stringify(events)}`);
+        await context.close();
+      }
+
+      // Case 4: Tab to #search-btn + Enter -> click on #search-btn IS recorded
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <form id="search-form">
+              <input id="query" type="text" placeholder="검색어" />
+              <button id="search-btn" type="submit">검색</button>
+            </form>
+            <script>
+              document.getElementById("search-form").addEventListener("submit", function(e) {
+                e.preventDefault();
+              });
+            </script>
+          </body></html>
+        `);
+        await page.click("#query");
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(200);
+        const clickEv = events.find((e) => e.kind === "click" && String(e.selector || "").includes("search-btn"));
+        assert(Boolean(clickEv), `Case 4 must record keyboard Enter click on focused #search-btn, got ${JSON.stringify(events)}`);
+        await context.close();
+      }
+
+      // Case 5: Normal multi-line <textarea> (with placeholder & height <= 120) -> Enter inserts newline, ONE type event without pressEnter
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <textarea id="memo" placeholder="사유를 입력하세요" style="width:300px;height:80px;"></textarea>
+            <button id="save-btn" type="button">저장</button>
+          </body></html>
+        `);
+        await page.click("#memo");
+        await page.keyboard.type("첫째 줄", { delay: 15 });
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(180);
+        await page.keyboard.type("둘째 줄", { delay: 15 });
+        await page.click("#save-btn");
+        await page.waitForTimeout(200);
+        const typeEvs = events.filter((e) => e.kind === "type");
+        const saveClick = events.find((e) => e.kind === "click" && String(e.selector || "").includes("save-btn"));
+        assert(
+          typeEvs.length === 1 && typeEvs[0].text === "첫째 줄\n둘째 줄" && !typeEvs[0].pressEnter,
+          `Case 5 expected single multi-line type without pressEnter, got ${JSON.stringify(events)}`
+        );
+        assert(Boolean(saveClick), `Case 5 expected click on #save-btn, got ${JSON.stringify(events)}`);
+        await context.close();
+      }
+
+      // Case 6: Chat <textarea> (Shift+Enter newline, Enter clears & submits) -> ONE type event with \n and pressEnter: true
+      {
+        const { context, page, events } = await makeTestPage(`
+          <!DOCTYPE html><html><body>
+            <textarea id="chat-ta" placeholder="메시지 입력" style="width:300px;height:60px;"></textarea>
+            <script>
+              document.getElementById("chat-ta").addEventListener("keydown", function(e) {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  this.value = "";
+                }
+              });
+            </script>
+          </body></html>
+        `);
+        await page.click("#chat-ta");
+        await page.keyboard.type("안녕", { delay: 15 });
+        await page.keyboard.press("Shift+Enter");
+        await page.keyboard.type("반가워", { delay: 15 });
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(250);
+        const typeEvs = events.filter((e) => e.kind === "type");
+        assert(
+          typeEvs.length === 1 && typeEvs[0].text === "안녕\n반가워" && typeEvs[0].pressEnter === true,
+          `Case 6 expected single chat textarea type('안녕\\n반가워', pressEnter:true), got ${JSON.stringify(events)}`
+        );
+        await context.close();
+      }
+
+      // Case 7: Lazy-loaded thumbnail `.is-loading` wrapper must NOT trigger false-positive 25s loading stall, while real `.spinner` must be detected
+      {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+        const page = await context.newPage();
+        await page.setContent(`
+          <!DOCTYPE html><html><body>
+            <div class="sds-comps-base-layout sds-comps-image sds-comps-image-circle fit-cover is-loading" style="width:48px;height:48px;">
+              <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23ccc'/%3E%3C/svg%3E" class="is-loading" width="48" height="48" />
+            </div>
+          </body></html>
+        `, { waitUntil: "domcontentloaded" });
+        const thumbRes = await detectPageLoadingReason(page);
+        assert(!thumbRes.busy, `Case 7 lazy thumbnail .is-loading must NOT report busy, got ${JSON.stringify(thumbRes)}`);
+
+        await page.setContent(`
+          <!DOCTYPE html><html><body>
+            <div class="spinner" style="width:32px;height:32px;background:#3b82f6;"></div>
+          </body></html>
+        `, { waitUntil: "domcontentloaded" });
+        const spinRes = await detectPageLoadingReason(page);
+        assert(spinRes.busy, `Case 7 real .spinner MUST report busy, got ${JSON.stringify(spinRes)}`);
+        await context.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  } else {
+    console.log("  ⚠️ Playwright Chromium unavailable — skipping live browser portion of [20/20]");
+  }
+
   console.log("\n=======================================================");
-  console.log("🎉 All 19 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut, Auto-Login, Re-Record, TTS Hash, Bugfix, Blur Regen & Outdated Banner checks passed! (0 errors)");
+  console.log("🎉 All 20 Core Safety, Dashboard Symbol Guard, Undo, Nested Popup, Loading Auto-Cut, Auto-Login, Re-Record, TTS Hash, Bugfix, Blur Regen, Outdated Banner & Enter/Textarea checks passed! (0 errors)");
   console.log("=======================================================\n");
 }
 
